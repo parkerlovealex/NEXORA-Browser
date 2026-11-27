@@ -162,6 +162,14 @@ jobs:
             echo "::warning::building unsigned — no value for:$missing (Settings → Secrets and variables → Actions → Repository secrets)"
           fi
 
+      # The Cargo cache above restores src-tauri/target whole, bundle outputs
+      # included: after a rename, last build's bundles sit beside the new ones
+      # and "Collect bundles" would ship both sets. Start the bundle directory
+      # empty so a build collects exactly what it produced.
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/${{ matrix.target }}/release/bundle"
+
       # Gatekeeper wants three things and accepts no two of them: a Developer ID
       # signature, the hardened runtime, and notarization. Tauri does all three
       # when these are set — it makes a temporary keychain from APPLE_CERTIFICATE,

@@ -21,7 +21,7 @@
 #   * the team server — shardbrowser-team-server-{linux-x64,linux-arm64,macos-arm64}.tar.gz
 #     and shardbrowser-team-server.exe (Windows x64), each holding the program
 #     under the name the launcher's guide runs; its image goes to
-#     ghcr.io/proxyshard/shardbrowser-team-server. Separate jobs: a failure
+#     ghcr.io/parkerlovealex/shardbrowser-team-server. Separate jobs: a failure
 #     there never holds the launcher's release back. Whatever of it built is
 #     attached and named in the notes; :latest moves only on a pushed vX.Y.Z tag.
 #
@@ -528,7 +528,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
-          IMAGE: ghcr.io/proxyshard/shardbrowser-team-server
+          IMAGE: ghcr.io/parkerlovealex/shardbrowser-team-server
           IMAGE_TAGGED: ${{ needs.team-server-manifest.result == 'success' }}
           IMAGE_VERSION: ${{ needs.team-server-manifest.outputs.version }}
           IMAGE_LATEST: ${{ needs.team-server-manifest.outputs.latest }}
@@ -601,7 +601,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/proxyshard/shardbrowser-team-server
+      IMAGE: ghcr.io/parkerlovealex/shardbrowser-team-server
 
     steps:
       - name: Checkout
@@ -651,7 +651,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/proxyshard/shardbrowser-team-server
+      IMAGE: ghcr.io/parkerlovealex/shardbrowser-team-server
     outputs:
       version: ${{ steps.tags.outputs.version }}
       latest: ${{ steps.tags.outputs.latest }}

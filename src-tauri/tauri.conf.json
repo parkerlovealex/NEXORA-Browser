@@ -50,7 +50,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5ODAyRDk4RDZDQjkxMDcKUldRSGtjdldtQzJBdVQzaHdJWmdrVzRyUE0yUHNJMExreUZ5cjNpMENwMG9NS3pDcXU0THpwdFcK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVGRTg4NjY0RUQ3RDhEQ0YKUldUUGpYM3RaSWJvWHhpVjNvVmZQWk5zaDZZT0lLZ2Y3MEQ5NGZzcjdtZDlkNitFa0pKd0lBejYK",
       "endpoints": [
         "https://github.com/ProxyShard/ShardBrowser/releases/latest/download/latest.json"
       ],

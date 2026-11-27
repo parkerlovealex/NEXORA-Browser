@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ShardBrowser Launcher",
+  "productName": "NEXORA Browser",
   "version": "2.1.6",
-  "identifier": "com.shardx.launcher",
+  "identifier": "com.nexora.browser",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "ShardBrowser Launcher",
+        "title": "NEXORA Browser",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,
@@ -44,7 +44,7 @@
     },
     "windows": {
       "wix": {
-        "upgradeCode": "004ac8c7-eb6d-5866-a3d7-d1cfd9d82f3d"
+        "upgradeCode": "f47b8114-2878-4848-b122-be5e89e13ae8"
       }
     }
   },

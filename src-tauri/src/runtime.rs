@@ -81,7 +81,7 @@ pub fn runtime_dir() -> Result<PathBuf> {
     #[allow(unreachable_code)]
     Ok(dirs::data_dir()
         .context("platform data dir not available")?
-        .join("shardx-launcher")
+        .join("nexora-browser")
         .join("runtime"))
 }
 

@@ -405,7 +405,7 @@
   "resetPending.showFolder": "显示文件夹",
   "resetPending.title": "重置没有完成",
   "resetPending.undo": "撤销重置",
-  "resetPending.unreadable": "ShardBrowser 无法读取这次重置的记录。你的数据在其设置文件夹或数据文件夹旁的 shardx-launcher-backup 文件夹中，那里的 <code>RECOVERY.txt</code> 列出了所有项目。",
+  "resetPending.unreadable": "ShardBrowser 无法读取这次重置的记录。你的数据在其设置文件夹或数据文件夹旁的 nexora-browser-backup 文件夹中，那里的 <code>RECOVERY.txt</code> 列出了所有项目。",
   "details.copy": "复制{label}",
   "editProxy.gone": "“{name}”已被删除，无法保存。",
   "editProxy.goneClean": "“{name}”已被删除。",

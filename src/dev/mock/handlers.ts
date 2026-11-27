@@ -353,7 +353,7 @@ function resetPlan(state: MockState) {
   const stamp = new Date().toISOString().slice(0, 19).replace("T", "-").replace(/:/g, "");
   return {
     id: `${stamp}.${Object.values(counts).join("-")}`,
-    backups: [`${DATA_ROOT.replace(/\/[^/]+$/, "")}/shardx-launcher-backup-${stamp}`],
+    backups: [`${DATA_ROOT.replace(/\/[^/]+$/, "")}/nexora-browser-backup-${stamp}`],
     counts,
     total_bytes: counts.profiles * 48 * 1024 * 1024 + counts.extensions * 1_200_000,
     entries: [`${DATA_ROOT}/profiles`, `${DATA_ROOT}/settings.json`],

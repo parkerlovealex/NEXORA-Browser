@@ -405,7 +405,7 @@
   "resetPending.showFolder": "Показать папку",
   "resetPending.title": "Сброс не завершён",
   "resetPending.undo": "Отменить сброс",
-  "resetPending.unreadable": "ShardBrowser не может прочитать журнал этого сброса. Ваши данные — в папке shardx-launcher-backup рядом с папкой настроек или папкой данных ShardBrowser, а <code>RECOVERY.txt</code> в ней перечисляет все элементы.",
+  "resetPending.unreadable": "ShardBrowser не может прочитать журнал этого сброса. Ваши данные — в папке nexora-browser-backup рядом с папкой настроек или папкой данных ShardBrowser, а <code>RECOVERY.txt</code> в ней перечисляет все элементы.",
   "details.copy": "Копировать: {label}",
   "editProxy.gone": "Прокси «{name}» удалён, поэтому сохранить его не удалось.",
   "editProxy.goneClean": "Прокси «{name}» удалён.",

@@ -405,7 +405,7 @@
   "resetPending.showFolder": "Show folder",
   "resetPending.title": "A reset didn’t finish",
   "resetPending.undo": "Undo the reset",
-  "resetPending.unreadable": "ShardBrowser can’t read its notes on this reset. Your data is in a shardx-launcher-backup folder beside its settings folder or its data folder, and <code>RECOVERY.txt</code> there lists every item.",
+  "resetPending.unreadable": "ShardBrowser can’t read its notes on this reset. Your data is in a nexora-browser-backup folder beside its settings folder or its data folder, and <code>RECOVERY.txt</code> there lists every item.",
   "details.copy": "Copy {label}",
   "editProxy.gone": "{name} was deleted, so it could not be saved.",
   "editProxy.goneClean": "{name} was deleted.",

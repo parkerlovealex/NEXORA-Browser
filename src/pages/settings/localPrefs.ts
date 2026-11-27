@@ -1,6 +1,5 @@
 import type { Theme } from "@proxyshard/shardx-ui-kit";
 import { savedLang, useLang, type Lang } from "../../shared/i18n";
-import { analyticsEnabled, setAnalyticsEnabled } from "../../shared/lib/analytics";
 import { savedInterfaceSize, useInterfaceSize, type InterfaceSizeChoice } from "../../shared/model/interfaceSize";
 import { useDirectStart } from "../../shared/model/directStart";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
@@ -18,7 +17,6 @@ export type LocalPrefs = {
   size: InterfaceSizeChoice;
   reduceMotion: boolean;
   singleKeys: boolean;
-  analytics: boolean;
   askDirect: boolean;
 };
 export type PrefKey = keyof LocalPrefs;
@@ -63,7 +61,6 @@ const PREFS: { [K in PrefKey]: Pref<LocalPrefs[K]> } = {
     stored: () => useKeyPrefs.getState().singleKeys,
     commit: (v) => useKeyPrefs.getState().setSingleKeys(v),
   },
-  analytics: { stored: analyticsEnabled, commit: setAnalyticsEnabled },
   askDirect: {
     stored: () => useDirectStart.getState().ask,
     commit: (v) => useDirectStart.getState().setAsk(v),

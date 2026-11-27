@@ -187,7 +187,9 @@ function install(): void {
     unregisterListener(event: string, id: number) { listeners.get(event)?.delete(id); },
   };
 
-  // Keep dev sessions out of the real analytics stream.
+  // Analytics tripwire: the app sends no usage statistics (the GA module
+  // is removed), and any attempt is swallowed and counted so e2e can prove
+  // none happens (SEC-05). A hit here means reporting crept back in.
   let analyticsHits = 0;
   const realFetch = window.fetch.bind(window);
   window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -204,7 +206,7 @@ function install(): void {
     windowArgs,
     calls,
     log,
-    /** Analytics hits the app sent (swallowed here, counted for tests). */
+    /** Analytics hits the app attempted (swallowed here, counted for tests). */
     get analyticsHits() { return analyticsHits; },
     emit,
     /** The space's edition now. */

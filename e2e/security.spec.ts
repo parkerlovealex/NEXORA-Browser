@@ -25,39 +25,21 @@ type Hits = { __shardxMock: { analyticsHits: number } };
 const hits = (page: Page) => page.evaluate(() => (window as unknown as Hits).__shardxMock.analyticsHits);
 const stored = (page: Page, key: string) => page.evaluate((k) => localStorage.getItem(k), key);
 
-test("SEC-05: usage statistics are on until turned off, and turning them off forgets the install id", async ({ page }) => {
+test("SEC-05: the launcher sends no usage statistics", async ({ page }) => {
   await openApp(page);
-  // On by default (owner decision): an install that never touched the switch
-  // reports, as every launcher before the switch did.
-  await page.locator("aside [data-nav='proxies']").click();
-  await expect.poll(() => hits(page)).toBeGreaterThan(0);
-  expect(await stored(page, "shardx-analytics-client-id")).not.toBeNull();
-  expect(await stored(page, "shardx.analytics")).toBeNull();
-  await page.locator("aside [data-nav='settings']").click();
-  await tab(page, "Other").click();
-  await expect(page.locator("main")).toContainText("Google Analytics");
-  // O10 review: the disclosure also names the launch count and whose IP
-  // address Google sees (this computer's, never a profile's proxy), behind
-  // Learn more (MP4 review, M10); opening it leaves the switch alone.
-  await page.locator("[data-setting='analytics']").getByRole("button", { name: "Learn more" }).click();
-  await expect(page.getByLabel("Share usage statistics")).toBeChecked();
-  await expect(page.locator("main")).toContainText("how often you open the app");
-  await expect(page.locator("main")).toContainText("this computer’s own IP address");
-  // Turning it off changes nothing until Save (manual save).
-  await page.getByLabel("Share usage statistics").uncheck();
-  expect(await stored(page, "shardx-analytics-client-id")).not.toBeNull();
-  expect(await stored(page, "shardx.analytics")).toBeNull();
-  await page.locator("[data-save-bar]").getByRole("button", { name: "Save", exact: true }).click();
-  // "off" is written down: a missing key means on.
-  await expect.poll(() => stored(page, "shardx.analytics")).toBe("off");
-  await expect.poll(() => stored(page, "shardx-analytics-client-id")).toBeNull();
-  expect(await stored(page, "shardx-analytics-session-count")).toBeNull();
-  // Nothing more is sent once the user has turned it off (review).
-  const afterOff = await hits(page);
+  // NEXORA removed the Google Analytics module outright: no hit is ever
+  // attempted and no install id or analytics switch is ever stored. The
+  // mock counts any attempt (install.ts), so a hit here means reporting
+  // crept back in. The stored keys keep their legacy names: the check is
+  // that this app never writes them.
   await page.locator("aside [data-nav='proxies']").click();
   await page.locator("aside [data-nav='automation']").click();
-  expect(await hits(page)).toBe(afterOff);
-  // Off survives a restart.
+  await page.locator("aside [data-nav='settings']").click();
+  expect(await hits(page)).toBe(0);
+  expect(await stored(page, "shardx-analytics-client-id")).toBeNull();
+  expect(await stored(page, "shardx.analytics")).toBeNull();
+  expect(await stored(page, "shardx-analytics-session-count")).toBeNull();
+  // Still true after a restart.
   await page.reload();
   await page.locator("aside [data-nav='proxies']").click();
   expect(await hits(page)).toBe(0);

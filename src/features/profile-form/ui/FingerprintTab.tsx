@@ -53,7 +53,7 @@ export function FingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           </>
         ) : (
           <>
-            <HardwareFields f={f} u={u} os={pick.osFilter} />
+            <HardwareFields f={f} u={u} os={pick.osFilter} template={template} />
             <ScreenField f={f} u={u} os={pick.osFilter} />
           </>
         )}

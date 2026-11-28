@@ -23,7 +23,7 @@ function useHostHardware(): HostHardware | null {
   return hw;
 }
 
-export function HardwareFields({ f, u, os }: FieldProps & { os?: string }) {
+export function HardwareFields({ f, u, os, template }: FieldProps & { os?: string; template?: boolean }) {
   const t = useT();
   const host = useHostHardware();
   const caps = useGpuCompat((s) => s.caps);
@@ -36,10 +36,13 @@ export function HardwareFields({ f, u, os }: FieldProps & { os?: string }) {
   const baseSource: UaOverrideBaseSource = f.gpu_preset_id ? "donor" : f.id ? "stored" : "engine-default";
   const onUaChange = (v: string) => {
     u("user_agent", v);
+    // A template/donor editing session changes the donor UA only: it must
+    // never create live-profile override privileges (Commit 2 correction).
+    if (template) return;
     const next = uaEditConfig(f.ua_config, f.user_agent, baseSource, f.ua_config_unparsed);
     if (next !== f.ua_config) u("ua_config", next);
   };
-  const override = f.ua_config?.custom_override === true;
+  const override = !template && f.ua_config?.custom_override === true;
   const clearable = override && uaRestoredBaseline(f.ua_config, engineMajor) != null;
   const onClearOverride = () => {
     const cleared = uaClearOverride(f.ua_config, engineMajor);

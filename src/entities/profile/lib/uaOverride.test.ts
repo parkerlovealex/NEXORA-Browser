@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { uaEditConfig, uaClearOverride, uaRestoredBaseline } from "./uaOverride.ts";
-import { parseUaConfig, cloneUaConfig } from "../model/uaConfig.ts";
+import { uaEditConfig, uaClearOverride, uaRestoredBaseline, uaMaterializedConfig } from "./uaOverride.ts";
+import { parseUaConfig, cloneUaConfig, classifyUa } from "../model/uaConfig.ts";
+import { validateUaConsistency } from "./uaConsistency.ts";
 import type { UaConfig } from "../model/types.ts";
 
 const UA158 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
@@ -77,4 +78,41 @@ test("a non-Chromium baseline restores verbatim even across engines", () => {
   const ff = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
   const cfg = uaEditConfig(null, ff, "stored", false);
   assert.equal(uaClearOverride(cfg, 159)?.user_agent, ff);
+});
+
+test("materialization strips the override privilege and keeps the selection", () => {
+  const donor = uaEditConfig(base({ selected: SELECTION, origin: "donor" }), UA158, "donor", false);
+  const materialized = uaMaterializedConfig(donor);
+  assert.equal(materialized?.custom_override, false);
+  assert.equal(materialized?.override_base, undefined);
+  assert.deepEqual(materialized?.selected, SELECTION);
+  assert.equal(materialized?.origin, "donor");
+  // The donor payload itself is untouched.
+  assert.equal(donor?.custom_override, true);
+  // And a config without an override passes through by identity.
+  const plain = base({ selected: SELECTION });
+  assert.equal(uaMaterializedConfig(plain), plain);
+  assert.equal(uaMaterializedConfig(null), null);
+});
+
+test("an incompatible donor cannot smuggle an H2 exemption through materialization", () => {
+  // Donor carries Chrome 159 + an override recorded in a template session;
+  // the installed engine is 158.
+  const donorCfg = uaEditConfig(base({ origin: "donor" }), UA158, "donor", false);
+  const materialized = uaMaterializedConfig(donorCfg);
+  assert.equal(classifyUa(JSON.parse(JSON.stringify(materialized))), "normal");
+  const blocked = validateUaConsistency({
+    userAgent: UA159,
+    uaConfig: materialized,
+    engineMajor: 158,
+  });
+  assert.ok(blocked.some((f) => f.code === "H2" && f.severity === "error"));
+  // A manual override made directly in the live profile earns the exemption.
+  const liveOverride = uaEditConfig(materialized, UA159, "donor", false);
+  const exempt = validateUaConsistency({
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/160.0.0.0 Safari/537.36",
+    uaConfig: liveOverride,
+    engineMajor: 158,
+  });
+  assert.ok(!exempt.some((f) => f.code === "H2"));
 });

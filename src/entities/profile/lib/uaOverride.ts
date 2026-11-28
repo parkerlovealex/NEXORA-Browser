@@ -67,3 +67,18 @@ export function uaClearOverride(
     ua_config: { ...rest, custom_override: false },
   };
 }
+
+/** Materialization (Commit 2 correction): a donor payload — a fingerprint
+ *  library entry or template — is NOT a live profile, so a manual-override
+ *  privilege recorded in it must never carry into a profile created from
+ *  it: that would exempt an unexamined donor UA from the engine-major
+ *  check (H2) the donor-materialization rule relies on. The new profile's
+ *  config keeps its catalog selection and origin; only the override flag
+ *  and its baseline are stripped. The donor payload itself is untouched —
+ *  a hand override made later, directly in the live profile, is the only
+ *  way a profile earns the exemption. Identity when no override is set. */
+export function uaMaterializedConfig(cfg: UaConfig | null): UaConfig | null {
+  if (!cfg?.custom_override) return cfg;
+  const { override_base: _dropped, ...rest } = cfg;
+  return { ...rest, custom_override: false };
+}

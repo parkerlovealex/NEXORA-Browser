@@ -11,7 +11,7 @@ import { useGpuCompat, verdictsLoaded } from "../../../shared/model/gpuCompat";
 import { inFolder, teamRefusal } from "../../../entities/space";
 import {
   cookiesImport, editsSettled, forgetForm, isProtected, passwordProblem, profileProtect, profileRefusal, enrichPicksForPreset, fromStored, resolveId,
-  pickedPlatformVersion, selectVisible, useProfile, useProfileUi, type ProfileForm,
+  pickedPlatformVersion, selectVisible, uaMaterializedConfig, useProfile, useProfileUi, type ProfileForm,
 } from "../../../entities/profile";
 import { askPassword } from "../../../shared/model/passwordAsk";
 import type { FingerprintEntry } from "../../../entities/fingerprint";
@@ -266,6 +266,11 @@ async function freshDraft(session: number, opts: { proxyId: string | null; prese
   if (get().session !== session) return null;
   set({ host });
   const templated = fromStored({ ...structuredClone(fp.payload ?? {}), _meta: { gpu_preset_id: fp.id } });
+  // A donor is not a live profile: a manual-override privilege recorded in
+  // the donor payload never carries into the profile made from it
+  // (Phase 4.3c.6 Commit 2 correction) — the write boundary must see a
+  // normal donor profile and apply the engine-major check.
+  templated.ua_config = uaMaterializedConfig(templated.ua_config);
   const base = {
     ...templated,
     hardware_concurrency: picks.hardware_concurrency ?? templated.hardware_concurrency,

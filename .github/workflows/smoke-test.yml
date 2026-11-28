@@ -1,0 +1,115 @@
+# Decision 2B-prime (GPT-approved): one-shot Windows runtime smoke test of the
+# published v2.1.7 release on a disposable GitHub runner. Manual dispatch only;
+# installs the exact verified installer, launches it, and logs evidence:
+# process startup, local API loopback binding + health, data namespace, and
+# the engine manifest record. No application source is touched.
+name: Smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download and verify installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $url = 'https://github.com/parkerlovealex/NEXORA-Browser/releases/download/v2.1.7/NEXORA.Browser_2.1.6_x64-setup.exe'
+          $file = "$env:RUNNER_TEMP\nexora-setup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $file
+          $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+          Write-Host "installer SHA256: $hash"
+          if ($hash -ne 'bafe9eb64c6c9667b36632773efcf386ce06de34738d4ee7bf582f657c601e51') {
+            Write-Error 'SHA256 mismatch - stopping, per Decision 2B-prime'
+            exit 1
+          }
+          $sig = Get-AuthenticodeSignature $file
+          Write-Host "installer Authenticode status: $($sig.Status)"
+
+      - name: Install silently
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Start-Process "$env:RUNNER_TEMP\nexora-setup.exe" -ArgumentList '/S' -Wait -PassThru
+          Write-Host "installer exit code: $($p.ExitCode)"
+          Start-Sleep -Seconds 5
+          $candidates = @(
+            "$env:LOCALAPPDATA\NEXORA Browser\NEXORA Browser.exe",
+            "$env:LOCALAPPDATA\Programs\NEXORA Browser\NEXORA Browser.exe"
+          )
+          $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) {
+            $found = Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Filter 'NEXORA Browser.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $exe = $found.FullName }
+          }
+          if (-not $exe) { Write-Error 'installed executable not found'; exit 1 }
+          Write-Host "installed exe: $exe"
+          Add-Content -Path $env:GITHUB_ENV -Value "APP_EXE=$exe"
+
+      - name: Launch and verify process, API and storage
+        shell: powershell
+        run: |
+          $proc = Start-Process "$env:APP_EXE" -PassThru
+          Write-Host "launched PID: $($proc.Id)"
+          $health = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 4
+            if ($proc.HasExited) { Write-Error "app exited early, code $($proc.ExitCode)"; exit 1 }
+            try { $health = Invoke-RestMethod -Uri 'http://127.0.0.1:40325/health' -TimeoutSec 3; break } catch {}
+          }
+          if ($health) {
+            Write-Host "health response: $($health | ConvertTo-Json -Compress)"
+          } else {
+            Write-Host 'health response: NONE within 120 seconds'
+          }
+          $conn = Get-NetTCPConnection -State Listen -LocalPort 40325 -ErrorAction SilentlyContinue
+          if ($conn) {
+            $conn | ForEach-Object { Write-Host "API listener: $($_.LocalAddress):$($_.LocalPort)" }
+          } else {
+            Write-Host 'API listener: none found on port 40325'
+          }
+          Write-Host "app process alive after checks: $(-not $proc.HasExited)"
+          foreach ($base in @($env:APPDATA, $env:LOCALAPPDATA)) {
+            Get-ChildItem $base -Directory -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match 'nexora|shardx' } |
+              ForEach-Object { Write-Host "data dir: $($_.FullName)" }
+          }
+          $manifest = "$env:APPDATA\nexora-browser\runtime\manifest.json"
+          if (Test-Path $manifest) {
+            Write-Host 'app cached the engine manifest:'
+            Get-Content $manifest -Raw
+          } else {
+            Write-Host 'engine manifest not cached by the app yet'
+          }
+          $runtime = "$env:APPDATA\nexora-browser\runtime"
+          if (Test-Path $runtime) {
+            $size = (Get-ChildItem $runtime -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Write-Host "runtime dir size after launch: $size bytes"
+          }
+
+      - name: Engine manifest record
+        shell: powershell
+        run: |
+          $m = Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/ProxyShard/ShardBrowser/main/runtime.json' -TimeoutSec 30
+          Write-Host "manifest chromium_version: $($m.chromium_version)"
+          Write-Host "manifest desktop Windows version: $($m.desktop_chromium_versions.Windows)"
+          Write-Host "ShardX-Windows.zip etag (not a cryptographic checksum): $($m.archives.'ShardX-Windows.zip')"
+
+      - name: Cleanup
+        if: always()
+        shell: powershell
+        run: |
+          Get-Process -Name 'NEXORA Browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $un = "$env:LOCALAPPDATA\NEXORA Browser\uninstall.exe"
+          if (Test-Path $un) { Start-Process $un -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue }
+          Remove-Item "$env:APPDATA\nexora-browser" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "$env:LOCALAPPDATA\nexora-browser" -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host 'cleanup done: app stopped, uninstalled, test data removed'

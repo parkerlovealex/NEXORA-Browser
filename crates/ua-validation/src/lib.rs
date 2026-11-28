@@ -11,6 +11,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod classifier;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {

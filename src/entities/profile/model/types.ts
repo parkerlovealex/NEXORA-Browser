@@ -18,17 +18,34 @@ export type UaSelection = {
   template_id: string | null;
 };
 
+/** Where a manual override's captured baseline came from (Phase 4.3c.6).
+ *  Tracked explicitly when the baseline is established — never inferred
+ *  from the UA string. */
+export type UaOverrideBaseSource = "donor" | "catalog" | "engine-default" | "stored";
+
+/** The UA in effect immediately before a manual override was created,
+ *  captured at the first hand edit and preserved across later edits, so
+ *  clearing the override can restore it (Phase 4.3c.6). Present only
+ *  while an override is active. */
+export type UaOverrideBase = {
+  user_agent: string;
+  source: UaOverrideBaseSource;
+};
+
 /** A profile's UA provenance, stored as a top-level payload key (never in
  *  `_meta`, which `toStored` rebuilds). Absent from a stored profile = a
  *  legacy profile: no catalog selection has ever been recorded for it, and
- *  none may be fabricated. `origin: "legacy"` is written on a legacy
- *  profile's first explicit edit/save (Phase 4.3c.6), with `selected` null. */
+ *  none may be fabricated. `origin` records how the profile entered the
+ *  provenance system (Phase 4.3c.6): "legacy" is written on a legacy
+ *  profile's first explicit edit/save, with `selected` null; new profiles
+ *  are marked "engine-default" or "donor" at their first save. */
 export type UaConfig = {
   schema_version: 1;
   mode: "browser" | "application";
   selected: UaSelection | null;
   custom_override: boolean;
-  origin?: "legacy";
+  origin?: "legacy" | "engine-default" | "donor";
+  override_base?: UaOverrideBase;
 };
 
 export type ProfileMeta = {

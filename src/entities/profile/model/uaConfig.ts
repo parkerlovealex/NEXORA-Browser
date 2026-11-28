@@ -1,4 +1,4 @@
-import type { UaConfig, UaSelection } from "./types";
+import type { UaConfig, UaOverrideBase, UaSelection } from "./types";
 
 /** Pure helpers for the profile `ua_config` block (Phase 4.3c). Kept in a
  *  leaf module — no directory imports — so the repo's `node --test` unit
@@ -25,13 +25,84 @@ export function parseUaConfig(raw: any): UaConfig | null {
       template_id: str(raw.selected.template_id),
     };
   }
+  let override_base: UaOverrideBase | undefined;
+  if (raw.override_base != null) {
+    const b = raw.override_base;
+    if (typeof b !== "object" || Array.isArray(b)) return null;
+    if (typeof b.user_agent !== "string" || b.user_agent === "") return null;
+    if (b.source !== "donor" && b.source !== "catalog" && b.source !== "engine-default" && b.source !== "stored") return null;
+    override_base = { user_agent: b.user_agent, source: b.source };
+  }
+  const origin =
+    raw.origin === "legacy" || raw.origin === "engine-default" || raw.origin === "donor"
+      ? (raw.origin as UaConfig["origin"])
+      : undefined;
   return {
     schema_version: 1,
     mode: raw.mode,
     selected,
     custom_override: raw.custom_override === true,
-    ...(raw.origin === "legacy" ? { origin: "legacy" as const } : {}),
+    ...(origin ? { origin } : {}),
+    ...(override_base ? { override_base } : {}),
   };
+}
+
+export type UaClass = "legacy" | "normal" | "manual-override" | "invalid";
+
+/** The shared profile classifier (Phase 4.3c.6) — the TypeScript mirror of
+ *  `classify` in the Rust `ua-validation` crate; both are tested against
+ *  `ua-classifier-fixtures.json`. It reads the RAW stored block, never a
+ *  parsed model, and answers which migration/validation policy applies.
+ *
+ *  Shape rules — any failure makes the block "invalid" (a state of its
+ *  own: the data is preserved verbatim, no policy privileges are inferred
+ *  from it, and the authoritative write boundary fails closed):
+ *  S1 the block is a plain object; S2 schema_version is exactly 1;
+ *  S3 mode is "browser" or "application"; S4 custom_override, when
+ *  present, is a boolean; S5 selected, when present, is null or a plain
+ *  object whose known fields are strings or null; S6 origin, when
+ *  present, is "legacy" | "engine-default" | "donor"; S7 override_base,
+ *  when present, is { user_agent: non-empty string, source: "donor" |
+ *  "catalog" | "engine-default" | "stored" }.
+ *
+ *  Precedence for a well-formed block (GPT's exact order):
+ *  P1 custom_override is true → "manual-override";
+ *  P2 selected is not null → "normal";
+ *  P3 origin is "legacy" → "legacy";
+ *  P4 otherwise → "normal".
+ *  An absent block (undefined, or an explicit null in storage) is
+ *  "legacy". Classification is not validity: a manual-override without
+ *  an override_base still classifies as manual-override — the missing
+ *  baseline is a data defect reported separately, never a reclassification. */
+export function classifyUa(raw: unknown): UaClass {
+  if (raw === undefined || raw === null) return "legacy";
+  if (typeof raw !== "object" || Array.isArray(raw)) return "invalid";
+  const r = raw as Record<string, unknown>;
+  if (r.schema_version !== 1) return "invalid";
+  if (r.mode !== "browser" && r.mode !== "application") return "invalid";
+  if (r.custom_override !== undefined && typeof r.custom_override !== "boolean") return "invalid";
+  if (r.selected !== undefined && r.selected !== null) {
+    if (typeof r.selected !== "object" || Array.isArray(r.selected)) return "invalid";
+    for (const k of ["catalog_release_id", "platform", "device_id", "browser_id", "browser_version", "template_id"]) {
+      const v = (r.selected as Record<string, unknown>)[k];
+      if (v !== undefined && v !== null && typeof v !== "string") return "invalid";
+    }
+  }
+  if (r.origin !== undefined && r.origin !== "legacy" && r.origin !== "engine-default" && r.origin !== "donor") {
+    return "invalid";
+  }
+  if (r.override_base !== undefined && r.override_base !== null) {
+    const b = r.override_base as Record<string, unknown>;
+    if (typeof b !== "object" || Array.isArray(b)) return "invalid";
+    if (typeof b.user_agent !== "string" || b.user_agent === "") return "invalid";
+    if (b.source !== "donor" && b.source !== "catalog" && b.source !== "engine-default" && b.source !== "stored") {
+      return "invalid";
+    }
+  }
+  if (r.custom_override === true) return "manual-override";
+  if (r.selected !== undefined && r.selected !== null) return "normal";
+  if (r.origin === "legacy") return "legacy";
+  return "normal";
 }
 
 /// The deep copy `toStored` writes, so later form edits never mutate a

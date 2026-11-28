@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseUaConfig, cloneUaConfig, uaConfigForStored } from "./uaConfig.ts";
+import { readFileSync } from "node:fs";
+import { parseUaConfig, cloneUaConfig, uaConfigForStored, classifyUa } from "./uaConfig.ts";
 
 const CFG = {
   schema_version: 1,
@@ -62,4 +63,34 @@ test("4.3c.1a: genuine legacy (no key) writes nothing; parsed config wins", () =
   assert.equal(uaConfigForStored(null, { navigator: {} }), undefined);
   assert.equal(uaConfigForStored(null, undefined), undefined);
   assert.deepEqual(uaConfigForStored(parseUaConfig(CFG), { ua_config: { schema_version: 9 } }), CFG);
+});
+
+// The shared classifier fixtures are the parity contract with the Rust
+// classifier (Phase 4.3c.6): same raw blocks, same classes.
+const classifierFixtures = JSON.parse(
+  readFileSync(new URL("../lib/ua-classifier-fixtures.json", import.meta.url), "utf8"),
+) as { cases: { name: string; present: boolean; ua_config: unknown; expect: string }[] };
+
+for (const c of classifierFixtures.cases) {
+  test(`classifier fixture: ${c.name}`, () => {
+    assert.equal(classifyUa(c.present ? c.ua_config : undefined), c.expect);
+  });
+}
+
+test("parse: override_base and the new origins round-trip", () => {
+  const parsed = parseUaConfig({
+    schema_version: 1,
+    mode: "browser",
+    selected: null,
+    custom_override: true,
+    origin: "donor",
+    override_base: { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "donor" },
+  });
+  assert.equal(parsed?.origin, "donor");
+  assert.deepEqual(parsed?.override_base, { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "donor" });
+  const bad = parseUaConfig({
+    schema_version: 1, mode: "browser", selected: null, custom_override: true,
+    override_base: { user_agent: "x", source: "guessed" },
+  });
+  assert.equal(bad, null);
 });

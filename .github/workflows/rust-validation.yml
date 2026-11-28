@@ -9,6 +9,7 @@ on:
     paths:
       - "crates/ua-validation/**"
       - "src/entities/profile/lib/ua-validation-fixtures.json"
+      - "src/entities/profile/lib/ua-classifier-fixtures.json"
       - ".github/workflows/rust-validation.yml"
 
 permissions:

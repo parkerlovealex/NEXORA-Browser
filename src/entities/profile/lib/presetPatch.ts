@@ -1,0 +1,105 @@
+/** Fingerprint preset application (Phase 4.3c.5). Pure leaf module.
+ *
+ *  Two different operations that used to be one silent one:
+ *  - a GPU pick is GPU-ONLY: it patches the preset id and the drawn
+ *    hardware values, and never the user agent — the profile keeps its
+ *    identity byte-for-byte, ua_config included (it is not part of the
+ *    patch at all);
+ *  - a COMPLETE preset application is explicit: `presetChanges` lists the
+ *    real before/after values for the confirmation, and
+ *    `completePresetPatch` applies every one of them, user agent included,
+ *    in a single patch — all of them or (on cancel) none. */
+
+import type { ProfileForm } from "../model/types";
+import type { FingerprintEntry } from "../../fingerprint/model/types";
+import { pickedPlatformVersion } from "./phone.ts";
+import { parseUserAgent } from "./uaConsistency.ts";
+
+export type PresetPicks = {
+  hardware_concurrency?: number;
+  device_memory?: number;
+  platform_version?: string;
+};
+
+/// The GPU-only patch: preset identity + drawn hardware. No user_agent —
+/// that absence is the rule this module exists to keep.
+export function gpuOnlyPatch(
+  f: ProfileForm,
+  fp: FingerprintEntry,
+  picks: PresetPicks,
+): Partial<ProfileForm> {
+  const nav = fp.payload?.navigator ?? {};
+  return {
+    gpu_preset_id: fp.id,
+    hardware_concurrency: picks.hardware_concurrency ?? nav.hardware_concurrency ?? f.hardware_concurrency,
+    device_memory: picks.device_memory ?? nav.device_memory ?? f.device_memory,
+    // The template's own when the backend draws none, never the previous OS's (#131).
+    platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
+  };
+}
+
+/// The complete-preset patch: the GPU-only patch plus the donor's user
+/// agent. Applied only after the explicit confirmation.
+export function completePresetPatch(
+  f: ProfileForm,
+  fp: FingerprintEntry,
+  picks: PresetPicks,
+): Partial<ProfileForm> {
+  const nav = fp.payload?.navigator ?? {};
+  return {
+    ...gpuOnlyPatch(f, fp, picks),
+    user_agent: nav.user_agent ?? f.user_agent,
+  };
+}
+
+export type PresetChange = { field: string; current: string; proposed: string };
+
+function uaSummary(ua: string): string {
+  const p = parseUserAgent(ua);
+  if (!p.family) return "Unrecognized";
+  const name = p.family === "chromium" ? "Chrome" : p.family === "gecko" ? "Firefox" : "Safari";
+  return `${name} ${p.major ?? "?"} (${p.platform ?? "unknown OS"})`;
+}
+
+function screenSummary(w?: number, h?: number): string {
+  return w && h ? `${w}×${h}` : "—";
+}
+
+/// The real before/after rows the confirmation shows. Every field the
+/// complete preset touches is listed, changed or not — no hidden
+/// modifications.
+export function presetChanges(
+  f: ProfileForm,
+  current: FingerprintEntry | null,
+  fp: FingerprintEntry,
+  picks: PresetPicks,
+): PresetChange[] {
+  const patch = completePresetPatch(f, fp, picks);
+  const donorScreen = fp.payload?.screen ?? {};
+  const currentScreen = current?.payload?.screen ?? {};
+  return [
+    { field: "gpu", current: current?.label ?? "—", proposed: fp.label },
+    { field: "platform", current: current?.platform ?? "—", proposed: fp.platform },
+    { field: "userAgent", current: uaSummary(f.user_agent), proposed: uaSummary(patch.user_agent ?? f.user_agent) },
+    {
+      field: "platformVersion",
+      current: f.platform_version || "—",
+      proposed: patch.platform_version || "—",
+    },
+    {
+      field: "cores",
+      current: String(f.hardware_concurrency),
+      proposed: String(patch.hardware_concurrency ?? f.hardware_concurrency),
+    },
+    {
+      field: "memory",
+      current: `${f.device_memory} GB`,
+      proposed: `${patch.device_memory ?? f.device_memory} GB`,
+    },
+    {
+      field: "display",
+      current: screenSummary(currentScreen.width, currentScreen.height),
+      proposed: screenSummary(donorScreen.width, donorScreen.height),
+    },
+  ];
+}

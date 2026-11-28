@@ -3,10 +3,11 @@ import { useLatched } from "@proxyshard/shardx-ui-kit";
 import { HOST_OS } from "../../../../shared/lib/utils";
 import { useDialogLife } from "../../../../shared/lib/useDialogLife";
 import { matchesOs, osIdFor } from "../../../../shared/constants";
-import { enrichPicksForPreset, pickedPlatformVersion, type ProfileForm } from "../../../../entities/profile";
+import { enrichPicksForPreset, gpuOnlyPatch, completePresetPatch, presetChanges, type PresetChange, type PresetPicks, type ProfileForm } from "../../../../entities/profile";
 import type { FingerprintEntry } from "../../../../entities/fingerprint";
 import { useGpuCompat, verdictsLoaded } from "../../../../shared/model/gpuCompat";
 import { IncompatibleWarningModal } from "../../../gpu-compat";
+import { PresetConfirmModal } from "./PresetConfirmModal";
 
 export type FingerprintPick = {
   osFilter: string;
@@ -14,6 +15,11 @@ export type FingerprintPick = {
   gpusForOs: FingerprintEntry[];
   /** Applies a pick that fits this machine, and asks first otherwise. */
   chooseGpu: (id: string) => void;
+  /** Asks, with the real before/after list, then applies the COMPLETE
+   *  preset (user agent included). The only path that changes the UA. */
+  applyPreset: (id: string) => void;
+  /** The "apply complete preset" confirmation dialog, when one is pending. */
+  presetConfirm: ReactNode;
   /** The profile's template is no longer in the library. Nothing changes
    *  until the user picks another. */
   missing: boolean;
@@ -54,29 +60,53 @@ export function useFingerprintPick(
   const warningLife = useDialogLife(pendingGpu != null);
   const pendingGpuShown = useLatched(pendingGpu);
 
-  /// Pick GPU = full fingerprint snap; toStored carries lib.payload at save.
+  /// Pick GPU = GPU-only (Phase 4.3c.5): the preset id and the drawn
+  /// hardware values change; the user agent — the profile's identity —
+  /// never does. The complete preset, UA included, is `applyPreset` below,
+  /// behind its confirmation.
   const setGpu = async (id: string) => {
     const fp = fingerprints.find((x) => x.id === id);
     if (!fp) return;
     const forId = f.id;
-    const nav = fp.payload?.navigator ?? {};
     // Ask Rust for the same hw + platform_version triplet save uses.
-    let picks: { hardware_concurrency?: number; device_memory?: number; platform_version?: string } = {};
+    let picks: PresetPicks = {};
     try {
       picks = await enrichPicksForPreset(id);
     } catch {
       // Fall back to preset's nav defaults if Rust enrich fails.
     }
-    patch(forId, {
-      gpu_preset_id: id,
-      hardware_concurrency: picks.hardware_concurrency ?? nav.hardware_concurrency ?? f.hardware_concurrency,
-      device_memory: picks.device_memory ?? nav.device_memory ?? f.device_memory,
-      // The template's own when the backend draws none, never the previous OS's (#131).
-      platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
-      user_agent: nav.user_agent ?? f.user_agent,
-    });
+    patch(forId, gpuOnlyPatch(f, fp, picks));
     // A pick of another OS (From template) moves the OS control with it.
     setOsFilter(osIdFor(fp.platform));
+  };
+
+  // A complete-preset application held back until the operator has seen
+  // the full before/after list. Confirm applies the one patch; cancel
+  // applies nothing.
+  const [pendingPreset, setPendingPreset] = useState<{
+    id: string;
+    changes: PresetChange[];
+    patch: Partial<ProfileForm>;
+  } | null>(null);
+  const presetLife = useDialogLife(pendingPreset != null);
+  const pendingPresetShown = useLatched(pendingPreset);
+
+  const applyPreset = (id: string) => {
+    void (async () => {
+      const fp = fingerprints.find((x) => x.id === id);
+      if (!fp) return;
+      let picks: PresetPicks = {};
+      try {
+        picks = await enrichPicksForPreset(id);
+      } catch {
+        // The preset's own values, as in setGpu.
+      }
+      setPendingPreset({
+        id,
+        changes: presetChanges(f, currentFp ?? null, fp, picks),
+        patch: completePresetPatch(f, fp, picks),
+      });
+    })();
   };
 
   // Waits up to a second for this machine's verdicts; the rows say "Checking this
@@ -139,5 +169,21 @@ export function useFingerprintPick(
     />
   ) : null;
 
-  return { osFilter, pickOs, gpusForOs, chooseGpu, missing, warning, checking };
+  const presetConfirm = presetLife.mounted && pendingPresetShown ? (
+    <PresetConfirmModal
+      key={presetLife.session}
+      open={pendingPreset != null}
+      changes={pendingPresetShown.changes}
+      onConfirm={() => {
+        const p = pendingPresetShown;
+        setPendingPreset(null);
+        patch(f.id, p.patch);
+        const fp = fingerprints.find((x) => x.id === p.id);
+        if (fp) setOsFilter(osIdFor(fp.platform));
+      }}
+      onCancel={() => setPendingPreset(null)}
+    />
+  ) : null;
+
+  return { osFilter, pickOs, gpusForOs, chooseGpu, applyPreset, presetConfirm, missing, warning, checking };
 }

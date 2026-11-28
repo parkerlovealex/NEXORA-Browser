@@ -45,7 +45,34 @@ permissions:
   contents: write   # needed to create / attach assets to releases
 
 jobs:
+  validate-release-version:
+    name: validate release version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches the app version, and version declarations agree
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then tag="$INPUT_TAG"; else tag="${GITHUB_REF#refs/tags/}"; fi
+          tauri_v=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          cargo_v=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
+          pkg_v=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
+          echo "tag=$tag tauri=$tauri_v cargo=$cargo_v package=$pkg_v"
+          if [ "$tauri_v" != "$cargo_v" ] || [ "$tauri_v" != "$pkg_v" ]; then
+            echo "::error::version declarations disagree (tauri=$tauri_v cargo=$cargo_v package=$pkg_v)"
+            exit 1
+          fi
+          if [ "$tag" != "v$tauri_v" ]; then
+            echo "::error::release tag $tag does not match app version v$tauri_v"
+            exit 1
+          fi
+          echo "release version OK: $tag"
+
   build:
+    needs: validate-release-version
     strategy:
       fail-fast: false
       matrix:
@@ -326,7 +353,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [validate-release-version, build]
     runs-on: ubuntu-latest
     name: publish release
     steps:

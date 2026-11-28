@@ -68,7 +68,9 @@ export function useFingerprintPick(
     const fp = fingerprints.find((x) => x.id === id);
     if (!fp) return;
     const forId = f.id;
-    // Ask Rust for the same hw + platform_version triplet save uses.
+    // Ask Rust for the drawn hardware values save uses. The enrich result
+    // also carries a platform_version, which the GPU-only patch ignores on
+    // purpose — it belongs to the confirmed complete preset only.
     let picks: PresetPicks = {};
     try {
       picks = await enrichPicksForPreset(id);

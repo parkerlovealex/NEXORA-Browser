@@ -2,13 +2,14 @@
  *
  *  Two different operations that used to be one silent one:
  *  - a GPU pick is GPU-ONLY: it patches the preset id and the drawn
- *    hardware values, and never the user agent — the profile keeps its
- *    identity byte-for-byte, ua_config included (it is not part of the
- *    patch at all);
+ *    hardware values (cores, memory), and nothing else — the user agent,
+ *    ua_config, platform_version and therefore the client hints all keep
+ *    their existing values byte-for-byte;
  *  - a COMPLETE preset application is explicit: `presetChanges` lists the
  *    real before/after values for the confirmation, and
- *    `completePresetPatch` applies every one of them, user agent included,
- *    in a single patch — all of them or (on cancel) none. */
+ *    `completePresetPatch` applies every one of them — user agent and
+ *    platform_version included — in a single patch: all of them or (on
+ *    cancel) none. */
 
 import type { ProfileForm } from "../model/types";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
@@ -21,8 +22,10 @@ export type PresetPicks = {
   platform_version?: string;
 };
 
-/// The GPU-only patch: preset identity + drawn hardware. No user_agent —
-/// that absence is the rule this module exists to keep.
+/// The GPU-only patch: preset identity + drawn hardware (cores, memory).
+/// No user_agent, no ua_config, no platform_version — platform_version is
+/// serialized into navigator data AND client hints, so a GPU pick must
+/// never carry it; those absences are the rule this module exists to keep.
 export function gpuOnlyPatch(
   f: ProfileForm,
   fp: FingerprintEntry,
@@ -33,13 +36,12 @@ export function gpuOnlyPatch(
     gpu_preset_id: fp.id,
     hardware_concurrency: picks.hardware_concurrency ?? nav.hardware_concurrency ?? f.hardware_concurrency,
     device_memory: picks.device_memory ?? nav.device_memory ?? f.device_memory,
-    // The template's own when the backend draws none, never the previous OS's (#131).
-    platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
   };
 }
 
 /// The complete-preset patch: the GPU-only patch plus the donor's user
-/// agent. Applied only after the explicit confirmation.
+/// agent and platform version. Applied only after the explicit
+/// confirmation.
 export function completePresetPatch(
   f: ProfileForm,
   fp: FingerprintEntry,
@@ -48,6 +50,8 @@ export function completePresetPatch(
   const nav = fp.payload?.navigator ?? {};
   return {
     ...gpuOnlyPatch(f, fp, picks),
+    // The template's own when the backend draws none, never the previous OS's (#131).
+    platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
     user_agent: nav.user_agent ?? f.user_agent,
   };
 }

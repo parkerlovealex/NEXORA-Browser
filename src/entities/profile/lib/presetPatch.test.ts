@@ -37,17 +37,39 @@ const donor: any = {
 };
 const picks = { hardware_concurrency: 8, device_memory: 16, platform_version: "15.0.0" };
 
-test("GPU-only selection: UA and ua_config untouched", () => {
+test("GPU-only selection: UA, ua_config and platform_version untouched", () => {
   const patch = gpuOnlyPatch(form, donor, picks);
   assert.equal("user_agent" in patch, false);
   assert.equal("ua_config" in patch, false);
+  // platform_version feeds navigator data AND client hints at save time,
+  // so it must not ride along with a GPU pick either.
+  assert.equal("platform_version" in patch, false);
   assert.equal(patch.gpu_preset_id, "gpu-new");
   assert.equal(patch.hardware_concurrency, 8);
   assert.equal(patch.device_memory, 16);
-  assert.equal(patch.platform_version, "15.0.0");
-  // Applying it to the form leaves the identity alone.
+  // Applied to the form, every identity input to serialization is
+  // unchanged — so the serialized navigator.user_agent and client_hints
+  // (both derived from these fields by toStored) are unchanged too.
   const after = { ...form, ...patch };
   assert.equal(after.user_agent, UA_BEFORE);
+  assert.deepEqual(after.ua_config, form.ua_config);
+  assert.equal(after.platform_version, form.platform_version);
+});
+
+test("OS-only selection (same GPU-only path): UA and platform_version unchanged", () => {
+  const macDonor: any = {
+    ...donor,
+    id: "gpu-mac",
+    platform: "macOS",
+    payload: {
+      navigator: { user_agent: UA_BEFORE, hardware_concurrency: 8, device_memory: 16 },
+      screen: { width: 1512, height: 982 },
+      client_hints: { platform_version: "14.5.0" },
+    },
+  };
+  const after = { ...form, ...gpuOnlyPatch(form, macDonor, { hardware_concurrency: 8, device_memory: 16, platform_version: "14.5.0" }) };
+  assert.equal(after.user_agent, UA_BEFORE);
+  assert.equal(after.platform_version, form.platform_version);
   assert.deepEqual(after.ua_config, form.ua_config);
 });
 

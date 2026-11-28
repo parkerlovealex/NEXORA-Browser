@@ -451,6 +451,7 @@ jobs:
   # ---- the team server ----
 
   team-server:
+    needs: validate-release-version
     strategy:
       fail-fast: false
       matrix:
@@ -619,6 +620,7 @@ jobs:
   # Each architecture built on its own kind of runner, pushed by digest, then
   # tagged together below: no emulation.
   team-server-image:
+    needs: validate-release-version
     strategy:
       fail-fast: false
       matrix:

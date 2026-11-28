@@ -98,3 +98,38 @@ fn missing_original_is_an_error_and_creates_nothing() {
     assert!(!file.exists());
     assert!(!temp_path_for(&file).exists());
 }
+
+#[test]
+fn temporary_write_failure_preserves_the_original() {
+    let dir = scratch("tmp-blocked");
+    let file = dir.join("p.json");
+    fs::write(&file, br#"{"v":1}"#).unwrap();
+    // A directory where the temp file must go: creation fails.
+    fs::create_dir_all(temp_path_for(&file)).unwrap();
+    assert!(atomic_write(&file, br#"{"v":2}"#, &json_ok).is_err());
+    assert_eq!(fs::read(&file).unwrap(), br#"{"v":1}"#);
+}
+
+#[test]
+fn rollback_failure_is_reported_distinctly() {
+    let dir = scratch("rollback-fails");
+    let file = dir.join("p.json");
+    fs::write(&file, br#"{"v":1}"#).unwrap();
+    // Every replacement writes garbage but reports success: the first
+    // fails verification, and the rollback lands garbage too — which
+    // must NOT be reported as a successful restoration.
+    let corrupting = |tmp: &Path, dest: &Path| -> io::Result<()> {
+        fs::write(dest, b"garbage-not-json")?;
+        let _ = fs::remove_file(tmp);
+        Ok(())
+    };
+    let err = atomic_write_with(&file, br#"{"v":2}"#, &json_ok, &corrupting).unwrap_err();
+    assert!(
+        err.to_string().contains("rollback failed"),
+        "rollback failure must be reported distinctly, got: {err}"
+    );
+    assert!(
+        !err.to_string().contains("original was restored"),
+        "a failed rollback must not claim restoration, got: {err}"
+    );
+}

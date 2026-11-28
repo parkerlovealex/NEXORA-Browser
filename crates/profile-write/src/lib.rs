@@ -133,11 +133,18 @@ pub fn atomic_write_with(
         return Err(e);
     }
 
-    // 5. Verify the replacement; roll back on any mismatch.
+    // 5. Verify the replacement; roll back on any mismatch. The
+    // rollback itself is verified: a restoration that does not land
+    // is reported distinctly, never claimed as successful.
     match fs::read(path) {
         Ok(on_disk) if on_disk == new_bytes && validate(&on_disk) => Ok(()),
         _ => {
-            let rolled_back = write_tmp(&original).and_then(|_| replace(&tmp, path));
+            let rolled_back = write_tmp(&original)
+                .and_then(|_| replace(&tmp, path))
+                .and_then(|_| match fs::read(path) {
+                    Ok(b) if b == original => Ok(()),
+                    _ => Err(invalid("the restored bytes do not match the original")),
+                });
             match rolled_back {
                 Ok(()) => Err(invalid(
                     "replacement failed verification; the original was restored",

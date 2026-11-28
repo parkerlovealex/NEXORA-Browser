@@ -928,6 +928,151 @@ fn add_apple_webgpu_features(cfg: &mut serde_json::Value) -> bool {
 }
 
 #[cfg(test)]
+mod migration_regression_tests {
+    use super::{
+        effective_installed_version, migrate_dir_to, migrate_unlocked, migration_record_advances,
+        migration_signature, Manifest, MIGRATION_REV,
+    };
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+
+    const TARGET: &str = "159.0.8154.33";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-migration-regression-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn normal_profile() -> serde_json::Value {
+        json!({
+            "navigator": {
+                "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                "platform": "Windows"
+            },
+            "client_hints": { "brand_version": "158", "brand_full_version": "158.0.8127.36" },
+            "tls": { "curves": [29, 23] },
+            "ua_config": {
+                "schema_version": 1, "mode": "browser",
+                "selected": { "catalog_release_id": "2026.11.28.3", "platform": "windows",
+                              "device_id": null, "browser_id": "chrome",
+                              "browser_version": "158.0.8127.36", "template_id": null },
+                "custom_override": false
+            }
+        })
+    }
+
+    #[test]
+    fn explicit_null_config_is_legacy_and_malformed_json_is_skipped() {
+        let dir = scratch("null-and-malformed");
+        let null_file = dir.join("null.json");
+        let null_text =
+            r#"{"navigator":{"user_agent":"Mozilla/5.0 Chrome/158.0.0.0"},"ua_config":null}"#;
+        fs::write(&null_file, null_text).unwrap();
+        let bad_file = dir.join("bad.json");
+        fs::write(&bad_file, "{not json").unwrap();
+
+        let (changed, failures) = migrate_dir_to(&dir, TARGET);
+        assert_eq!((changed, failures), (0, 0), "both are skips, not failures");
+        assert_eq!(fs::read_to_string(&null_file).unwrap(), null_text);
+        assert_eq!(fs::read_to_string(&bad_file).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn normal_migration_preserves_tls_and_selection_and_writes_no_grease() {
+        let dir = scratch("preservation");
+        let file = dir.join("p.json");
+        let original = normal_profile();
+        fs::write(&file, serde_json::to_string(&original).unwrap()).unwrap();
+
+        let (changed, failures) = migrate_dir_to(&dir, TARGET);
+        assert_eq!((changed, failures), (1, 0));
+        let got: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(got["tls"], original["tls"], "stored TLS fields survive");
+        assert_eq!(
+            got["ua_config"]["selected"], original["ua_config"]["selected"],
+            "the catalog selection survives normal migration"
+        );
+        let hints = got["client_hints"].as_object().unwrap();
+        for key in ["grease_brand", "grease_version", "grease_full_version"] {
+            assert!(!hints.contains_key(key), "GREASE is never newly written ({key})");
+        }
+        assert_eq!(got["client_hints"]["brand_version"], "159");
+    }
+
+    #[test]
+    fn signature_and_installed_engine_eligibility() {
+        // The signature is a pure function of the installed version and
+        // MIGRATION_REV: an upstream manifest change cannot alter it,
+        // and a revision bump changes every signature (re-eligibility).
+        assert_eq!(
+            migration_signature(TARGET),
+            format!("{TARGET}|m{MIGRATION_REV}")
+        );
+        assert_eq!(migration_signature(TARGET), migration_signature(TARGET));
+        assert_ne!(migration_signature(TARGET), migration_signature("158.0.8127.36"));
+
+        // An installed engine recorded in the local manifest is the
+        // migration authority.
+        let installed = Manifest {
+            installed_chromium_version: Some(TARGET.to_string()),
+            ..Default::default()
+        };
+        assert_eq!(effective_installed_version(&installed).as_deref(), Some(TARGET));
+        // Nothing installed: no migration. The compiled-in fallback is
+        // never consulted on this path (on the test machine no engine
+        // bundle marker exists).
+        assert_eq!(effective_installed_version(&Manifest::default()), None);
+    }
+
+    #[test]
+    fn applied_record_decision_table() {
+        assert!(migration_record_advances(0));
+        assert!(!migration_record_advances(1));
+        assert!(!migration_record_advances(7));
+
+        // Skips only (legacy + locked): zero failures, record may advance.
+        let dir = scratch("record-skips");
+        let legacy = dir.join("legacy.json");
+        fs::write(&legacy, r#"{"navigator":{"user_agent":"Mozilla/5.0 Chrome/158.0.0.0"}}"#)
+            .unwrap();
+        let mut locked_cfg = normal_profile();
+        locked_cfg["_meta"] = json!({ "lock": { "sealed": true } });
+        fs::write(dir.join("locked.json"), serde_json::to_string(&locked_cfg).unwrap()).unwrap();
+        let (_, failures) = migrate_dir_to(&dir, TARGET);
+        assert!(migration_record_advances(failures), "skips never block the record");
+
+        // One blocked eligible profile: the record must hold.
+        let dir = scratch("record-blocked");
+        let bad = dir.join("bad.json");
+        fs::write(&bad, serde_json::to_string(&normal_profile()).unwrap()).unwrap();
+        fs::create_dir_all(profile_write::temp_path_for(&bad)).unwrap();
+        let (_, failures) = migrate_dir_to(&dir, TARGET);
+        assert!(!migration_record_advances(failures), "a failed eligible profile blocks the record");
+    }
+
+    #[test]
+    fn unlock_without_an_installed_engine_changes_nothing() {
+        // On the test machine no engine is installed, so the unlock
+        // path has no migration authority — for any class.
+        let mut normal = normal_profile();
+        let before = normal.clone();
+        assert!(!migrate_unlocked(&mut normal));
+        assert_eq!(normal, before);
+        let mut legacy = json!({ "navigator": { "user_agent": "Mozilla/5.0 Chrome/158.0.0.0" } });
+        let before = legacy.clone();
+        assert!(!migrate_unlocked(&mut legacy));
+        assert_eq!(legacy, before);
+    }
+}
+
+#[cfg(test)]
 mod platform_version_migration_tests {
     use super::migrate_value;
     use serde_json::json;
@@ -1708,6 +1853,14 @@ mod adopt_tests {
 /// user-added) to `chromium_version`. Bundled templates are already at the new
 /// version after the seed; user-added fingerprints get their UA + client_hints
 /// bumped here (their custom fields are preserved).
+/// Commit 5.4's applied-record rule, as one decision both migration
+/// callers share: the applied migration record advances only when no
+/// eligible profile failed. Skips (locked, legacy, invalid) never
+/// reach the failure count, so they never block the record.
+fn migration_record_advances(failures: usize) -> bool {
+    failures == 0
+}
+
 /// One full migration pass over the profiles directory. Returns
 /// (files changed, failures). The applied migration record may only
 /// advance when failures is zero (Commit 5.4).
@@ -1787,7 +1940,7 @@ pub async fn ensure_profiles_migrated() {
     if n > 0 {
         eprintln!("[runtime] migrated {n} profile file(s) to {sig}");
     }
-    if failures > 0 {
+    if !migration_record_advances(failures) {
         // The applied record must not advance: a later run retries the
         // failed profiles (migration is idempotent for those already
         // done). Locked, legacy and invalid skips are not failures.
@@ -2036,7 +2189,7 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         if n > 0 {
             eprintln!("[runtime] migrated {n} profile file(s) to {sig}");
         }
-        if failures > 0 {
+        if !migration_record_advances(failures) {
             migration_complete = false;
             eprintln!(
                 "[runtime] migration incomplete: {failures} eligible profile write(s) failed; applied record unchanged"

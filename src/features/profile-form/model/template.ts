@@ -1,4 +1,5 @@
-import { fromStored, toStored, type ProfileForm } from "../../../entities/profile";
+import { fromStored, toStored, engineMajorFromVersion, type ProfileForm } from "../../../entities/profile";
+import { useGpuCompat } from "../../../shared/model/gpuCompat";
 import type { FingerprintEntry } from "../../../entities/fingerprint";
 import { osOfPlatform, templateSettingsOf, type TemplateSource } from "../../../entities/template";
 
@@ -14,7 +15,7 @@ const NOISE = ["canvas", "webgl", "audio", "client_rects", "sensors", "fonts"] a
  *  those it has); the rest come with the new profile's own fingerprint. */
 export function formOfTemplate(settings: Record<string, any> | null | undefined): Partial<ProfileForm> {
   const s = settings ?? {};
-  const f = fromStored(s);
+  const f = fromStored(s, engineMajorFromVersion(useGpuCompat.getState().caps?.engine_version));
   const out: Partial<ProfileForm> = {};
   const nav = s.navigator ?? {};
   const meta = s._meta ?? {};

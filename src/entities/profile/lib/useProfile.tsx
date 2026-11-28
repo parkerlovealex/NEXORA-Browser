@@ -25,6 +25,7 @@ import {
   folderAdd, folderDelete, folderRename, cookiesExportToFile, cookiesImport, enrichPicksForPreset,
 } from "../model/api";
 import { fromStored, toStored } from "../model/form";
+import { engineMajorFromVersion } from "./engineDefault";
 import { proxyMissing } from "./listing";
 import { pickedPlatformVersion } from "./phone";
 import { forgetChanged, forgetForm, peekForm, rememberForm } from "./formCache";
@@ -784,7 +785,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     const stored = await profileGet(id);
     // A protected profile's stub has no fingerprint: no form is made of it.
     if (isLockedStub(stored)) throw LOCK_REFUSALS.needsPassword;
-    const form = fromStored(stored);
+    const form = fromStored(stored, engineMajorFromVersion(useGpuCompat.getState().caps?.engine_version));
     rememberForm(form);
     return form;
   },

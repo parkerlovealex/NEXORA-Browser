@@ -1,12 +1,14 @@
 import type { ProfileForm, NoiseMode } from "./types";
 import { parseUaConfig, uaConfigForStored } from "./uaConfig";
 import { mergeProfileMeta } from "./profileMeta";
+import { engineDefaultUa, defaultClientHints, type DesktopOs } from "../lib/engineDefault";
+import { parseUserAgent } from "../lib/uaConsistency";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
 import { claimsMobile, isAndroidRelease } from "../lib/phone";
 
-export const defaultForm = (): ProfileForm => ({
+export const defaultForm = (engineMajor?: number | null): ProfileForm => ({
   id: "",
   rev: 0,
   name: "",
@@ -28,10 +30,14 @@ export const defaultForm = (): ProfileForm => ({
   // Empty until snapped to gpusForOs[0] by useEffect.
   gpu_preset_id: "",
   real_gpu: false,
-  user_agent:
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
-  // No catalog selection recorded yet (Phase 4.3c); the engine-derived
-  // default replaces this hardcoded UA in 4.3c.4.
+  // The engine-derived default (Phase 4.3c.4): a reduced-token UA at the
+  // installed engine's major, supplied by the caller from the runtime's
+  // own report (GPU-caps probe); the documented fallback applies when the
+  // runtime has not reported yet. Never a catalog version, never a
+  // fabricated full build.
+  user_agent: engineDefaultUa("macos", engineMajor),
+  // No catalog selection recorded yet (Phase 4.3c): ua_config stays absent
+  // until an actual catalog selection or an explicit override is made.
   ua_config: null,
   hardware_concurrency: 8,
   device_memory: 16,
@@ -63,8 +69,8 @@ export const defaultForm = (): ProfileForm => ({
   media_video_in: 1,
 });
 
-export function fromStored(stored: any): ProfileForm {
-  const f = defaultForm();
+export function fromStored(stored: any, engineMajor?: number | null): ProfileForm {
+  const f = defaultForm(engineMajor);
   if (!stored) return f;
   f.id = stored?._meta?.id ?? "";
   f.rev = stored?._meta?.rev ?? 0;
@@ -202,6 +208,20 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
       ...(base.client_hints || {}),
       platform_version: pv,
     };
+  }
+  // A brand-new profile with no donor hints gets consistent defaults
+  // derived from its effective UA (Phase 4.3c.4): platform + engine major
+  // only — no fabricated full version, no GREASE. Donor hints always win;
+  // existing profiles are never rewritten here.
+  if (!prev && !base.client_hints) {
+    const parsed = parseUserAgent(f.user_agent);
+    if (
+      parsed.family === "chromium" &&
+      parsed.major !== null &&
+      (parsed.platform === "windows" || parsed.platform === "macos" || parsed.platform === "linux")
+    ) {
+      base.client_hints = defaultClientHints(parsed.platform as DesktopOs, parsed.major, pv || undefined);
+    }
   }
 
   // The rest of the screen block comes from the fingerprint template; only the

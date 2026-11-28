@@ -1096,12 +1096,21 @@ mod apple_webgpu_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("p.json");
-        std::fs::write(&file, mac(M1, "apple", json!(["texture-compression-etc2", "timestamp-query"])).to_string()).unwrap();
+        // Commit 5.3: only Normal-classified profiles migrate. The
+        // fixture carries an explicit (empty) catalog selection so it
+        // classifies Normal; an unclassified profile is Legacy and
+        // would be preserved untouched.
+        let mut fixture = mac(M1, "apple", json!(["texture-compression-etc2", "timestamp-query"]));
+        fixture["ua_config"] = json!({
+            "schema_version": 1, "mode": "browser",
+            "selected": {}, "custom_override": false
+        });
+        std::fs::write(&file, fixture.to_string()).unwrap();
 
-        assert_eq!(migrate_dir_to(&dir, "156.0.8078.48", None, None, None, None, None).unwrap(), 1);
+        assert_eq!(migrate_dir_to(&dir, "156.0.8078.48"), (1, 0));
         let got: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(got["webgpu"]["features"], json!(["texture-compression-etc2", "texture-compression-unaligned", "timestamp-query"]));
-        assert_eq!(migrate_dir_to(&dir, "156.0.8078.48", None, None, None, None, None).unwrap(), 0, "a second run must write nothing");
+        assert_eq!(migrate_dir_to(&dir, "156.0.8078.48"), (0, 0), "a second run must write nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6,17 +6,21 @@
 //! the `ua-validation` crate, the exact mirror of the frontend validator,
 //! tested against the same shared fixtures.
 //!
-//! Policy:
-//! - A payload WITH a `ua_config` key follows the full policy: every error
-//!   finding blocks the save; warnings are logged, never silently "fixed".
-//! - A payload WITHOUT `ua_config` is a legacy profile: it stays saveable
-//!   (its data is preserved; the explicit legacy marking lands in 4.3c.6) —
+//! Policy (Phase 4.3c.6, Commit 5.1 — the shared classifier decides):
+//! - Legacy (no `ua_config`, an explicit null, or the legacy marker):
 //!   only H1 (an unparseable UA, i.e. corrupt data rather than a choice)
-//!   blocks it.
+//!   blocks the save; the profile's data is preserved.
+//! - Normal and ManualOverride: every error finding blocks. The H2
+//!   engine-major exemption for a manual override lives inside the
+//!   validator itself, which reads the same `ua_config`.
+//! - Invalid (a malformed `ua_config` block): fail closed — the write is
+//!   rejected with a diagnostic, no privileges are inferred from the
+//!   malformed data, and the stored payload is left untouched.
 //! - Nothing here rewrites the payload. The error carries the structured
 //!   findings as JSON so the UI can explain what needs correction.
 
 use serde_json::{json, Value};
+use ua_validation::classifier::{classify, UaClass};
 use ua_validation::{validate, Finding, Severity, ValidationInput};
 
 use crate::space::profile::StoredProfile;
@@ -69,8 +73,25 @@ fn input_of(stored: &StoredProfile) -> ValidationInput {
 /// proceed (findings may still carry warnings); Err with the structured
 /// findings JSON when a hard rule blocks it.
 pub fn enforce(stored: &StoredProfile) -> anyhow::Result<Vec<Finding>> {
+    let class = classify(stored.config.get("ua_config"));
+    if class == UaClass::Invalid {
+        // Fail closed. The malformed block is evidence, not a policy: it
+        // grants no override exemption, and rejecting the write leaves the
+        // stored payload exactly as it was.
+        let report = json!({
+            "error": "ua_validation_failed",
+            "class": class,
+            "legacy": false,
+            "findings": [{
+                "code": "INVALID",
+                "severity": "error",
+                "message": "The stored ua_config is malformed; the write is rejected and the original data is preserved.",
+            }],
+        });
+        anyhow::bail!("UA validation failed: {}", report);
+    }
     let findings = validate(&input_of(stored));
-    let legacy = !stored.config.contains_key("ua_config");
+    let legacy = class == UaClass::Legacy;
     let blocking: Vec<&Finding> = findings
         .iter()
         .filter(|f| f.severity == Severity::Error && (!legacy || f.code == "H1"))
@@ -85,6 +106,7 @@ pub fn enforce(stored: &StoredProfile) -> anyhow::Result<Vec<Finding>> {
     }
     let report = json!({
         "error": "ua_validation_failed",
+        "class": class,
         "legacy": legacy,
         "findings": findings.iter().map(|f| json!({
             "code": f.code,

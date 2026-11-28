@@ -1530,69 +1530,45 @@ pub fn migrate_unlocked(cfg: &mut serde_json::Value) -> bool {
 /// Android release (#131). 9: Linux WebGL in the GLX form Chrome 158 reports, Cedar retired.
 const MIGRATION_REV: u32 = 9;
 
-/// What a migration was applied for; the install path and the start share it.
-fn migration_signature(target: &str, m: &RemoteManifest) -> String {
-    let mut sig = format!(
-        "{target}|{}|{}|{}|{}|m{MIGRATION_REV}",
-        m.grease_brand.as_deref().unwrap_or(""),
-        m.grease_version.as_deref().unwrap_or(""),
-        m.tls.as_ref().map(|t| t.to_string()).unwrap_or_default(),
-        m.engine_build.as_deref().unwrap_or(""),
-    );
-    // Appended only when set, so a manifest without it keeps the signature it had.
-    if let Some(a) = m.android_chromium_version.as_deref() {
-        sig.push_str(&format!("|a{a}"));
-    }
-    if let Some(d) = m.desktop_chromium_versions.as_ref() {
-        let joined: Vec<String> = d.iter().map(|(os, v)| format!("{os}={v}")).collect();
-        sig.push_str(&format!("|d{}", joined.join(",")));
-    }
-    sig
+/// What a migration was applied for. Phase 4.3c.6 (Commit 5.2 — migration
+/// trust reset): the signature is built ONLY from the installed engine
+/// version and `MIGRATION_REV` — the two legitimate migration triggers.
+/// Upstream manifest fields (grease, TLS, engine build, per-platform
+/// builds) no longer participate: a release announcement upstream must
+/// never, by itself, make this launcher rewrite a single profile.
+fn migration_signature(target: &str) -> String {
+    format!("{target}|m{MIGRATION_REV}")
 }
 
-/// Startup hook: migrate saved profiles + the fingerprint library (bundled +
-/// user-added) to the manifest's engine descriptor when not already done. One
-/// GitHub-manifest GET (never S3). Guarded by `migration_signature`, so a change
-/// to any manifest field it covers, or to `MIGRATION_REV`, re-triggers migration
-/// even for users already on the current version. Also covers users whose
-/// engine auto-updated via the etag path without an explicit install.
+/// Startup hook: migrate saved profiles + the fingerprint library to the
+/// INSTALLED engine's version when not already done. Phase 4.3c.6
+/// (Commit 5.2 — migration trust reset): the upstream manifest is never
+/// consulted here. The only authority is the installed-engine descriptor
+/// (the local manifest's installed record, or the on-disk bundle marker);
+/// with no installed engine there is no migration and the applied record
+/// is left exactly as it was. The compiled-in CHROMIUM_VERSION is a
+/// creation-default fallback, never migration authority.
 pub async fn ensure_profiles_migrated() {
-    let m = fetch_manifest().await;
-    let Some(target) = m.chromium_version.clone() else { return };
-    // TLS is part of the signature: without it a manifest that changes only
-    // the ClientHello shape would be a no-op for anyone already on this
-    // version, and their profiles would keep the previous release's JA4.
-    // engine_build is in the signature too: a release that keeps the Chromium
-    // version but changes what the engine does would otherwise migrate nobody.
-    let sig = migration_signature(&target, &m);
     let mut local = load_manifest();
+    let Some(target) = effective_installed_version(&local) else { return };
+    let sig = migration_signature(&target);
     if local.applied_signature.as_deref() == Some(sig.as_str()) {
         return;
     }
-    // An engine still on another version (an update not in yet, or one that
-    // failed): its profiles keep its version; the install migrates after the swap.
-    let on_disk = binary_path().is_ok_and(|p| p.exists());
-    if on_disk && effective_installed_version(&local).is_some_and(|v| v != target) {
-        return;
-    }
-    let n = migrate_all_to(
-        &target,
-        m.grease_brand.as_deref(),
-        m.grease_version.as_deref(),
-        m.tls.as_ref(),
-        m.android_chromium_version.as_deref(),
-        m.desktop_chromium_versions.as_ref(),
-    );
+    // No upstream extras: grease/TLS/per-platform build values are no
+    // longer migration inputs (existing stored fields are preserved by
+    // migrate_value, never overwritten from a manifest).
+    let n = migrate_all_to(&target, None, None, None, None, None);
     if n > 0 {
         eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
     }
     local.applied_target = Some(EngineTarget {
         chromium_version: target.clone(),
-        grease_brand: m.grease_brand.clone(),
-        grease_version: m.grease_version.clone(),
-        tls: m.tls.clone(),
-        android_chromium_version: m.android_chromium_version.clone(),
-        desktop_chromium_versions: m.desktop_chromium_versions.clone(),
+        grease_brand: None,
+        grease_version: None,
+        tls: None,
+        android_chromium_version: None,
+        desktop_chromium_versions: None,
     });
     local.applied_chromium_version = Some(target);
     local.applied_signature = Some(sig);
@@ -1810,18 +1786,13 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         .or(local.fingerprints_etag.clone());
 
     // Migrate already-created profiles AND the fingerprint library (incl.
-    // user-added) to the new engine descriptor (UA + client_hints incl. grease).
-    // Runs only when the version-or-grease signature changed since last time.
-    let sig = migration_signature(&target_ver, &manifest);
+    // user-added) to the engine this install just placed on disk — the
+    // installed descriptor, which is the only migration authority
+    // (Commit 5.2). The manifest chose what to download; it contributes
+    // no migration values: no grease, TLS or per-platform builds.
+    let sig = migration_signature(&target_ver);
     if local.applied_signature.as_deref() != Some(sig.as_str()) {
-        let n = migrate_all_to(
-            &target_ver,
-            manifest.grease_brand.as_deref(),
-            manifest.grease_version.as_deref(),
-            manifest.tls.as_ref(),
-            manifest.android_chromium_version.as_deref(),
-            manifest.desktop_chromium_versions.as_ref(),
-        );
+        let n = migrate_all_to(&target_ver, None, None, None, None, None);
         if n > 0 {
             eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
         }
@@ -1835,11 +1806,11 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         applied_signature: Some(sig),
         applied_target: Some(EngineTarget {
             chromium_version: target_ver.clone(),
-            grease_brand: manifest.grease_brand.clone(),
-            grease_version: manifest.grease_version.clone(),
-            tls: manifest.tls.clone(),
-            android_chromium_version: manifest.android_chromium_version.clone(),
-            desktop_chromium_versions: manifest.desktop_chromium_versions.clone(),
+            grease_brand: None,
+            grease_version: None,
+            tls: None,
+            android_chromium_version: None,
+            desktop_chromium_versions: None,
         }),
         // Recorded at the swap, never re-read off disk (a leftover
         // `<old>.manifest` once kept the version "stuck"); an engine from

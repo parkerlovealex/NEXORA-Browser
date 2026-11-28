@@ -539,22 +539,20 @@ mod manifest_fetch_tests {
     }
 }
 
-/// Migrate every `*.json` in `dir` to a new engine descriptor: bump
-/// `navigator.user_agent` (Chrome/<major>.0.0.0) and the version fields in
-/// `client_hints` — `brand_version` / `brand_full_version` / `chrome_build` /
-/// `chrome_patch` (derived from the version), plus `grease_brand` /
-/// `grease_version` / `grease_full_version` (from the manifest, since GREASE
-/// can't be derived from the version number). Leaves platform_version,
-/// architecture, webgl, etc. intact. Returns the number of files changed.
-fn migrate_dir_to(
-    dir: &Path,
-    chromium_version: &str,
-    grease_brand: Option<&str>,
-    grease_version: Option<&str>,
-    tls: Option<&serde_json::Value>,
-    android_version: Option<&str>,
-    desktop_versions: Option<&DesktopVersions>,
-) -> Result<usize> {
+/// Migrate every `*.json` profile in `dir` to the installed engine
+/// version, per profile class (Phase 4.3c.6, Commit 5.3 — the shared
+/// classifier decides, exactly as at the write boundary):
+/// - Normal: `migrate_value` — UA token and engine-derived hints follow
+///   the installed engine.
+/// - ManualOverride: the UA is preserved byte-for-byte; only the approved
+///   engine-derived hint fields realign (`migrate_override_hints`).
+/// - Legacy and Invalid: skipped entirely — original bytes preserved,
+///   malformed data never "repaired", no exemptions inferred.
+/// - Locked profiles: skipped here; migrated at unlock against the
+///   then-current installed descriptor.
+/// The fingerprint library is NOT migrated (donor payloads are never
+/// normalized). Returns the number of files changed.
+fn migrate_dir_to(dir: &Path, chromium_version: &str) -> Result<usize> {
     let mut n = 0usize;
     for ent in fs::read_dir(dir)?.flatten() {
         let p = ent.path();
@@ -567,12 +565,57 @@ fn migrate_dir_to(
         if cfg.pointer("/_meta/lock").is_some() {
             continue;
         }
-        if migrate_value(&mut cfg, chromium_version, grease_brand, grease_version, tls, android_version, desktop_versions) {
+        let changed = match ua_validation::classifier::classify(cfg.get("ua_config")) {
+            ua_validation::classifier::UaClass::Normal => {
+                migrate_value(&mut cfg, chromium_version, None, None, None, None, None)
+            }
+            ua_validation::classifier::UaClass::ManualOverride => {
+                migrate_override_hints(&mut cfg, chromium_version)
+            }
+            ua_validation::classifier::UaClass::Legacy
+            | ua_validation::classifier::UaClass::Invalid => false,
+        };
+        if changed {
             fs::write(&p, serde_json::to_string_pretty(&cfg)?)?;
             n += 1;
         }
     }
     Ok(n)
+}
+
+/// A manual override's migration: `navigator.user_agent` is preserved
+/// byte-for-byte (it is the user's explicit choice, exempt from engine
+/// normalization), and only the approved engine-derived `client_hints`
+/// fields realign to the installed engine — `brand_version`,
+/// `brand_full_version`, `chrome_build`, `chrome_patch`, all taken from
+/// the installed version itself, never manufactured from the major alone.
+/// `platform_version`, GREASE, TLS, the override state itself and every
+/// other field are preserved. Whether anything changed.
+fn migrate_override_hints(cfg: &mut serde_json::Value, chromium_version: &str) -> bool {
+    let parts: Vec<&str> = chromium_version.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let major = parts[0];
+    let build: i64 = parts[2].parse().unwrap_or(0);
+    let patch: i64 = parts[3].parse().unwrap_or(0);
+    let Some(ch) = cfg.get_mut("client_hints").and_then(|v| v.as_object_mut()) else {
+        return false;
+    };
+    let wants: Vec<(&str, serde_json::Value)> = vec![
+        ("brand_version", serde_json::json!(major)),
+        ("brand_full_version", serde_json::json!(chromium_version)),
+        ("chrome_build", serde_json::json!(build)),
+        ("chrome_patch", serde_json::json!(patch)),
+    ];
+    let mut changed = false;
+    for (k, want) in wants {
+        if ch.get(k) != Some(&want) {
+            ch.insert(k.to_string(), want);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// One profile's config brought to the engine descriptor; whether it changed.
@@ -935,6 +978,15 @@ fn adopt_library_fields(dir: &Path) -> Result<usize> {
         let Ok(mut cfg) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
         // Sealed: matched by its name alone it would gain readable keys; done when it is unlocked.
         if cfg.pointer("/_meta/lock").is_some() {
+            continue;
+        }
+        // Preservation classes and manual overrides are not adopted into:
+        // adoption rewrites profile fields (a phone's platform_version
+        // among them), which those classes' migration policy forbids.
+        // Only Normal profiles adopt library fields (Commit 5.3).
+        if ua_validation::classifier::classify(cfg.get("ua_config"))
+            != ua_validation::classifier::UaClass::Normal
+        {
             continue;
         }
         if adopt_value(&mut cfg, &lib) {
@@ -1486,42 +1538,37 @@ mod adopt_tests {
 /// user-added) to `chromium_version`. Bundled templates are already at the new
 /// version after the seed; user-added fingerprints get their UA + client_hints
 /// bumped here (their custom fields are preserved).
-fn migrate_all_to(
-    chromium_version: &str,
-    grease_brand: Option<&str>,
-    grease_version: Option<&str>,
-    tls: Option<&serde_json::Value>,
-    android_version: Option<&str>,
-    desktop_versions: Option<&DesktopVersions>,
-) -> usize {
+fn migrate_all_to(chromium_version: &str) -> usize {
     let mut n = 0;
     if let Ok(d) = crate::store::profiles_dir() {
-        n += migrate_dir_to(&d, chromium_version, grease_brand, grease_version, tls, android_version, desktop_versions)
-            .unwrap_or(0);
+        n += migrate_dir_to(&d, chromium_version).unwrap_or(0);
         n += adopt_library_fields(&d).unwrap_or(0);
     }
-    if let Ok(d) = crate::store::fingerprints_dir() {
-        n += migrate_dir_to(&d, chromium_version, grease_brand, grease_version, tls, android_version, desktop_versions)
-            .unwrap_or(0);
-    }
+    // The fingerprint library is deliberately absent: donor payloads are
+    // never migrated or normalized (Commit 5.3).
     n
 }
 
-/// A protected profile's config, unlocked for a start, brought to the engine its file could not be
-/// migrated to while sealed. Whether it changed; the caller seals it again.
+/// A protected profile's config, unlocked for a start, brought to the
+/// CURRENT installed engine descriptor — never a stale saved migration
+/// target (Commit 5.3). Per class: Normal profiles migrate and adopt;
+/// manual overrides realign only the approved hint fields (UA preserved
+/// byte-for-byte); legacy and invalid profiles are left exactly as they
+/// are. Whether it changed; the caller seals it again.
 pub fn migrate_unlocked(cfg: &mut serde_json::Value) -> bool {
-    let Some(t) = load_manifest().applied_target else { return false };
-    let moved = migrate_value(
-        cfg,
-        &t.chromium_version,
-        t.grease_brand.as_deref(),
-        t.grease_version.as_deref(),
-        t.tls.as_ref(),
-        t.android_chromium_version.as_deref(),
-        t.desktop_chromium_versions.as_ref(),
-    );
-    let adopted = adopt_value(cfg, &library_by_key());
-    moved || adopted
+    let Some(installed) = engine_version() else { return false };
+    match ua_validation::classifier::classify(cfg.get("ua_config")) {
+        ua_validation::classifier::UaClass::Normal => {
+            let moved = migrate_value(cfg, &installed, None, None, None, None, None);
+            let adopted = adopt_value(cfg, &library_by_key());
+            moved || adopted
+        }
+        ua_validation::classifier::UaClass::ManualOverride => {
+            migrate_override_hints(cfg, &installed)
+        }
+        ua_validation::classifier::UaClass::Legacy
+        | ua_validation::classifier::UaClass::Invalid => false,
+    }
 }
 
 /// Raised when `migrate_dir_to` or `adopt_value` learns a new fix, so a launcher update reruns
@@ -1558,7 +1605,7 @@ pub async fn ensure_profiles_migrated() {
     // No upstream extras: grease/TLS/per-platform build values are no
     // longer migration inputs (existing stored fields are preserved by
     // migrate_value, never overwritten from a manifest).
-    let n = migrate_all_to(&target, None, None, None, None, None);
+    let n = migrate_all_to(&target);
     if n > 0 {
         eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
     }
@@ -1792,7 +1839,7 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
     // no migration values: no grease, TLS or per-platform builds.
     let sig = migration_signature(&target_ver);
     if local.applied_signature.as_deref() != Some(sig.as_str()) {
-        let n = migrate_all_to(&target_ver, None, None, None, None, None);
+        let n = migrate_all_to(&target_ver);
         if n > 0 {
             eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
         }

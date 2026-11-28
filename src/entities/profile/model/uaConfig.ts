@@ -111,15 +111,26 @@ export function cloneUaConfig(cfg: UaConfig): UaConfig {
   return JSON.parse(JSON.stringify(cfg)) as UaConfig;
 }
 
-/// What `toStored` must write for `ua_config` (Phase 4.3c.1a): the form's
-/// parsed config when it carries one; otherwise, when the stored profile
-/// HAS a `ua_config` key the form could not parse (malformed or a future
-/// shape), that original block verbatim — malformed data is preserved,
-/// never silently discarded. `undefined` = write nothing (genuine legacy).
-export function uaConfigForStored(formCfg: UaConfig | null, prev: any): unknown {
+/// What `toStored` must write for `ua_config`. Precedence:
+/// 1. The form's parsed config, cloned (Phase 4.3c.1a).
+/// 2. When the stored profile HAS a `ua_config` key the form could not
+///    parse (malformed or a future shape), that original block verbatim —
+///    malformed data is preserved byte-for-byte, never silently discarded.
+/// 3. First-save provenance (Phase 4.3c.6, Commit 3): no config anywhere —
+///    write the marker that records what actually happened. An existing
+///    profile gets origin "legacy" (and stays legacy-classified: no
+///    selection, no override); a new profile gets "engine-default", or
+///    "donor" when it was built from a fingerprint donor. `selected` is
+///    null in every marker — a catalog selection is never fabricated.
+export function uaConfigForStored(
+  formCfg: UaConfig | null,
+  prev: any,
+  opts?: { isNew?: boolean; fromDonor?: boolean },
+): unknown {
   if (formCfg) return cloneUaConfig(formCfg);
   if (prev && typeof prev === "object" && "ua_config" in prev && prev.ua_config !== undefined) {
     return JSON.parse(JSON.stringify(prev.ua_config));
   }
-  return undefined;
+  const origin = opts?.isNew ? (opts.fromDonor ? "donor" : "engine-default") : "legacy";
+  return { schema_version: 1, mode: "browser", selected: null, custom_override: false, origin };
 }

@@ -168,10 +168,15 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
     ...(f.screen_custom && f.screen_w > 0 && f.screen_h > 0 ? { screen_custom: true } : {}),
   });
   // UA provenance (Phase 4.3c): a top-level payload key, never `_meta`.
-  // Written when the form carries a parsed config; a stored block the form
-  // could not parse is preserved verbatim (4.3c.1a); genuine legacy
-  // profiles (no key at all) stay untouched — nothing is fabricated here.
-  const uaStored = uaConfigForStored(f.ua_config, prev);
+  // Written from the form's parsed config when it carries one; a stored
+  // block the form could not parse is preserved verbatim (4.3c.1a); when
+  // no config exists anywhere, the first-save provenance marker records
+  // what actually happened (4.3c.6 Commit 3): legacy for an existing
+  // profile, engine-default / donor for a new one.
+  const uaStored = uaConfigForStored(f.ua_config, prev, {
+    isNew: !prev,
+    fromDonor: !!f.gpu_preset_id,
+  });
   if (uaStored !== undefined) {
     base.ua_config = uaStored;
   }

@@ -59,10 +59,57 @@ test("4.3c.1a: a malformed stored ua_config is preserved verbatim on save", () =
   assert.deepEqual(malformed.extra, [1, 2]);
 });
 
-test("4.3c.1a: genuine legacy (no key) writes nothing; parsed config wins", () => {
-  assert.equal(uaConfigForStored(null, { navigator: {} }), undefined);
-  assert.equal(uaConfigForStored(null, undefined), undefined);
+test("4.3c.1a: parsed config wins over a malformed stored block", () => {
   assert.deepEqual(uaConfigForStored(parseUaConfig(CFG), { ua_config: { schema_version: 9 } }), CFG);
+});
+
+test("4.3c.6 commit 3: an existing legacy profile's first save writes the legacy marker", () => {
+  const got = uaConfigForStored(null, { navigator: {} }) as any;
+  assert.deepEqual(got, { schema_version: 1, mode: "browser", selected: null, custom_override: false, origin: "legacy" });
+  // It stays legacy-classified, and an ordinary edit does not change that.
+  assert.equal(classifyUa(got), "legacy");
+});
+
+test("4.3c.6 commit 3: a legacy profile's second save keeps the marker", () => {
+  const first = uaConfigForStored(null, { navigator: {} });
+  const second = uaConfigForStored(parseUaConfig(first), { ua_config: first });
+  assert.deepEqual(second, first);
+  assert.equal(classifyUa(second), "legacy");
+});
+
+test("4.3c.6 commit 3: new profiles get engine-default / donor markers, never a selection", () => {
+  const engine = uaConfigForStored(null, undefined, { isNew: true, fromDonor: false }) as any;
+  assert.equal(engine.origin, "engine-default");
+  assert.equal(engine.selected, null);
+  assert.equal(classifyUa(engine), "normal");
+  const donor = uaConfigForStored(null, undefined, { isNew: true, fromDonor: true }) as any;
+  assert.equal(donor.origin, "donor");
+  assert.equal(donor.selected, null);
+});
+
+test("4.3c.6 commit 3: a new donor profile with a catalog selection keeps it", () => {
+  const cfg = parseUaConfig({ ...CFG, origin: "donor" });
+  const got = uaConfigForStored(cfg, undefined, { isNew: true, fromDonor: true }) as any;
+  assert.deepEqual(got.selected, CFG.selected);
+  assert.equal(got.origin, "donor");
+});
+
+test("4.3c.6 commit 3: manual override + baseline survive serialization", () => {
+  const cfg = parseUaConfig({
+    schema_version: 1, mode: "browser", selected: null, custom_override: true,
+    origin: "legacy",
+    override_base: { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "stored" },
+  });
+  const got = uaConfigForStored(cfg, { navigator: {} }) as any;
+  assert.equal(got.custom_override, true);
+  assert.deepEqual(got.override_base, { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "stored" });
+  assert.equal(classifyUa(got), "manual-override");
+});
+
+test("4.3c.6 commit 3: malformed preservation outranks the provenance markers", () => {
+  const malformed = { schema_version: 9, mode: "browser", extra: [1, 2] };
+  assert.deepEqual(uaConfigForStored(null, { ua_config: malformed }, { isNew: true, fromDonor: true }), malformed);
+  assert.deepEqual(uaConfigForStored(null, { ua_config: malformed }, { isNew: false }), malformed);
 });
 
 // The shared classifier fixtures are the parity contract with the Rust

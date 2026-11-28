@@ -1,4 +1,5 @@
 import type { ProfileForm, NoiseMode } from "./types";
+import { parseUaConfig, cloneUaConfig } from "./uaConfig";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
@@ -28,6 +29,9 @@ export const defaultForm = (): ProfileForm => ({
   real_gpu: false,
   user_agent:
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+  // No catalog selection recorded yet (Phase 4.3c); the engine-derived
+  // default replaces this hardcoded UA in 4.3c.4.
+  ua_config: null,
   hardware_concurrency: 8,
   device_memory: 16,
   // Empty = inherit donor; setGpu refreshes via enrich_picks_for_preset.
@@ -73,6 +77,7 @@ export function fromStored(stored: any): ProfileForm {
   f.gpu_preset_id = stored?._meta?.gpu_preset_id ?? "";
   f.real_gpu = stored?._meta?.real_gpu === true;
   f.user_agent = stored?.navigator?.user_agent ?? f.user_agent;
+  f.ua_config = parseUaConfig(stored?.ua_config);
   f.hardware_concurrency = stored?.navigator?.hardware_concurrency ?? 8;
   f.refresh_rate = stored?.screen?.refresh_rate ?? 60;
   f.screen_w = stored?.screen?.width ?? 0;
@@ -128,7 +133,13 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
   // Noise seeds the stored profile already has stay; 0 asks the backend for one.
   const seedOf = (k: string): number => (keep ? prev.noise?.[k]?.seed : 0) ?? 0;
 
+  // Unknown `_meta` keys the stored profile already carries survive an edit
+  // (Phase 4.3c data preservation); the known fields below overwrite them,
+  // and the conditional flags are deleted again when their condition no
+  // longer holds, exactly as the old rebuild-from-scratch did.
+  const prevMeta: any = keep && prev._meta && typeof prev._meta === "object" ? prev._meta : {};
   base._meta = {
+    ...prevMeta,
     id: f.id,
     rev: f.rev,
     proxy_id: f.proxy_id,
@@ -145,6 +156,16 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
     // deliberate choice would silently overrule it.
     ...(f.screen_custom && f.screen_w > 0 && f.screen_h > 0 ? { screen_custom: true } : {}),
   };
+  if (!f.real_gpu) delete base._meta.real_gpu;
+  if (!f.color) delete base._meta.color;
+  if (!f.android_media) delete base._meta.android_media;
+  if (!(f.screen_custom && f.screen_w > 0 && f.screen_h > 0)) delete base._meta.screen_custom;
+  // UA provenance (Phase 4.3c): a top-level payload key, never `_meta`.
+  // Written only when the form carries one; a legacy profile (null) keeps
+  // whatever the base already holds — nothing is fabricated here.
+  if (f.ua_config) {
+    base.ua_config = cloneUaConfig(f.ua_config);
+  }
   // "This computer's graphics card": the profile simply carries no graphics
   // block, and the browser then reports what is really here. Nothing else
   // about the profile changes — the template it was built on stays named, so

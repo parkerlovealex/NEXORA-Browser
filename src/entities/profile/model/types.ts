@@ -5,6 +5,32 @@ export type WebRtcMode = "auto" | "tcp_only" | "block";
 export type GeoMode = "auto" | "manual";
 export type UiLanguage = "system" | "profile";
 
+/** The catalog selection recorded in a profile's top-level `ua_config`
+ *  (Phase 4.3c). Every field is a string or null; the selection is what the
+ *  operator picked, never what the engine happens to run — the effective UA
+ *  stays `navigator.user_agent`, and this block is provenance only. */
+export type UaSelection = {
+  catalog_release_id: string | null;
+  platform: string | null;
+  device_id: string | null;
+  browser_id: string | null;
+  browser_version: string | null;
+  template_id: string | null;
+};
+
+/** A profile's UA provenance, stored as a top-level payload key (never in
+ *  `_meta`, which `toStored` rebuilds). Absent from a stored profile = a
+ *  legacy profile: no catalog selection has ever been recorded for it, and
+ *  none may be fabricated. `origin: "legacy"` is written on a legacy
+ *  profile's first explicit edit/save (Phase 4.3c.6), with `selected` null. */
+export type UaConfig = {
+  schema_version: 1;
+  mode: "browser" | "application";
+  selected: UaSelection | null;
+  custom_override: boolean;
+  origin?: "legacy";
+};
+
 export type ProfileMeta = {
   id: string;
   name: string;
@@ -98,6 +124,9 @@ export type ProfileForm = {
    *  Offered only while the profile's OS is this computer's. */
   real_gpu: boolean;
   user_agent: string;
+  /** UA provenance (Phase 4.3c); null = legacy / no selection recorded.
+   *  Round-trips through `ua_config` in the stored payload. */
+  ua_config: UaConfig | null;
   hardware_concurrency: number;
   device_memory: number;
   /// Sec-CH-UA-Platform-Version override; empty = use donor preset's value.

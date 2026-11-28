@@ -40,16 +40,48 @@ jobs:
           $p = Start-Process "$env:RUNNER_TEMP\nexora-setup.exe" -ArgumentList '/S' -Wait -PassThru
           Write-Host "installer exit code: $($p.ExitCode)"
           Start-Sleep -Seconds 5
-          $candidates = @(
-            "$env:LOCALAPPDATA\NEXORA Browser\NEXORA Browser.exe",
-            "$env:LOCALAPPDATA\Programs\NEXORA Browser\NEXORA Browser.exe"
+          # Locate the install through the Windows uninstall registry entry -
+          # the authoritative record - not by guessing folders.
+          $roots = @(
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
           )
-          $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $exe) {
-            $found = Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Filter 'NEXORA Browser.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($found) { $exe = $found.FullName }
+          $entry = $null
+          foreach ($root in $roots) {
+            Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+              $props = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+              if ($props.DisplayName -like '*NEXORA*') {
+                Write-Host "registry entry: DisplayName=$($props.DisplayName) DisplayVersion=$($props.DisplayVersion)"
+                Write-Host "  InstallLocation=$($props.InstallLocation)"
+                Write-Host "  UninstallString=$($props.UninstallString)"
+                Write-Host "  DisplayIcon=$($props.DisplayIcon)"
+                if (-not $entry) { $entry = $props }
+              }
+            }
           }
-          if (-not $exe) { Write-Error 'installed executable not found'; exit 1 }
+          $exe = $null
+          if ($entry -and $entry.InstallLocation -and (Test-Path $entry.InstallLocation)) {
+            $main = Join-Path $entry.InstallLocation 'NEXORA Browser.exe'
+            if (Test-Path $main) { $exe = $main }
+            else {
+              $any = Get-ChildItem $entry.InstallLocation -Filter '*.exe' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ne 'uninstall.exe' } | Select-Object -First 1
+              if ($any) { $exe = $any.FullName }
+            }
+          }
+          if (-not $exe -and $entry -and $entry.DisplayIcon) {
+            $icon = ($entry.DisplayIcon -replace ',\d+$', '').Trim('"')
+            if (Test-Path $icon) { $exe = $icon }
+          }
+          if (-not $exe) {
+            foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+              if (-not $base) { continue }
+              $found = Get-ChildItem $base -Recurse -Filter 'NEXORA Browser.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($found) { $exe = $found.FullName; break }
+            }
+          }
+          if (-not $exe) { Write-Error 'installed executable not found via registry or search'; exit 1 }
           Write-Host "installed exe: $exe"
           Add-Content -Path $env:GITHUB_ENV -Value "APP_EXE=$exe"
 
@@ -108,8 +140,10 @@ jobs:
         run: |
           Get-Process -Name 'NEXORA Browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          $un = "$env:LOCALAPPDATA\NEXORA Browser\uninstall.exe"
-          if (Test-Path $un) { Start-Process $un -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue }
+          $un = $null
+          if ($env:APP_EXE) { $cand = Join-Path (Split-Path $env:APP_EXE) 'uninstall.exe'; if (Test-Path $cand) { $un = $cand } }
+          if (-not $un) { $cand = "$env:LOCALAPPDATA\NEXORA Browser\uninstall.exe"; if (Test-Path $cand) { $un = $cand } }
+          if ($un) { Start-Process $un -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue }
           Remove-Item "$env:APPDATA\nexora-browser" -Recurse -Force -ErrorAction SilentlyContinue
           Remove-Item "$env:LOCALAPPDATA\nexora-browser" -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host 'cleanup done: app stopped, uninstalled, test data removed'

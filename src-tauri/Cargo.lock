@@ -5701,6 +5701,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tower-service",
+ "ua-validation",
  "url",
  "uuid",
  "wasmtime",
@@ -7180,6 +7181,14 @@ name = "typenum"
 version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40ce102ab67701b8526c123c1bab5cbe42d7040ccfd0f64af1a385808d2f43de"
+
+[[package]]
+name = "ua-validation"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "uds_windows"

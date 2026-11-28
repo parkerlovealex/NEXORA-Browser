@@ -421,6 +421,9 @@ pub mod profile {
 
     /// Saves a profile built whole (the editor, the API); new when its id is empty.
     pub async fn save(door: Door, t: &Ticket, stored: StoredProfile, opts: SaveOpts) -> Result<ProfileMeta> {
+        // Authoritative UA validation (Phase 4.3c.3): every ingress that
+        // builds a profile whole passes here before anything is written.
+        crate::ua_check::enforce(&stored)?;
         match t.team() {
             Some(team) => Ok(write::save_profile(door, t, team, stored, opts).await?),
             None => {

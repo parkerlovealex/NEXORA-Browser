@@ -11,6 +11,7 @@ mod migrate;
 mod process;
 mod psapi;
 mod runtime;
+mod ua_check;
 mod settings;
 mod store;
 mod sync_bus;
@@ -482,6 +483,9 @@ pub fn save_profile_here(
     enrich: bool,
 ) -> Result<space::profile::ProfileMeta, String> {
     let (stored, opts) = profile_payload(window, payload, enrich)?;
+    // Authoritative UA validation (Phase 4.3c.3): this machine's own saves
+    // (a run's profiles, temporary profiles) take the same boundary.
+    crate::ua_check::enforce(&stored).map_err(|e| e.to_string())?;
     space::profile::save_here(stored, opts).map_err(|e| e.to_string())
 }
 

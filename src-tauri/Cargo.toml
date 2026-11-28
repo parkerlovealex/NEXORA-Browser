@@ -55,6 +55,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Team rights, decided the same way the team server decides them.
 team-model = { path = "../crates/team-model" }
+# UA consistency rules, shared with the frontend validator (Phase 4.3c).
+ua-validation = { path = "../crates/ua-validation" }
 tokio = { version = "1", features = ["process", "rt-multi-thread", "macros", "fs", "net", "io-util", "time", "sync"] }
 anyhow = "1"
 dirs = "5"

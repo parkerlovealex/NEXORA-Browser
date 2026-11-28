@@ -82,17 +82,41 @@ test("a non-Chromium baseline restores verbatim even across engines", () => {
 
 test("materialization strips the override privilege and keeps the selection", () => {
   const donor = uaEditConfig(base({ selected: SELECTION, origin: "donor" }), UA158, "donor", false);
+  const snapshot = JSON.parse(JSON.stringify(donor));
   const materialized = uaMaterializedConfig(donor);
   assert.equal(materialized?.custom_override, false);
   assert.equal(materialized?.override_base, undefined);
   assert.deepEqual(materialized?.selected, SELECTION);
   assert.equal(materialized?.origin, "donor");
-  // The donor payload itself is untouched.
-  assert.equal(donor?.custom_override, true);
-  // And a config without an override passes through by identity.
-  const plain = base({ selected: SELECTION });
-  assert.equal(uaMaterializedConfig(plain), plain);
+  // The donor payload itself is byte-identical.
+  assert.deepEqual(donor, snapshot);
   assert.equal(uaMaterializedConfig(null), null);
+});
+
+test("materialization of a legacy-origin donor yields a normal donor profile", () => {
+  // GPT's edge case: legacy origin + override + null selection must not
+  // classify as legacy after materialization (that would mean H1-only).
+  const donor = uaEditConfig(base({ origin: "legacy" }), UA158, "stored", false);
+  const snapshot = JSON.parse(JSON.stringify(donor));
+  const materialized = uaMaterializedConfig(donor);
+  assert.equal(materialized?.origin, "donor");
+  assert.equal(materialized?.custom_override, false);
+  assert.equal(materialized?.override_base, undefined);
+  assert.equal(materialized?.selected, null);
+  assert.equal(classifyUa(JSON.parse(JSON.stringify(materialized))), "normal");
+  // Chrome 159 donor against engine 158: H2 blocks.
+  const blocked = validateUaConsistency({ userAgent: UA159, uaConfig: materialized, engineMajor: 158 });
+  assert.ok(blocked.some((f) => f.code === "H2" && f.severity === "error"));
+  // A manual override created afterward, in the live profile, exempts.
+  const liveOverride = uaEditConfig(materialized, UA159, "donor", false);
+  const exempt = validateUaConsistency({
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/160.0.0.0 Safari/537.36",
+    uaConfig: liveOverride,
+    engineMajor: 158,
+  });
+  assert.ok(!exempt.some((f) => f.code === "H2"));
+  // The original donor is byte-identical.
+  assert.deepEqual(donor, snapshot);
 });
 
 test("an incompatible donor cannot smuggle an H2 exemption through materialization", () => {

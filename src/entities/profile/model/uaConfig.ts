@@ -112,7 +112,10 @@ export function cloneUaConfig(cfg: UaConfig): UaConfig {
 }
 
 /// What `toStored` must write for `ua_config`. Precedence:
-/// 1. The form's parsed config, cloned (Phase 4.3c.1a).
+/// 1. The form's parsed config, cloned (Phase 4.3c.1a) — with provenance
+///    stamping: an origin-less config written for a profile that had NO
+///    stored ua_config gains the origin describing its entry into the
+///    provenance system (Commit 3 correction).
 /// 2. When the stored profile HAS a `ua_config` key the form could not
 ///    parse (malformed or a future shape), that original block verbatim —
 ///    malformed data is preserved byte-for-byte, never silently discarded.
@@ -127,10 +130,24 @@ export function uaConfigForStored(
   prev: any,
   opts?: { isNew?: boolean; fromDonor?: boolean },
 ): unknown {
-  if (formCfg) return cloneUaConfig(formCfg);
-  if (prev && typeof prev === "object" && "ua_config" in prev && prev.ua_config !== undefined) {
+  const prevHasKey =
+    !!prev && typeof prev === "object" && "ua_config" in prev && prev.ua_config !== undefined;
+  const markerOrigin = opts?.isNew ? (opts.fromDonor ? "donor" : "engine-default") : "legacy";
+  if (formCfg) {
+    const cloned = cloneUaConfig(formCfg);
+    // Provenance stamping (Commit 3 correction): a config created during
+    // this editing session (an edit-time override, typically) carries no
+    // origin yet. When the stored profile had NO ua_config at all, this
+    // save is the profile's entry into the provenance system, so stamp
+    // the origin that describes it — a legacy profile keeps its legacy
+    // origin even while an override classifies it manual-override. When
+    // prev HAS a key, the form config came from it: never rewrite its
+    // origin.
+    if (cloned.origin === undefined && !prevHasKey) cloned.origin = markerOrigin;
+    return cloned;
+  }
+  if (prevHasKey) {
     return JSON.parse(JSON.stringify(prev.ua_config));
   }
-  const origin = opts?.isNew ? (opts.fromDonor ? "donor" : "engine-default") : "legacy";
-  return { schema_version: 1, mode: "browser", selected: null, custom_override: false, origin };
+  return { schema_version: 1, mode: "browser", selected: null, custom_override: false, origin: markerOrigin };
 }

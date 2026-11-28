@@ -141,3 +141,42 @@ test("parse: override_base and the new origins round-trip", () => {
   });
   assert.equal(bad, null);
 });
+
+test("4.3c.6 commit 3 correction: a legacy profile's manual override keeps origin legacy", () => {
+  // The exact required serialization: an edit-time override config (no
+  // origin yet) saved for an existing profile that had no ua_config.
+  const formCfg = parseUaConfig({
+    schema_version: 1, mode: "browser", selected: null, custom_override: true,
+    override_base: { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "stored" },
+  });
+  const got = uaConfigForStored(formCfg, { navigator: {} }, { isNew: false }) as any;
+  assert.equal(got.origin, "legacy");
+  assert.equal(got.custom_override, true);
+  assert.deepEqual(got.override_base, { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "stored" });
+  assert.equal(got.selected, null);
+  // The classifier's precedence: the override outranks the legacy origin.
+  assert.equal(classifyUa(got), "manual-override");
+});
+
+test("4.3c.6 commit 3 correction: stamping never rewrites an existing config's origin", () => {
+  // prev HAS a (valid, origin-less) key: the form config came from it.
+  const storedCfg = { schema_version: 1, mode: "browser", selected: null, custom_override: false };
+  const got = uaConfigForStored(parseUaConfig(storedCfg), { ua_config: storedCfg }, { isNew: false }) as any;
+  assert.equal(got.origin, undefined);
+  // prev has a MALFORMED key and the form somehow carries a config: the
+  // form wins (4.3c.1a) but no origin is stamped over the malformed past.
+  const malformed = { schema_version: 9 };
+  const got2 = uaConfigForStored(parseUaConfig(CFG), { ua_config: malformed }, { isNew: false }) as any;
+  assert.equal(got2.origin, undefined);
+});
+
+test("4.3c.6 commit 3 correction: a new profile's override config is stamped with its creation origin", () => {
+  const formCfg = parseUaConfig({
+    schema_version: 1, mode: "browser", selected: null, custom_override: true,
+    override_base: { user_agent: "Mozilla/5.0 Chrome/158.0.0.0", source: "engine-default" },
+  });
+  const got = uaConfigForStored(formCfg, undefined, { isNew: true, fromDonor: false }) as any;
+  assert.equal(got.origin, "engine-default");
+  const gotDonor = uaConfigForStored(formCfg, undefined, { isNew: true, fromDonor: true }) as any;
+  assert.equal(gotDonor.origin, "donor");
+});

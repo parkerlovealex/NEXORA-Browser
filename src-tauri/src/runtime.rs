@@ -1008,6 +1008,9 @@ mod migration_regression_tests {
 
     #[test]
     fn signature_and_installed_engine_eligibility() {
+        // The engine lookup resolves the runtime dir: take a test root
+        // first (the store's rule for every test).
+        let _root = crate::store::test_root("migration-eligibility");
         // The signature is a pure function of the installed version and
         // MIGRATION_REV: an upstream manifest change cannot alter it,
         // and a revision bump changes every signature (re-eligibility).
@@ -1059,6 +1062,7 @@ mod migration_regression_tests {
 
     #[test]
     fn unlock_without_an_installed_engine_changes_nothing() {
+        let _root = crate::store::test_root("migration-unlock-no-engine");
         // On the test machine no engine is installed, so the unlock
         // path has no migration authority — for any class.
         let mut normal = normal_profile();

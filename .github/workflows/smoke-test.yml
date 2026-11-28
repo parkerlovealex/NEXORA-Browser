@@ -21,12 +21,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          $url = 'https://github.com/parkerlovealex/NEXORA-Browser/releases/download/v2.1.7/NEXORA.Browser_2.1.6_x64-setup.exe'
+          $url = 'https://github.com/parkerlovealex/NEXORA-Browser/releases/download/v2.1.8/NEXORA.Browser_2.1.8_x64-setup.exe'
           $file = "$env:RUNNER_TEMP\nexora-setup.exe"
           Invoke-WebRequest -Uri $url -OutFile $file
           $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
           Write-Host "installer SHA256: $hash"
-          if ($hash -ne 'bafe9eb64c6c9667b36632773efcf386ce06de34738d4ee7bf582f657c601e51') {
+          if ($hash -ne '100bbb6217efa5a437ab2b49bce34950be11341176c1c8b994ae8e35eac642d6') {
             Write-Error 'SHA256 mismatch - stopping, per Decision 2B-prime'
             exit 1
           }

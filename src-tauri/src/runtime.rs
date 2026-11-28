@@ -1077,6 +1077,128 @@ mod migration_regression_tests {
 }
 
 #[cfg(test)]
+mod migration_final_verification_tests {
+    //! Commit 5.6: the two behavioral qualifications left open by 5.5 —
+    //! the applied migration record as actually persisted, and
+    //! locked-profile migration against the current installed engine.
+    use super::{
+        ensure_profiles_migrated, load_manifest, migrate_unlocked, migration_signature,
+        save_manifest, EngineTarget, Manifest,
+    };
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+
+    const TARGET: &str = "159.0.8154.33";
+
+    fn normal_profile() -> serde_json::Value {
+        json!({
+            "navigator": {
+                "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                "platform": "Windows"
+            },
+            "client_hints": { "brand_version": "158", "brand_full_version": "158.0.8127.36" },
+            "ua_config": {
+                "schema_version": 1, "mode": "browser",
+                "selected": { "catalog_release_id": "2026.11.28.3", "platform": "windows",
+                              "device_id": null, "browser_id": "chrome",
+                              "browser_version": "158.0.8127.36", "template_id": null },
+                "custom_override": false
+            }
+        })
+    }
+
+    fn seed(tag: &str, applied_signature: Option<&str>) -> (crate::store::TestRoot, PathBuf) {
+        let root = crate::store::test_root(tag);
+        let manifest = Manifest {
+            installed_chromium_version: Some(TARGET.to_string()),
+            applied_signature: applied_signature.map(str::to_string),
+            ..Default::default()
+        };
+        save_manifest(&manifest).unwrap();
+        let profiles = crate::store::profiles_dir().unwrap();
+        (root, profiles)
+    }
+
+    #[tokio::test]
+    async fn applied_record_advances_after_a_clean_pass() {
+        let (_root, profiles) = seed("final-record-clean", None);
+        let file = profiles.join("p.json");
+        fs::write(&file, serde_json::to_string(&normal_profile()).unwrap()).unwrap();
+
+        ensure_profiles_migrated().await;
+
+        let got: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(got["navigator"]["user_agent"].as_str().unwrap().contains("Chrome/159.0.0.0"));
+        let saved = load_manifest();
+        assert_eq!(saved.applied_signature.as_deref(), Some(migration_signature(TARGET).as_str()));
+        assert_eq!(saved.applied_chromium_version.as_deref(), Some(TARGET));
+    }
+
+    #[tokio::test]
+    async fn applied_record_holds_on_failure_and_advances_on_retry() {
+        let (_root, profiles) = seed("final-record-retry", Some("previous|m0"));
+        let good = profiles.join("good.json");
+        let bad = profiles.join("bad.json");
+        let text = serde_json::to_string(&normal_profile()).unwrap();
+        fs::write(&good, &text).unwrap();
+        fs::write(&bad, &text).unwrap();
+        let blocker = profile_write::temp_path_for(&bad);
+        fs::create_dir_all(&blocker).unwrap();
+
+        ensure_profiles_migrated().await;
+        assert_eq!(
+            load_manifest().applied_signature.as_deref(),
+            Some("previous|m0"),
+            "one eligible failure leaves the persisted record unchanged"
+        );
+        let good_got: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&good).unwrap()).unwrap();
+        assert!(good_got["navigator"]["user_agent"].as_str().unwrap().contains("Chrome/159.0.0.0"));
+        assert_eq!(fs::read_to_string(&bad).unwrap(), text, "the failed profile is preserved");
+
+        fs::remove_dir_all(&blocker).unwrap();
+        ensure_profiles_migrated().await;
+        assert_eq!(
+            load_manifest().applied_signature.as_deref(),
+            Some(migration_signature(TARGET).as_str()),
+            "a clean retry advances the persisted record"
+        );
+        let bad_got: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&bad).unwrap()).unwrap();
+        assert!(bad_got["navigator"]["user_agent"].as_str().unwrap().contains("Chrome/159.0.0.0"));
+    }
+
+    #[test]
+    fn unlock_uses_the_current_installed_engine_not_the_saved_target() {
+        let root = crate::store::test_root("final-unlock-current");
+        let _ = &root;
+        // The saved migration target is stale (156); the installed
+        // engine is 159. Unlocking must follow the installed engine.
+        let manifest = Manifest {
+            installed_chromium_version: Some(TARGET.to_string()),
+            applied_target: Some(EngineTarget {
+                chromium_version: "156.0.8078.48".to_string(),
+                grease_brand: None,
+                grease_version: None,
+                tls: None,
+                android_chromium_version: None,
+                desktop_chromium_versions: None,
+            }),
+            ..Default::default()
+        };
+        save_manifest(&manifest).unwrap();
+
+        let mut cfg = normal_profile();
+        assert!(migrate_unlocked(&mut cfg), "the profile migrates at unlock");
+        let ua = cfg["navigator"]["user_agent"].as_str().unwrap();
+        assert!(ua.contains("Chrome/159.0.0.0"), "current installed engine wins, got: {ua}");
+        assert!(!ua.contains("156"), "the saved target is never used, got: {ua}");
+    }
+}
+
+#[cfg(test)]
 mod platform_version_migration_tests {
     use super::migrate_value;
     use serde_json::json;

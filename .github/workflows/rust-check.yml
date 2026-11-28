@@ -10,6 +10,7 @@ on:
     paths:
       - "src-tauri/**"
       - "crates/ua-validation/**"
+      - "crates/profile-write/**"
       - ".github/workflows/rust-check.yml"
 
 permissions:
@@ -38,3 +39,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Cargo check the launcher library
         run: cargo check --manifest-path src-tauri/Cargo.toml --lib
+      - name: Migration atomicity tests (Commit 5.4)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib migration_atomic

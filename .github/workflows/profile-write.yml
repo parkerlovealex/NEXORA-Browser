@@ -1,0 +1,27 @@
+name: profile-write tests
+
+# Atomic replacement tests for the profile-write crate, including the
+# Windows replacement primitive on a real windows-latest runner
+# (Phase 4.3c.6, Commit 5.4).
+
+on:
+  push:
+    paths:
+      - "crates/profile-write/**"
+      - ".github/workflows/profile-write.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run profile-write tests
+        run: cargo test --manifest-path crates/profile-write/Cargo.toml

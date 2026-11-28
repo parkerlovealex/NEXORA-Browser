@@ -551,10 +551,14 @@ mod manifest_fetch_tests {
 /// - Locked profiles: skipped here; migrated at unlock against the
 ///   then-current installed descriptor.
 /// The fingerprint library is NOT migrated (donor payloads are never
-/// normalized). Returns the number of files changed.
-fn migrate_dir_to(dir: &Path, chromium_version: &str) -> Result<usize> {
+/// normalized). Changed files are written atomically (Commit 5.4):
+/// a failed write preserves the original bytes and counts as a
+/// failure, never as a migration. Returns (files changed, failures).
+fn migrate_dir_to(dir: &Path, chromium_version: &str) -> (usize, usize) {
     let mut n = 0usize;
-    for ent in fs::read_dir(dir)?.flatten() {
+    let mut failures = 0usize;
+    let Ok(entries) = fs::read_dir(dir) else { return (0, 0) };
+    for ent in entries.flatten() {
         let p = ent.path();
         if p.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
@@ -576,11 +580,22 @@ fn migrate_dir_to(dir: &Path, chromium_version: &str) -> Result<usize> {
             | ua_validation::classifier::UaClass::Invalid => false,
         };
         if changed {
-            fs::write(&p, serde_json::to_string_pretty(&cfg)?)?;
-            n += 1;
+            match serde_json::to_string_pretty(&cfg)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+                .and_then(|new_text| {
+                    profile_write::atomic_write(&p, new_text.as_bytes(), &|b| {
+                        serde_json::from_slice::<serde_json::Value>(b).is_ok()
+                    })
+                }) {
+                Ok(()) => n += 1,
+                Err(e) => {
+                    eprintln!("[runtime] migration write failed for {}: {e}", p.display());
+                    failures += 1;
+                }
+            }
         }
     }
-    Ok(n)
+    (n, failures)
 }
 
 /// A manual override's migration: `navigator.user_agent` is preserved
@@ -616,6 +631,137 @@ fn migrate_override_hints(cfg: &mut serde_json::Value, chromium_version: &str) -
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod migration_atomic_tests {
+    use super::migrate_dir_to;
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+
+    const TARGET: &str = "159.0.8154.33";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-migration-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn normal_profile() -> serde_json::Value {
+        json!({
+            "navigator": {
+                "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                "platform": "Windows"
+            },
+            "client_hints": { "brand_version": "158", "brand_full_version": "158.0.8127.36" },
+            "ua_config": {
+                "schema_version": 1, "mode": "browser",
+                "selected": { "catalog_release_id": "2026.11.28.3", "platform": "windows",
+                              "device_id": null, "browser_id": "chrome",
+                              "browser_version": "158.0.8127.36", "template_id": null },
+                "custom_override": false
+            }
+        })
+    }
+
+    fn override_profile() -> serde_json::Value {
+        json!({
+            "navigator": {
+                "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                "platform": "Windows"
+            },
+            "client_hints": { "brand_version": "158", "brand_full_version": "158.0.8127.36",
+                              "chrome_build": 8127, "chrome_patch": 36,
+                              "platform_version": "19.0.0", "grease_brand": "KeepMe" },
+            "ua_config": {
+                "schema_version": 1, "mode": "browser", "selected": null,
+                "custom_override": true,
+                "override_base": { "user_agent": "Mozilla/5.0 Chrome/157.0.0.0", "source": "stored" }
+            }
+        })
+    }
+
+    #[test]
+    fn per_class_outcomes_and_skips_are_not_failures() {
+        let dir = scratch("classes");
+        let normal = dir.join("normal.json");
+        let over = dir.join("override.json");
+        let legacy = dir.join("legacy.json");
+        let invalid = dir.join("invalid.json");
+        let locked = dir.join("locked.json");
+        fs::write(&normal, serde_json::to_string(&normal_profile()).unwrap()).unwrap();
+        fs::write(&over, serde_json::to_string(&override_profile()).unwrap()).unwrap();
+        let legacy_text = r#"{"navigator":{"user_agent":"Mozilla/5.0 Chrome/158.0.0.0"}}"#;
+        fs::write(&legacy, legacy_text).unwrap();
+        let invalid_text = r#"{"navigator":{"user_agent":"Mozilla/5.0 Chrome/158.0.0.0"},"ua_config":{"schema_version":99}}"#;
+        fs::write(&invalid, invalid_text).unwrap();
+        let mut locked_cfg = normal_profile();
+        locked_cfg["_meta"] = json!({ "lock": { "sealed": true } });
+        let locked_text = serde_json::to_string(&locked_cfg).unwrap();
+        fs::write(&locked, &locked_text).unwrap();
+
+        let (changed, failures) = migrate_dir_to(&dir, TARGET);
+        assert_eq!(failures, 0, "skips must not count as failures");
+        assert_eq!(changed, 2, "only the normal and override profiles change");
+
+        let n: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&normal).unwrap()).unwrap();
+        assert!(n["navigator"]["user_agent"].as_str().unwrap().contains("Chrome/159.0.0.0"));
+        assert_eq!(n["client_hints"]["brand_version"], "159");
+
+        let o: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&over).unwrap()).unwrap();
+        assert!(
+            o["navigator"]["user_agent"].as_str().unwrap().contains("Chrome/158.0.0.0"),
+            "override UA preserved byte-for-byte"
+        );
+        assert_eq!(o["client_hints"]["brand_version"], "159");
+        assert_eq!(o["client_hints"]["brand_full_version"], TARGET);
+        assert_eq!(o["client_hints"]["platform_version"], "19.0.0");
+        assert_eq!(o["client_hints"]["grease_brand"], "KeepMe");
+        assert_eq!(o["ua_config"]["custom_override"], true);
+
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), legacy_text, "legacy untouched");
+        assert_eq!(fs::read_to_string(&invalid).unwrap(), invalid_text, "invalid untouched");
+        assert_eq!(fs::read_to_string(&locked).unwrap(), locked_text, "locked untouched");
+
+        // Idempotent: a second pass changes nothing.
+        let (changed2, failures2) = migrate_dir_to(&dir, TARGET);
+        assert_eq!((changed2, failures2), (0, 0));
+    }
+
+    #[test]
+    fn a_blocked_write_fails_only_that_profile_and_a_retry_succeeds() {
+        let dir = scratch("failure");
+        let good = dir.join("good.json");
+        let bad = dir.join("bad.json");
+        let good_text = serde_json::to_string(&normal_profile()).unwrap();
+        let bad_text = good_text.clone();
+        fs::write(&good, &good_text).unwrap();
+        fs::write(&bad, &bad_text).unwrap();
+        // Block the bad profile's temp path with a directory: the atomic
+        // write cannot even create its temporary file.
+        let blocker = profile_write::temp_path_for(&bad);
+        fs::create_dir_all(&blocker).unwrap();
+
+        let (changed, failures) = migrate_dir_to(&dir, TARGET);
+        assert_eq!(changed, 1, "the good profile still migrates");
+        assert_eq!(failures, 1, "the blocked profile counts as a failure");
+        assert_eq!(
+            fs::read_to_string(&bad).unwrap(),
+            bad_text,
+            "the failed profile keeps its original bytes"
+        );
+
+        fs::remove_dir_all(&blocker).unwrap();
+        let (changed2, failures2) = migrate_dir_to(&dir, TARGET);
+        assert_eq!((changed2, failures2), (1, 0), "the retry migrates the remaining profile");
+    }
 }
 
 /// One profile's config brought to the engine descriptor; whether it changed.
@@ -965,11 +1111,16 @@ mod apple_webgpu_tests {
 /// copied across by name, and only where the profile carries none of its own. A
 /// fingerprint the operator brought in themselves has no library entry under
 /// that name and is left exactly as it is, save a phone's fixes (#131), which need no template.
-fn adopt_library_fields(dir: &Path) -> Result<usize> {
+/// Adopt library fields into the profiles in `dir` (Normal profiles
+/// only — see the class gate below). Writes are atomic (Commit 5.4);
+/// returns (files changed, failures).
+fn adopt_library_fields(dir: &Path) -> (usize, usize) {
     // No early out on an empty library: a phone's fixes need none.
     let lib = library_by_key();
     let mut n = 0usize;
-    for ent in fs::read_dir(dir)?.flatten() {
+    let mut failures = 0usize;
+    let Ok(entries) = fs::read_dir(dir) else { return (0, 0) };
+    for ent in entries.flatten() {
         let p = ent.path();
         if p.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
@@ -990,12 +1141,22 @@ fn adopt_library_fields(dir: &Path) -> Result<usize> {
             continue;
         }
         if adopt_value(&mut cfg, &lib) {
-            if fs::write(&p, serde_json::to_string_pretty(&cfg).unwrap_or(text)).is_ok() {
-                n += 1;
+            match serde_json::to_string_pretty(&cfg)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+                .and_then(|new_text| {
+                    profile_write::atomic_write(&p, new_text.as_bytes(), &|b| {
+                        serde_json::from_slice::<serde_json::Value>(b).is_ok()
+                    })
+                }) {
+                Ok(()) => n += 1,
+                Err(e) => {
+                    eprintln!("[runtime] adoption write failed for {}: {e}", p.display());
+                    failures += 1;
+                }
             }
         }
     }
-    Ok(n)
+    (n, failures)
 }
 
 fn library_by_key() -> std::collections::HashMap<String, serde_json::Value> {
@@ -1538,15 +1699,23 @@ mod adopt_tests {
 /// user-added) to `chromium_version`. Bundled templates are already at the new
 /// version after the seed; user-added fingerprints get their UA + client_hints
 /// bumped here (their custom fields are preserved).
-fn migrate_all_to(chromium_version: &str) -> usize {
+/// One full migration pass over the profiles directory. Returns
+/// (files changed, failures). The applied migration record may only
+/// advance when failures is zero (Commit 5.4).
+fn migrate_all_to(chromium_version: &str) -> (usize, usize) {
     let mut n = 0;
+    let mut failures = 0;
     if let Ok(d) = crate::store::profiles_dir() {
-        n += migrate_dir_to(&d, chromium_version).unwrap_or(0);
-        n += adopt_library_fields(&d).unwrap_or(0);
+        let (c, f) = migrate_dir_to(&d, chromium_version);
+        n += c;
+        failures += f;
+        let (c, f) = adopt_library_fields(&d);
+        n += c;
+        failures += f;
     }
     // The fingerprint library is deliberately absent: donor payloads are
     // never migrated or normalized (Commit 5.3).
-    n
+    (n, failures)
 }
 
 /// A protected profile's config, unlocked for a start, brought to the
@@ -1605,9 +1774,18 @@ pub async fn ensure_profiles_migrated() {
     // No upstream extras: grease/TLS/per-platform build values are no
     // longer migration inputs (existing stored fields are preserved by
     // migrate_value, never overwritten from a manifest).
-    let n = migrate_all_to(&target);
+    let (n, failures) = migrate_all_to(&target);
     if n > 0 {
-        eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
+        eprintln!("[runtime] migrated {n} profile file(s) to {sig}");
+    }
+    if failures > 0 {
+        // The applied record must not advance: a later run retries the
+        // failed profiles (migration is idempotent for those already
+        // done). Locked, legacy and invalid skips are not failures.
+        eprintln!(
+            "[runtime] migration incomplete: {failures} eligible profile write(s) failed; applied record unchanged"
+        );
+        return;
     }
     local.applied_target = Some(EngineTarget {
         chromium_version: target.clone(),
@@ -1832,33 +2010,58 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         .map_err(|e| e.to_string())?
         .or(local.fingerprints_etag.clone());
 
-    // Migrate already-created profiles AND the fingerprint library (incl.
-    // user-added) to the engine this install just placed on disk — the
-    // installed descriptor, which is the only migration authority
-    // (Commit 5.2). The manifest chose what to download; it contributes
-    // no migration values: no grease, TLS or per-platform builds.
+    // Migrate already-created profiles to the engine this install just
+    // placed on disk — the installed descriptor, which is the only
+    // migration authority (Commit 5.2). The manifest chose what to
+    // download; it contributes no migration values: no grease, TLS or
+    // per-platform builds. (The fingerprint library is not migrated —
+    // Commit 5.3; bundled templates were just re-seeded above, and
+    // user-added donors are never normalized.)
+    // The applied record advances only when every eligible profile
+    // migrated (Commit 5.4); on any failure the previous record is
+    // saved back unchanged so a later run retries.
     let sig = migration_signature(&target_ver);
+    let mut migration_complete = true;
     if local.applied_signature.as_deref() != Some(sig.as_str()) {
-        let n = migrate_all_to(&target_ver);
+        let (n, failures) = migrate_all_to(&target_ver);
         if n > 0 {
-            eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
+            eprintln!("[runtime] migrated {n} profile file(s) to {sig}");
+        }
+        if failures > 0 {
+            migration_complete = false;
+            eprintln!(
+                "[runtime] migration incomplete: {failures} eligible profile write(s) failed; applied record unchanged"
+            );
         }
     }
+    let (applied_chromium_version, applied_signature, applied_target) = if migration_complete {
+        (
+            Some(target_ver.clone()),
+            Some(sig),
+            Some(EngineTarget {
+                chromium_version: target_ver.clone(),
+                grease_brand: None,
+                grease_version: None,
+                tls: None,
+                android_chromium_version: None,
+                desktop_chromium_versions: None,
+            }),
+        )
+    } else {
+        (
+            local.applied_chromium_version.clone(),
+            local.applied_signature.clone(),
+            local.applied_target.clone(),
+        )
+    };
 
     save_manifest(&Manifest {
         browser_etag: local.browser_etag.clone(),
         widevine_etag,
         fingerprints_etag: fp_etag,
-        applied_chromium_version: Some(target_ver.clone()),
-        applied_signature: Some(sig),
-        applied_target: Some(EngineTarget {
-            chromium_version: target_ver.clone(),
-            grease_brand: None,
-            grease_version: None,
-            tls: None,
-            android_chromium_version: None,
-            desktop_chromium_versions: None,
-        }),
+        applied_chromium_version,
+        applied_signature,
+        applied_target,
         // Recorded at the swap, never re-read off disk (a leftover
         // `<old>.manifest` once kept the version "stuck"); an engine from
         // before the record adopts the manifest's.

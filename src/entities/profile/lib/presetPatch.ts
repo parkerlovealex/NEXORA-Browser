@@ -15,6 +15,7 @@ import type { ProfileForm } from "../model/types";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { pickedPlatformVersion } from "./phone.ts";
 import { parseUserAgent } from "./uaConsistency.ts";
+import { uaConfigAfterPreset } from "./uaOverride.ts";
 
 export type PresetPicks = {
   hardware_concurrency?: number;
@@ -40,8 +41,11 @@ export function gpuOnlyPatch(
 }
 
 /// The complete-preset patch: the GPU-only patch plus the donor's user
-/// agent and platform version. Applied only after the explicit
-/// confirmation.
+/// agent and platform version — and the override lifecycle step (Phase
+/// 4.3c.6, Commit 4): the preset UA replaces the effective UA, so an
+/// active manual override is cleared and its captured baseline removed,
+/// in the same single patch. Applied only after the explicit
+/// confirmation; cancel applies nothing.
 export function completePresetPatch(
   f: ProfileForm,
   fp: FingerprintEntry,
@@ -53,6 +57,7 @@ export function completePresetPatch(
     // The template's own when the backend draws none, never the previous OS's (#131).
     platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
     user_agent: nav.user_agent ?? f.user_agent,
+    ua_config: uaConfigAfterPreset(f.ua_config),
   };
 }
 

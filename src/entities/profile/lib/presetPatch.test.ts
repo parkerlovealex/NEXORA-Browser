@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { completePresetPatch, gpuOnlyPatch, presetChanges } from "./presetPatch.ts";
+import { uaEditConfig } from "./uaOverride.ts";
+import { validateUaConsistency } from "./uaConsistency.ts";
+import { parseUaConfig, uaConfigForStored } from "../model/uaConfig.ts";
 
 const UA_BEFORE =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
@@ -100,4 +103,75 @@ test("cancellation is structural: no patch object is produced by the preview", (
   const before = JSON.stringify(form);
   presetChanges(form, current, donor, picks);
   assert.equal(JSON.stringify(form), before);
+});
+
+const SELECTION_159 = {
+  catalog_release_id: "2026.11.28.3",
+  platform: "windows",
+  device_id: null,
+  browser_id: "chrome",
+  browser_version: "159.0.8154.33",
+  template_id: null,
+};
+const formWithOverride: any = {
+  ...form,
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Safari/537.36",
+  ua_config: {
+    schema_version: 1, mode: "browser", selected: SELECTION_159, custom_override: true, origin: "donor",
+    override_base: { user_agent: UA_DONOR, source: "donor" },
+  },
+};
+
+test("complete preset confirm: override cleared, baseline removed, selection preserved", () => {
+  const patch = completePresetPatch(formWithOverride, donor, picks);
+  assert.equal(patch.user_agent, UA_DONOR);
+  const cfg: any = patch.ua_config;
+  assert.equal(cfg.custom_override, false);
+  assert.equal(cfg.override_base, undefined);
+  assert.deepEqual(cfg.selected, SELECTION_159);
+  assert.equal(cfg.origin, "donor");
+});
+
+test("complete preset confirm: W3 is recomputed against the new effective UA", () => {
+  const patch = completePresetPatch(formWithOverride, donor, picks);
+  const after = { ...formWithOverride, ...patch };
+  const findings = validateUaConsistency({ userAgent: after.user_agent, uaConfig: after.ua_config, engineMajor: 158 });
+  // The selection still names Chrome 159; the effective UA is now the
+  // preset's 158 — the mismatch must surface as W3, not stay hidden
+  // behind the old override.
+  assert.ok(findings.some((x) => x.code === "W3" && x.severity === "warning"));
+  assert.ok(!findings.some((x) => x.code === "W4"));
+});
+
+test("complete preset: computing the patch mutates nothing (cancel leaves the form unchanged)", () => {
+  const snapshot = JSON.parse(JSON.stringify(formWithOverride));
+  completePresetPatch(formWithOverride, donor, picks);
+  presetChanges(formWithOverride, current, donor, picks);
+  assert.deepEqual(formWithOverride, snapshot);
+});
+
+test("complete preset confirm without an override fabricates no override state", () => {
+  const plain: any = { ...form, ua_config: { schema_version: 1, mode: "browser", selected: null, custom_override: false } };
+  const patch = completePresetPatch(plain, donor, picks);
+  assert.equal(patch.ua_config, plain.ua_config);
+  const noCfg: any = { ...form, ua_config: null };
+  assert.equal(completePresetPatch(noCfg, donor, picks).ua_config, null);
+});
+
+test("after a preset confirm, the next manual edit captures the preset UA as its baseline", () => {
+  const patch = completePresetPatch(formWithOverride, donor, picks);
+  const after = { ...formWithOverride, ...patch };
+  const edited = uaEditConfig(after.ua_config, after.user_agent, "donor", false);
+  assert.equal(edited?.custom_override, true);
+  assert.deepEqual(edited?.override_base, { user_agent: UA_DONOR, source: "donor" });
+});
+
+test("preset-confirmed state survives save and reload", () => {
+  const patch = completePresetPatch(formWithOverride, donor, picks);
+  const after = { ...formWithOverride, ...patch };
+  const stored = uaConfigForStored(after.ua_config, { ua_config: formWithOverride.ua_config });
+  const reloaded = parseUaConfig(JSON.parse(JSON.stringify(stored)));
+  assert.equal(reloaded?.custom_override, false);
+  assert.equal(reloaded?.override_base, undefined);
+  assert.deepEqual(reloaded?.selected, SELECTION_159);
 });

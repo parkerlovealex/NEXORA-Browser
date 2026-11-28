@@ -68,6 +68,20 @@ export function uaClearOverride(
   };
 }
 
+/** Complete-preset confirmation (Phase 4.3c.6, Commit 4): applying a
+ *  complete fingerprint preset replaces the effective UA with the
+ *  preset's, so an active manual override ends — the flag clears and the
+ *  captured baseline is removed. The catalog selection and origin are
+ *  preserved; the preset UA becomes the effective baseline implicitly:
+ *  the next hand edit captures IT as the new override_base. Identity
+ *  when no override is active — a preset confirmation never fabricates
+ *  override state. */
+export function uaConfigAfterPreset(cfg: UaConfig | null): UaConfig | null {
+  if (!cfg?.custom_override) return cfg;
+  const { override_base: _dropped, ...rest } = cfg;
+  return { ...rest, custom_override: false };
+}
+
 /** Materialization (Commit 2 correction): a donor payload — a fingerprint
  *  library entry or template — is NOT a live profile, so neither a
  *  manual-override privilege nor a legacy classification recorded in it

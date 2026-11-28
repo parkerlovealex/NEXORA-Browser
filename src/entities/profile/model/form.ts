@@ -39,6 +39,7 @@ export const defaultForm = (engineMajor?: number | null): ProfileForm => ({
   // No catalog selection recorded yet (Phase 4.3c): ua_config stays absent
   // until an actual catalog selection or an explicit override is made.
   ua_config: null,
+  ua_config_unparsed: false,
   hardware_concurrency: 8,
   device_memory: 16,
   // Empty = inherit donor; setGpu refreshes via enrich_picks_for_preset.
@@ -85,6 +86,10 @@ export function fromStored(stored: any, engineMajor?: number | null): ProfileFor
   f.real_gpu = stored?._meta?.real_gpu === true;
   f.user_agent = stored?.navigator?.user_agent ?? f.user_agent;
   f.ua_config = parseUaConfig(stored?.ua_config);
+  // A stored block that exists but does not parse is preserved, not
+  // replaced: flag it so edits create no new config over it (4.3c.6).
+  f.ua_config_unparsed =
+    f.ua_config === null && stored != null && typeof stored === "object" && "ua_config" in stored && stored.ua_config != null;
   f.hardware_concurrency = stored?.navigator?.hardware_concurrency ?? 8;
   f.refresh_rate = stored?.screen?.refresh_rate ?? 60;
   f.screen_w = stored?.screen?.width ?? 0;

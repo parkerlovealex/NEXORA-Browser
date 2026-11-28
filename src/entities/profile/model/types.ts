@@ -144,6 +144,11 @@ export type ProfileForm = {
   /** UA provenance (Phase 4.3c); null = legacy / no selection recorded.
    *  Round-trips through `ua_config` in the stored payload. */
   ua_config: UaConfig | null;
+  /** Form state only (Phase 4.3c.6): the stored profile HAS a `ua_config`
+   *  block that could not be parsed (malformed or a future shape). While
+   *  set, edits create no new config, so the original block survives the
+   *  save verbatim (Phase 4.3c.1a). Never written to the payload. */
+  ua_config_unparsed: boolean;
   hardware_concurrency: number;
   device_memory: number;
   /// Sec-CH-UA-Platform-Version override; empty = use donor preset's value.

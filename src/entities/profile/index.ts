@@ -4,6 +4,7 @@ export * from "./model/form";
 export * from "./model/uaConfig";
 export * from "./lib/engineDefault";
 export * from "./lib/presetPatch";
+export * from "./lib/uaOverride";
 export * from "./lib/useProfile";
 export * from "./lib/useProfileUi";
 export * from "./lib/listing";

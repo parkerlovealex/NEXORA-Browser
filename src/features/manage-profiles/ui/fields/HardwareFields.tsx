@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Button } from "@proxyshard/shardx-ui-kit";
 import { Field } from "../../../../shared/ui/Field";
 import { SelectField, optionsOf } from "../../../../shared/ui/SelectField";
 import { CPU_OPTIONS, MEMORY_OPTIONS, REFRESH_RATE_OPTIONS } from "../../../../shared/constants";
 import { useT } from "../../../../shared/i18n";
+import { useGpuCompat } from "../../../../shared/model/gpuCompat";
+import {
+  engineMajorFromVersion, uaEditConfig, uaClearOverride, uaRestoredBaseline,
+  type UaOverrideBaseSource,
+} from "../../../../entities/profile";
 import type { FieldProps } from "./types";
 
 type HostHardware = { os: string; cores: number; memory_gb: number };
@@ -20,6 +26,27 @@ function useHostHardware(): HostHardware | null {
 export function HardwareFields({ f, u, os }: FieldProps & { os?: string }) {
   const t = useT();
   const host = useHostHardware();
+  const caps = useGpuCompat((s) => s.caps);
+  const engineMajor = engineMajorFromVersion(caps?.engine_version);
+  // Manual UA override (Phase 4.3c.6): the first hand edit captures the UA
+  // in effect before it as the baseline, with its provenance tracked from
+  // form state — a bound fingerprint preset means the UA came from the
+  // donor, an existing profile means it was stored, a fresh form means it
+  // is the engine default. Later edits preserve the captured baseline.
+  const baseSource: UaOverrideBaseSource = f.gpu_preset_id ? "donor" : f.id ? "stored" : "engine-default";
+  const onUaChange = (v: string) => {
+    u("user_agent", v);
+    const next = uaEditConfig(f.ua_config, f.user_agent, baseSource, f.ua_config_unparsed);
+    if (next !== f.ua_config) u("ua_config", next);
+  };
+  const override = f.ua_config?.custom_override === true;
+  const clearable = override && uaRestoredBaseline(f.ua_config, engineMajor) != null;
+  const onClearOverride = () => {
+    const cleared = uaClearOverride(f.ua_config, engineMajor);
+    if (!cleared) return;
+    u("user_agent", cleared.user_agent);
+    u("ua_config", cleared.ua_config);
+  };
   // Offered only on a profile that claims this very operating system. A
   // Windows profile reporting a Mac's core count, or a Mac one reporting a
   // number no Mac ships, is a worse tell than the rounded guess it replaces.
@@ -38,7 +65,19 @@ export function HardwareFields({ f, u, os }: FieldProps & { os?: string }) {
       : optionsOf(values);
   return (
     <>
-      <Field label={t("inlineEditor.userAgentLabel")} value={f.user_agent} onChange={(v) => u("user_agent", v)} mono />
+      <Field label={t("inlineEditor.userAgentLabel")} value={f.user_agent} onChange={onUaChange} mono />
+      {override && (
+        <div className="flex flex-col items-start gap-2 -mt-2">
+          <p className="m-0 text-secondary text-text-soft-400">{t("uaOverride.note")}</p>
+          {clearable ? (
+            <Button size="xsmall" variant="neutral" mode="stroke" onClick={onClearOverride}>
+              {t("uaOverride.clear")}
+            </Button>
+          ) : (
+            <p className="m-0 text-secondary text-text-soft-400">{t("uaOverride.baseMissing")}</p>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-[12px]">
         <SelectField

@@ -68,6 +68,7 @@ export function FingerprintTab({ draft }: { draft: ProfileFormDraft }) {
         <MediaFields f={f} u={u} />
       </Group>
       {pick.warning}
+      {pick.presetConfirm}
     </div>
   );
 }

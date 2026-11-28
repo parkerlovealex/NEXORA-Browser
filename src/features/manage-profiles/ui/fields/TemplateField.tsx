@@ -1,3 +1,4 @@
+import { Button } from "@proxyshard/shardx-ui-kit";
 import { SelectField } from "../../../../shared/ui/SelectField";
 import { HOST_OS } from "../../../../shared/lib/utils";
 import { useT } from "../../../../shared/i18n";
@@ -41,6 +42,16 @@ export function TemplateField({ f, u, pick, label, help }: TemplateFieldProps) {
         />
       )}
       {help && <p className="m-0 text-secondary text-text-soft-400">{help}</p>}
+      {/* The complete preset is a separate, explicit action (Phase 4.3c.5):
+          picking a fingerprint above changes the graphics only; this one
+          also replaces the user agent, behind its before/after preview. */}
+      {!!u && f.gpu_preset_id && (
+        <div>
+          <Button size="xsmall" variant="neutral" mode="stroke" onClick={() => pick.applyPreset(f.gpu_preset_id)}>
+            {t("presetApply.button")}
+          </Button>
+        </div>
+      )}
       {f.real_gpu && <p className="m-0 text-secondary text-text-soft-400">{t("inlineEditor.gpuSourceRealHelp")}</p>}
     </div>
   );

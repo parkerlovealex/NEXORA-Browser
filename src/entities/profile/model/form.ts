@@ -1,5 +1,6 @@
 import type { ProfileForm, NoiseMode } from "./types";
-import { parseUaConfig, cloneUaConfig } from "./uaConfig";
+import { parseUaConfig, uaConfigForStored } from "./uaConfig";
+import { mergeProfileMeta } from "./profileMeta";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
@@ -133,13 +134,12 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
   // Noise seeds the stored profile already has stay; 0 asks the backend for one.
   const seedOf = (k: string): number => (keep ? prev.noise?.[k]?.seed : 0) ?? 0;
 
-  // Unknown `_meta` keys the stored profile already carries survive an edit
-  // (Phase 4.3c data preservation); the known fields below overwrite them,
-  // and the conditional flags are deleted again when their condition no
-  // longer holds, exactly as the old rebuild-from-scratch did.
-  const prevMeta: any = keep && prev._meta && typeof prev._meta === "object" ? prev._meta : {};
-  base._meta = {
-    ...prevMeta,
+  // `_meta` belongs to the profile, not the template (Phase 4.3c.1a): the
+  // stored meta is merged under the freshly built fields whether or not
+  // this edit kept the same template, so unknown keys survive any ordinary
+  // edit; mergeProfileMeta removes the conditional flags again when their
+  // condition no longer holds, exactly as the old rebuild-from-scratch did.
+  base._meta = mergeProfileMeta(prev?._meta, {
     id: f.id,
     rev: f.rev,
     proxy_id: f.proxy_id,
@@ -155,16 +155,14 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
     // that setting exists for macOS profiles, and applying it on top of a
     // deliberate choice would silently overrule it.
     ...(f.screen_custom && f.screen_w > 0 && f.screen_h > 0 ? { screen_custom: true } : {}),
-  };
-  if (!f.real_gpu) delete base._meta.real_gpu;
-  if (!f.color) delete base._meta.color;
-  if (!f.android_media) delete base._meta.android_media;
-  if (!(f.screen_custom && f.screen_w > 0 && f.screen_h > 0)) delete base._meta.screen_custom;
+  });
   // UA provenance (Phase 4.3c): a top-level payload key, never `_meta`.
-  // Written only when the form carries one; a legacy profile (null) keeps
-  // whatever the base already holds — nothing is fabricated here.
-  if (f.ua_config) {
-    base.ua_config = cloneUaConfig(f.ua_config);
+  // Written when the form carries a parsed config; a stored block the form
+  // could not parse is preserved verbatim (4.3c.1a); genuine legacy
+  // profiles (no key at all) stay untouched — nothing is fabricated here.
+  const uaStored = uaConfigForStored(f.ua_config, prev);
+  if (uaStored !== undefined) {
+    base.ua_config = uaStored;
   }
   // "This computer's graphics card": the profile simply carries no graphics
   // block, and the browser then reports what is really here. Nothing else

@@ -39,3 +39,16 @@ export function parseUaConfig(raw: any): UaConfig | null {
 export function cloneUaConfig(cfg: UaConfig): UaConfig {
   return JSON.parse(JSON.stringify(cfg)) as UaConfig;
 }
+
+/// What `toStored` must write for `ua_config` (Phase 4.3c.1a): the form's
+/// parsed config when it carries one; otherwise, when the stored profile
+/// HAS a `ua_config` key the form could not parse (malformed or a future
+/// shape), that original block verbatim — malformed data is preserved,
+/// never silently discarded. `undefined` = write nothing (genuine legacy).
+export function uaConfigForStored(formCfg: UaConfig | null, prev: any): unknown {
+  if (formCfg) return cloneUaConfig(formCfg);
+  if (prev && typeof prev === "object" && "ua_config" in prev && prev.ua_config !== undefined) {
+    return JSON.parse(JSON.stringify(prev.ua_config));
+  }
+  return undefined;
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseUaConfig, cloneUaConfig } from "./uaConfig.ts";
+import { parseUaConfig, cloneUaConfig, uaConfigForStored } from "./uaConfig.ts";
 
 const CFG = {
   schema_version: 1,
@@ -47,4 +47,19 @@ test("clone is a deep copy", () => {
   const copy = cloneUaConfig(c);
   copy.selected!.browser_id = "edge";
   assert.equal(c.selected?.browser_id, "chrome");
+});
+
+test("4.3c.1a: a malformed stored ua_config is preserved verbatim on save", () => {
+  const malformed = { schema_version: 9, mode: "browser", extra: [1, 2] };
+  const got = uaConfigForStored(null, { ua_config: malformed });
+  assert.deepEqual(got, malformed);
+  // And it is a copy, not the live object.
+  (got as any).extra.push(3);
+  assert.deepEqual(malformed.extra, [1, 2]);
+});
+
+test("4.3c.1a: genuine legacy (no key) writes nothing; parsed config wins", () => {
+  assert.equal(uaConfigForStored(null, { navigator: {} }), undefined);
+  assert.equal(uaConfigForStored(null, undefined), undefined);
+  assert.deepEqual(uaConfigForStored(parseUaConfig(CFG), { ua_config: { schema_version: 9 } }), CFG);
 });

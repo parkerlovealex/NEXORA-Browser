@@ -142,12 +142,12 @@ pub fn validate(input: &ValidationInput) -> Vec<Finding> {
         findings.push(Finding { code, severity, message });
     }
     macro_rules! err {
-        ($code:expr, $msg:expr) => {
+        ($code:expr, $msg:expr $(,)?) => {
             push(&mut findings, $code, Severity::Error, $msg)
         };
     }
     macro_rules! warn {
-        ($code:expr, $msg:expr) => {
+        ($code:expr, $msg:expr $(,)?) => {
             push(&mut findings, $code, Severity::Warning, $msg)
         };
     }

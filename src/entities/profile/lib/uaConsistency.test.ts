@@ -1,0 +1,32 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { validateUaConsistency, parseUserAgent, type UaValidationInput } from "./uaConsistency.ts";
+
+// The shared fixtures are the parity contract with the Rust validator
+// (Phase 4.3c.3): same inputs, same findings, same order.
+const fixtures = JSON.parse(
+  readFileSync(new URL("./ua-validation-fixtures.json", import.meta.url), "utf8"),
+) as { cases: { name: string; input: UaValidationInput; expect: { code: string; severity: string }[] }[] };
+
+for (const c of fixtures.cases) {
+  test(`fixture: ${c.name}`, () => {
+    const got = validateUaConsistency(c.input).map((f) => ({ code: f.code, severity: f.severity }));
+    assert.deepEqual(got, c.expect);
+  });
+}
+
+test("parser: edge and opera are chromium with their engine major", () => {
+  assert.equal(parseUserAgent("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0").family, "chromium");
+  const opera = parseUserAgent("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0");
+  assert.equal(opera.family, "chromium");
+  assert.equal(opera.major, 157);
+});
+
+test("every finding carries a human message", () => {
+  for (const c of fixtures.cases) {
+    for (const f of validateUaConsistency(c.input)) {
+      assert.ok(f.message.length > 10, `${c.name}: ${f.code} message`);
+    }
+  }
+});

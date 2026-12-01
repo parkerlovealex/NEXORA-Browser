@@ -342,7 +342,10 @@ export function catalogPresetGate(input: {
  *  5.4.3.4): the FULL selection identity must match — including the
  *  catalog release. A selection recorded under an older release is
  *  not "current" for this release's option, so the user can re-apply
- *  the current entry (which also refreshes the recorded release). */
+ *  the current entry (which also refreshes the recorded release).
+ *  The device is part of the identity too (Phase 5.4.4.3): the same
+ *  browser and version on a different Android device is a different
+ *  selection. Desktop selections carry device_id null on both sides. */
 export function catalogOptionIsCurrent(
   selected: UaSelection | null | undefined,
   option: CatalogOption,
@@ -351,6 +354,7 @@ export function catalogOptionIsCurrent(
   return (
     selected.catalog_release_id === option.selection.catalog_release_id &&
     selected.platform === option.platform &&
+    (selected.device_id ?? null) === (option.selection.device_id ?? null) &&
     selected.browser_id === option.browserId &&
     selected.browser_version === option.browserVersion
   );

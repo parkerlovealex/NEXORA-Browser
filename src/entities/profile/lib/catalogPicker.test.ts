@@ -468,3 +468,64 @@ test("android pick: the patch carries the approved Android platform mappings", a
   assert.equal(patch.client_hints_platform, "Android");
   assert.equal(patch.ua_config.selected?.device_id, "galaxy-s24");
 });
+
+import { composeClientHints } from "./engineDefault.ts";
+
+test("android interaction: pick, save, reopen — the device selection persists end to end", async () => {
+  const snapshot = await realSnapshot();
+  const res = androidCatalogOptions(snapshot, engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const s24 = res.devices.find((d) => d.deviceId === "galaxy-s24");
+  const pick = s24?.options.find((o) => o.browserId === "chrome" && o.browserVersion === "158.0.8127.93");
+  assert.ok(pick);
+  const patch = catalogPickPatch({ ua_config: null }, pick);
+  assert.equal(patch.ok, true);
+  if (!patch.ok) return;
+
+  // Save (new profile): serialization leaves + the Option 1 settlement.
+  const hints = composeClientHints(undefined, {
+    isNewProfile: true,
+    userAgent: patch.user_agent,
+    platformVersion: "",
+    verifiedMajor: 158,
+  });
+  const stored: any = {
+    navigator: {
+      user_agent: patch.user_agent,
+      platform: serializedNavigatorPlatform(patch.navigator_platform, undefined),
+    },
+    client_hints: applyClientHintsPlatform(hints, patch.client_hints_platform),
+    ua_config: JSON.parse(JSON.stringify(patch.ua_config)),
+  };
+  assert.deepEqual(stored.client_hints, { platform: "Android", brand_version: "158" });
+
+  // Reopen: mappings round-trip, provenance verifies, and the picker
+  // marks the option current on the RIGHT device only.
+  const formFields = platformFieldsFromStored(stored);
+  assert.equal(formFields.navigator_platform, "Linux armv8l");
+  assert.equal(formFields.client_hints_platform, "Android");
+  const cfg = parseUaConfig(stored.ua_config);
+  assert.ok(cfg);
+  assert.equal(cfg.selected?.device_id, "galaxy-s24");
+  assert.equal(
+    verifyCatalogBaseline(snapshot, engine158, cfg, stored.navigator.user_agent).state,
+    "verified",
+  );
+  assert.equal(catalogOptionIsCurrent(cfg.selected, pick), true);
+  const otherDevice = res.devices.find((d) => d.deviceId !== "galaxy-s24");
+  const sameBrowserOtherDevice = otherDevice?.options.find(
+    (o) => o.browserId === "chrome" && o.browserVersion === "158.0.8127.93" && o.status === "eligible",
+  );
+  assert.ok(sameBrowserOtherDevice);
+  assert.equal(catalogOptionIsCurrent(cfg.selected, sameBrowserOtherDevice), false);
+
+  const findings = validateUaConsistency({
+    userAgent: stored.navigator.user_agent,
+    profileOs: stored.navigator.platform,
+    clientHints: stored.client_hints,
+    uaConfig: cfg,
+    engineMajor: 158,
+  });
+  assert.deepEqual(findings.filter((x) => x.severity === "error"), []);
+});

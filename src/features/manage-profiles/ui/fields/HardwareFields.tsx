@@ -9,6 +9,7 @@ import { useGpuCompat } from "../../../../shared/model/gpuCompat";
 import { useBundledCatalog } from "../../../../entities/catalog/model/catalogStore";
 import { CatalogUaField } from "./CatalogUaField";
 import { AndroidCatalogUaField } from "./AndroidCatalogUaField";
+import { AppTemplateUaField } from "./AppTemplateUaField";
 import {
   catalogClearOverride, catalogEngineVersion, uaEditBaseSource,
   engineMajorFromVersion, uaEditConfig, uaClearOverride, uaRestoredBaseline,
@@ -119,6 +120,7 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
 
       {!template && <CatalogUaField f={f} u={u} />}
       {!template && <AndroidCatalogUaField f={f} u={u} />}
+      {!template && <AppTemplateUaField f={f} u={u} />}
 
       <div className="grid grid-cols-2 gap-[12px]">
         <SelectField

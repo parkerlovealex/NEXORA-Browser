@@ -347,6 +347,28 @@ mod gate_tests {
     }
 }
 
+#[cfg(test)]
+mod engine_version_tests {
+    #[test]
+    fn engine_version_record_comes_from_the_manifest_or_the_tree_marker() {
+        let v = super::installed_record_version;
+        assert_eq!(v(Some("159.0.0.0".to_string()), None), Some("159.0.0.0".to_string()));
+        assert_eq!(v(None, Some("158.0.0.0".to_string())), Some("158.0.0.0".to_string()));
+        assert_eq!(
+            v(Some("159.0.0.0".to_string()), Some("158.0.0.0".to_string())),
+            Some("159.0.0.0".to_string())
+        );
+    }
+
+    #[test]
+    fn engine_version_record_is_none_when_no_source_establishes_one() {
+        // Linux: no on-disk version marker, and a manifest that declares
+        // no chromium_version. The install must record an unknown version
+        // — never the compiled-in CHROMIUM_VERSION.
+        assert_eq!(super::installed_record_version(None, None), None);
+    }
+}
+
 /// Effective installed engine version. Trusts the version recorded at install
 /// time (authoritative — written only after a successful download+extract) over
 /// re-reading it off disk, whose layout varies per-OS and can carry stale files
@@ -2423,6 +2445,21 @@ impl Drop for Swapping {
 /// The engine archive downloaded (or kept from an earlier try), unpacked beside
 /// the live engine, checked and swapped in (#122). Nothing installed is touched
 /// before the swap, and the swap puts the previous engine back if it fails.
+/// The version an install records as the installed engine version: the
+/// manifest's declared version, else the staged tree's own marker —
+/// never the compiled-in CHROMIUM_VERSION. When neither establishes a
+/// version (on Linux there is no on-disk marker, and an unreachable
+/// manifest declares none), the record carries None, so
+/// `engine_version()` reports the installed engine as unknown instead of
+/// manufacturing one. The compiled-in fallback remains only in the
+/// legacy validation path (ua_check::engine_major).
+fn installed_record_version(
+    manifest_version: Option<String>,
+    staged_version: Option<String>,
+) -> Option<String> {
+    manifest_version.or(staged_version)
+}
+
 async fn install_engine(
     window: &Window,
     spec: &ArchiveSpec,
@@ -2460,11 +2497,7 @@ async fn install_engine(
     // marker when the manifest cannot be read.
     let record = swap::Record {
         etag: staged.etag.clone(),
-        version: manifest
-            .chromium_version
-            .clone()
-            .or(staged.version)
-            .or_else(|| Some(CHROMIUM_VERSION.to_string())),
+        version: installed_record_version(manifest.chromium_version.clone(), staged.version),
         build: manifest.engine_build.clone(),
     };
     // Launches are refused while the folder moves; one under way refuses the swap.

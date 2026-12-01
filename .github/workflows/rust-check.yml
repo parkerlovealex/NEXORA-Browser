@@ -43,5 +43,7 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml --lib
       - name: Catalog write-boundary tests (Phase 5.4.2.4)
         run: cargo test --manifest-path crates/ua-validation/Cargo.toml --test catalog_fixtures
+      - name: Engine-version supply tests (Phase 5.4.2.4 correction)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib engine_version
       - name: Migration test suite (Commits 5.4–5.5)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib migration

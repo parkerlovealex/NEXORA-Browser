@@ -17,7 +17,9 @@
 //! descriptor is supplied by the caller from
 //! `runtime::engine_version()` — the actual installed engine. This module
 //! never substitutes a compiled-in version for a catalog decision: an
-//! unknown descriptor fails every check that needs one.
+//! unknown descriptor fails every check that needs one, and wherever the
+//! descriptor is consumed it is first validated strictly — the whole
+//! string must be a dotted numeric version, the TypeScript catalog rule.
 //!
 //! Write-boundary policy (the manual-override safeguard):
 //! - a profile with no catalog selection is untouched by this module;
@@ -202,6 +204,35 @@ fn major_of(version: Option<&str>) -> Option<u32> {
     }
 }
 
+/// Strict engine-descriptor validation, equivalent to the TypeScript
+/// catalog rule (/^\d+(\.\d+)*$/): the WHOLE descriptor must be a dotted
+/// numeric version before its major may be read. Leading-digit extraction
+/// (major_of) is for UA tokens, never for the descriptor — a malformed
+/// descriptor is an unknown engine, not a guessed one.
+fn descriptor_major(engine_version: Option<&str>) -> Result<u32, String> {
+    let s = engine_version.unwrap_or("").trim();
+    if s.is_empty() {
+        return Err(
+            "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied"
+                .to_string(),
+        );
+    }
+    let mut major: Option<u32> = None;
+    for (i, part) in s.split('.').enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "engine unknown: the installed engine descriptor is malformed (\"{s}\")"
+            ));
+        }
+        if i == 0 {
+            major = part.parse().ok();
+        }
+    }
+    major.ok_or_else(|| {
+        "engine unknown: the installed engine descriptor is malformed".to_string()
+    })
+}
+
 /// The website's numeric version ordering (segments split on [._-],
 /// numeric compare, string compare on ties); returns the latest.
 fn latest_version(versions: &[String]) -> Option<String> {
@@ -282,8 +313,7 @@ fn judge_compatibility(compat: Option<&Value>, engine_version: Option<&str>) -> 
                         .to_string(),
                 );
             }
-            let installed = major_of(engine_version)
-                .ok_or_else(|| "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied".to_string())?;
+            let installed = descriptor_major(engine_version)?;
             if !(majors.len() == 1 && majors[0] == installed as i64) {
                 let listed: Vec<String> = majors.iter().map(|m| m.to_string()).collect();
                 return Err(format!(
@@ -460,6 +490,9 @@ pub fn generate_browser_ua(
                 "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied"
                     .to_string()
             })?;
+            // The descriptor becomes this UA's Chromium token: it must be
+            // a strictly well-formed version, never a malformed string.
+            descriptor_major(Some(engine))?;
             let base = format!("{head}Chrome/{engine} Mobile Safari/537.36");
             if browser_id == "edge" {
                 format!("{base} EdgA/{browser_version}")
@@ -580,10 +613,7 @@ pub fn generate_app_ua(
     }
     // Engine eligibility, the H2 rule, against the explicit descriptor.
     if let Some(token_major) = chromium_token_major(&ua) {
-        let installed = major_of(engine_version).ok_or_else(|| {
-            "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied"
-                .to_string()
-        })?;
+        let installed = descriptor_major(engine_version)?;
         if token_major != installed {
             return Err(format!(
                 "engine major mismatch: the template's Chromium major is {token_major}, the installed engine is {installed}"

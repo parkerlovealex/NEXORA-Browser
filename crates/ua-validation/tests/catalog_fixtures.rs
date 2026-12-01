@@ -155,3 +155,49 @@ fn boundary_no_selection_is_untouched() {
     let no_block = json!(null);
     assert!(check_catalog("Mozilla/5.0 (anything at all)", &no_block, None).is_ok());
 }
+
+/// Correction regression (5.4.2.4 review, Finding 1): a malformed engine
+/// descriptor must never pass — the whole descriptor must be a dotted
+/// numeric version, exactly as the TypeScript catalog rule requires.
+/// Leading-digit extraction would wrongly accept "158.x" as engine 158.
+#[test]
+fn malformed_engine_descriptors_never_pass() {
+    let cfg = browser_cfg();
+    for bad in ["158.x", "158-beta", "158.0.0.0-beta", "v158", "unknown", "", "  "] {
+        assert!(
+            check_catalog(CHROME_158_UA, &cfg, Some(bad)).is_err(),
+            "browser path must reject descriptor {bad:?}"
+        );
+    }
+    // The application-template path applies the same strict rule.
+    let app_cfg = json!({
+        "schema_version": 1,
+        "mode": "application",
+        "selected": {
+            "catalog_release_id": "2026.11.28.3",
+            "platform": "android",
+            "device_id": null,
+            "browser_id": null,
+            "browser_version": null,
+            "template_id": "facebook-android-fb4a-observed-2026-v1"
+        }
+    });
+    for bad in ["158.x", "158-beta", "unknown"] {
+        assert!(
+            check_catalog(FACEBOOK_UA, &app_cfg, Some(bad)).is_err(),
+            "app path must reject descriptor {bad:?}"
+        );
+    }
+    // Android Edge consumes the descriptor as its Chromium token: a
+    // malformed descriptor must fail generation itself.
+    let edge_selection = CatalogSelection {
+        catalog_release_id: Some("2026.11.28.3".to_string()),
+        platform: Some("android".to_string()),
+        device_id: Some("galaxy-s24".to_string()),
+        browser_id: Some("edge".to_string()),
+        browser_version: Some("158.0.4370.33".to_string()),
+        template_id: None,
+    };
+    assert!(generate_browser_ua(&edge_selection, Some("159.x")).is_err());
+    assert!(generate_browser_ua(&edge_selection, Some("159.0.0.0")).is_ok());
+}

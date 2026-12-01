@@ -5,6 +5,7 @@ export * from "./model/uaConfig";
 export * from "./lib/engineDefault";
 export * from "./lib/catalogEngine";
 export * from "./lib/catalogPicker";
+export * from "./lib/catalogTemplates";
 export * from "./lib/presetPatch";
 export * from "./lib/uaOverride";
 export * from "./lib/useProfile";

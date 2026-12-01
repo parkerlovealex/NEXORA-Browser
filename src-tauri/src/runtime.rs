@@ -431,6 +431,9 @@ mod engine_version_tests {
 
     #[test]
     fn engine_version_unknown_version_authorizes_no_migration() {
+        // The marker lookup resolves the runtime dir: take a test root
+        // first, per the store's rule for tests.
+        let _root = crate::store::test_root("engine-version-migration");
         // No recorded version (and no on-disk marker in this
         // environment): there is no migration target, so no
         // version-dependent migration can run. A recorded version is

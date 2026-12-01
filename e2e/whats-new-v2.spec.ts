@@ -12,6 +12,10 @@ const open = async (page: Page, lang: "en" | "zh" = "en") => {
 
 test("every entry opens collapsed, as a row with its lead", async ({ page }) => {
   const dialog = await open(page);
+  // The entry mechanics are exercised on 2.1.6, the last release with a
+  // full entry list; the current release carries a single entry.
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "v2.1.6 (2026-11-19)" }).click();
   const entries = dialog.locator("[data-entry]");
   expect(await entries.count()).toBeGreaterThan(5);
   await expect(dialog.locator("[data-entry-body]")).toHaveCount(0);
@@ -36,6 +40,10 @@ test("first focus is the panel, not the release picker (plan ruling 23)", async 
 
 test("entries are grouped by what changed, with counts", async ({ page }) => {
   const dialog = await open(page);
+  // Grouping spans both scopes on 2.1.6; the current release is
+  // launcher-only, so it has no Browser group to assert on.
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "v2.1.6 (2026-11-19)" }).click();
   await expect(dialog.locator("[data-scope-group='launcher'] h3")).toHaveText(/^Launcher\s*\d+$/);
   await expect(dialog.locator("[data-scope-group='browser'] h3")).toHaveText(/^Browser\s*\d+$/);
 });

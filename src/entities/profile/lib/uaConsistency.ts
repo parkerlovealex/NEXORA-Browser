@@ -97,6 +97,12 @@ export function normalizeOs(v: string | null | undefined): UaValidationInput["pr
   if (s.includes("win")) return "windows";
   if (s.includes("mac") || s.includes("darwin") || s.includes("osx")) return "macos";
   if (s.includes("android")) return "android";
+  // Android handsets report "Linux armv8l" (Phase 5.4.4): the armv
+  // marker means Android here — the app's other surfaces
+  // (platformFields, matchesOs) already read it that way — and it must
+  // be recognized before the generic Linux branch, or an Android
+  // profile's OS normalizes to linux and contradicts its own UA (H3/H4).
+  if (s.includes("armv")) return "android";
   if (s.includes("ios") || s.includes("iphone") || s.includes("ipad")) return "ios";
   if (s.includes("linux")) return "linux";
   return null;

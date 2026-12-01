@@ -46,3 +46,15 @@ test("every finding carries a human message", () => {
     }
   }
 });
+
+import { normalizeOs } from "./uaConsistency.ts";
+
+test("normalizeOs: Android handset platform strings are Android (Phase 5.4.4)", () => {
+  assert.equal(normalizeOs("Linux armv8l"), "android");
+  assert.equal(normalizeOs("Linux armv7l"), "android");
+  assert.equal(normalizeOs("Android"), "android");
+  assert.equal(normalizeOs("Linux x86_64"), "linux");
+  assert.equal(normalizeOs("Win32"), "windows");
+  assert.equal(normalizeOs("MacIntel"), "macos");
+  assert.equal(normalizeOs(null), null);
+});

@@ -135,6 +135,11 @@ pub fn normalize_os(v: Option<&str>) -> Option<&'static str> {
         Some("macos")
     } else if s.contains("android") {
         Some("android")
+    } else if s.contains("armv") {
+        // Android handsets report "Linux armv8l" (Phase 5.4.4): the
+        // armv marker means Android, recognized before generic Linux —
+        // mirrors the TypeScript change exactly.
+        Some("android")
     } else if s.contains("ios") || s.contains("iphone") || s.contains("ipad") {
         Some("ios")
     } else if s.contains("linux") {

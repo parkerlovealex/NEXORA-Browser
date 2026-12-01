@@ -27,7 +27,7 @@ fn input_of(case: &Value) -> ValidationInput {
 fn shared_fixtures_match_typescript() {
     let doc: Value = serde_json::from_str(FIXTURES).expect("fixtures parse");
     let cases = doc["cases"].as_array().expect("cases array");
-    assert_eq!(cases.len(), 16, "the shared fixture set has 16 cases");
+    assert_eq!(cases.len(), 17, "the shared fixture set has 17 cases");
     for case in cases {
         let name = case["name"].as_str().unwrap_or("?");
         let got: Vec<Value> = validate(&input_of(case))

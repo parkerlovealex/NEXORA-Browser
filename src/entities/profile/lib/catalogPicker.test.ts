@@ -408,3 +408,10 @@ test("integration: save and reload preserves the selection and platform mappings
     assert.deepEqual(findings.filter((x) => x.severity === "error"), [], `${platform} reload validates clean`);
   }
 });
+
+test("preset gate: Android options accept Android presets and reject desktop presets", () => {
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Linux armv8l", optionPlatform: "android" }), "match");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Android", optionPlatform: "android" }), "match");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Win32", optionPlatform: "android" }), "mismatch");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "MacIntel", optionPlatform: "android" }), "mismatch");
+});

@@ -6,7 +6,12 @@
  *      its warnings — staged Android build gaps, empty market lists — are
  *      permitted states in the canonical validator and are NOT ported),
  *    - the desktop catalog's published structure (platforms → OS versions
- *      and browser version trains with engine compatibility).
+ *      and browser version trains with engine compatibility), and
+ *    - the engine-compatibility validator (tools/validate_engine_compatibility.py):
+ *      compatibility objects in the desktop catalog and in the devices
+ *      sidecar (meta.browserVersionCompatibility), including the preserved
+ *      "unknown" state — an explicit unknown with a reason is valid and is
+ *      never rejected for lacking metadata.
  *  Each validator returns a human-readable error string, or null when the
  *  payload satisfies the contract. Uniqueness of record IDs is not
  *  expressible in the JSON Schemas; where the canonical sources require it
@@ -39,6 +44,56 @@ function isVersionValue(v: any): boolean {
 
 const schemaError = (artifact: string, detail: string): string =>
   `catalog: ${artifact} fails schema validation: ${detail}`;
+
+/* --------------------- engine compatibility objects -------------------- */
+
+const COMPAT_FAMILIES = ["chromium", "gecko", "webkit"] as const;
+const COMPAT_BASES = [
+  "ua-major-equals-engine-major",
+  "catalog-engine-mapping",
+  "browser-is-engine",
+  "platform-engine-webkit",
+  "evidence",
+] as const;
+
+/** The canonical compatibility-object check: either the preserved unknown
+ *  form ({status: "unknown", reason}) or a known form ({family, majors|null,
+ *  basis}). Returns an error string or null. */
+function checkCompatObject(
+  value: any,
+  where: string,
+  bad: (d: string) => string,
+): string | null {
+  if (!isObj(value)) return bad(`${where}: compatibility must be an object`);
+  if (value.status === "unknown") {
+    if (typeof value.reason !== "string" || value.reason.trim() === "") {
+      return bad(`${where}: unknown compatibility requires a reason`);
+    }
+    return null;
+  }
+  if (!COMPAT_FAMILIES.includes(value.family)) {
+    return bad(`${where}: family must be chromium, gecko or webkit`);
+  }
+  if (value.majors !== null && value.majors !== undefined) {
+    if (!Array.isArray(value.majors) || value.majors.length === 0 || !value.majors.every(isPosInt)) {
+      return bad(`${where}: majors must be null or a non-empty list of positive integers`);
+    }
+  }
+  if (!COMPAT_BASES.includes(value.basis)) return bad(`${where}: basis is not recognised`);
+  return null;
+}
+
+/** The major component of a version string, or null when unparseable. */
+function majorOf(version: any): number | null {
+  if (typeof version !== "string") return null;
+  const head = version.split(".")[0];
+  return /^\d+$/.test(head) ? Number(head) : null;
+}
+
+/** Canonical equality: majors must be exactly [major]. */
+function majorsEqual(majors: any, major: number | null): boolean {
+  return Array.isArray(majors) && majors.length === 1 && majors[0] === major;
+}
 
 /* ------------------------------ manifest ------------------------------ */
 
@@ -110,6 +165,38 @@ export function validateDevicesSchema(data: any): string | null {
   const chrome = isObj(meta.versions) ? meta.versions.chrome : undefined;
   if (typeof chrome !== "string" || !/^\d+\.\d+\.\d+\.\d+$/.test(chrome)) {
     return bad("meta.versions.chrome must be a 4-part version");
+  }
+  // Engine-compatibility sidecar: it must cover exactly the versions listed
+  // in meta.browserVersions — no missing entries, no extras — and every
+  // entry must be a well-formed compatibility object (unknown allowed).
+  const lists = meta.browserVersions;
+  if (
+    !isObj(lists) ||
+    !Object.values(lists).every((v: any) => Array.isArray(v) && v.every((x: any) => typeof x === "string"))
+  ) {
+    return bad("meta.browserVersions must be an object of version lists");
+  }
+  const sidecar = meta.browserVersionCompatibility;
+  if (!isObj(sidecar)) return bad("meta.browserVersionCompatibility is missing");
+  const listKeys = Object.keys(lists);
+  if (
+    Object.keys(sidecar).length !== listKeys.length ||
+    !listKeys.every((k) => k in sidecar)
+  ) {
+    return bad("meta.browserVersionCompatibility must list exactly the browserVersions lists");
+  }
+  for (const key of listKeys) {
+    const mapping = sidecar[key];
+    if (!isObj(mapping)) return bad(`meta.browserVersionCompatibility.${key} must be an object`);
+    const versionSet = new Set(lists[key] as string[]);
+    const mappedSet = new Set(Object.keys(mapping));
+    if (versionSet.size !== mappedSet.size || [...versionSet].some((v) => !mappedSet.has(v))) {
+      return bad(`meta.browserVersionCompatibility.${key} must cover exactly the listed versions`);
+    }
+    for (const version of versionSet) {
+      const err = checkCompatObject(mapping[version], `browserVersionCompatibility ${key} ${version}`, bad);
+      if (err) return err;
+    }
   }
 
   const seen = new Set<string>();
@@ -314,6 +401,14 @@ export function validateUaTemplatesSchema(data: any): string | null {
 
 /* ------------------------------ desktop ------------------------------- */
 
+const DESKTOP_FAMILY: Record<string, string> = {
+  chrome: "chromium",
+  edge: "chromium",
+  opera: "chromium",
+  firefox: "gecko",
+  safari: "webkit",
+};
+
 export function validateDesktopSchema(data: any): string | null {
   const bad = (d: string) => schemaError("desktop-catalog.json", d);
   if (!isObj(data)) return bad("root must be an object");
@@ -350,11 +445,23 @@ export function validateDesktopSchema(data: any): string | null {
           return bad(`platforms.${plat}.browsers.${browserId} has a version without uaVersion/releaseVersion/engineVersion`);
         }
         const ec = v.engineCompatibility;
-        if (!isObj(ec) || !["chromium", "gecko", "webkit"].includes(ec.family)) {
-          return bad(`platforms.${plat}.browsers.${browserId} has a version without a recognised engine family`);
+        if (ec === undefined || ec === null) {
+          return bad(`platforms.${plat}.browsers.${browserId} ${v.uaVersion} is missing engineCompatibility`);
         }
-        if (!Array.isArray(ec.majors) || ec.majors.length === 0 || !ec.majors.every(isPosInt)) {
-          return bad(`platforms.${plat}.browsers.${browserId} has a version without engine majors`);
+        const where = `platforms.${plat}.browsers.${browserId} ${v.uaVersion}`;
+        const compatError = checkCompatObject(ec, where, bad);
+        if (compatError) return compatError;
+        if (isObj(ec) && ec.status !== "unknown") {
+          const expectedFamily = DESKTOP_FAMILY[browserId];
+          if (expectedFamily && ec.family !== expectedFamily) {
+            return bad(`${where}: family must be ${expectedFamily} on desktop`);
+          }
+          if (ec.family === "chromium" && !majorsEqual(ec.majors, majorOf(v.engineVersion))) {
+            return bad(`${where}: chromium majors must equal the entry's engineVersion major`);
+          }
+          if (ec.basis === "browser-is-engine" && !majorsEqual(ec.majors, majorOf(v.uaVersion))) {
+            return bad(`${where}: browser-is-engine majors must equal the uaVersion major`);
+          }
         }
       }
     }

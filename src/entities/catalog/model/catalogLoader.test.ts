@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { loadCatalogSnapshot, type CatalogFiles } from "./catalogLoader.ts";
+import { validateDesktopSchema, validateDevicesSchema } from "./catalogSchema.ts";
 
 /** Phase 5.4.1 regression suite. The happy path loads the REAL bundled
  *  snapshot from public/catalog/; failure cases mutate copies in memory.
@@ -285,6 +286,102 @@ test("schema: a duplicate OS version id inside a desktop platform is rejected", 
   const desktop = decode(files.desktop);
   desktop.platforms.macos.osVersions.push({ ...desktop.platforms.macos.osVersions[0] });
   const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+/* ---- Phase 5.4.1 correction 2: canonical engine-compatibility rules. -- */
+
+test("compat: an unknown compatibility state with a reason is valid", () => {
+  const desktop = decode(realFiles().desktop);
+  desktop.platforms.windows.browsers.chrome.versions[0].engineCompatibility = {
+    status: "unknown",
+    reason: "No published engine mapping for this entry.",
+  };
+  assert.equal(validateDesktopSchema(desktop), null);
+});
+
+test("compat: majors may be null where the canonical validator permits it", () => {
+  const desktop = decode(realFiles().desktop);
+  desktop.platforms.macos.browsers.safari.versions[0].engineCompatibility = {
+    family: "webkit",
+    majors: null,
+    basis: "platform-engine-webkit",
+  };
+  assert.equal(validateDesktopSchema(desktop), null);
+});
+
+test("compat: an unknown sidecar entry with a reason is valid", () => {
+  const devices = decode(realFiles().devices);
+  const key = Object.keys(devices.meta.browserVersions)[0];
+  const version = devices.meta.browserVersions[key][0];
+  devices.meta.browserVersionCompatibility[key][version] = {
+    status: "unknown",
+    reason: "Engine mapping not yet collected.",
+  };
+  assert.equal(validateDevicesSchema(devices), null);
+});
+
+test("compat: an unrecognised compatibility basis is rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  desktop.platforms.windows.browsers.chrome.versions[0].engineCompatibility.basis = "guessed";
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("compat: a desktop browser with the wrong engine family is rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  desktop.platforms.windows.browsers.firefox.versions[0].engineCompatibility.family = "chromium";
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("compat: chromium majors that differ from the engineVersion major are rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  desktop.platforms.windows.browsers.chrome.versions[0].engineCompatibility.majors = [999];
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("compat: browser-is-engine majors that differ from the uaVersion major are rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  desktop.platforms.macos.browsers.safari.versions[0].engineCompatibility.majors = [999];
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("compat: an unknown compatibility state without a reason is rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  desktop.platforms.windows.browsers.edge.versions[0].engineCompatibility = { status: "unknown" };
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("compat: a missing devices compatibility sidecar is rejected", async () => {
+  const files = realFiles();
+  const devices = decode(files.devices);
+  delete devices.meta.browserVersionCompatibility;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("compat: a sidecar that misses one listed version is rejected", async () => {
+  const files = realFiles();
+  const devices = decode(files.devices);
+  const key = Object.keys(devices.meta.browserVersions)[0];
+  delete devices.meta.browserVersionCompatibility[key][devices.meta.browserVersions[key][0]];
+  const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /fails schema validation/);
 });

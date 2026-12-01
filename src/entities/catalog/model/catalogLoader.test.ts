@@ -160,7 +160,131 @@ test("profile system untouched: the loader has no storage or Tauri surface", () 
 test("existing ua_config untouched: the loader never imports the profile model", () => {
   const src =
     readFileSync(new URL("./catalogLoader.ts", import.meta.url), "utf8") +
-    readFileSync(new URL("./catalogSnapshot.ts", import.meta.url), "utf8");
+    readFileSync(new URL("./catalogSnapshot.ts", import.meta.url), "utf8") +
+    readFileSync(new URL("./catalogSchema.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /from\s+["'][^"']*profile/);
   assert.doesNotMatch(src, /uaConfig/);
+});
+
+/* ---- Phase 5.4.1 correction: full canonical schema validation. --------
+ * Every mutation below is re-manifested (or, for the manifest itself,
+ * reaches schema validation before the build pins), so the schema check —
+ * not an integrity check — is what must reject the snapshot. */
+
+test("schema: manifest signing status outside the enum is rejected", async () => {
+  const files = realFiles();
+  const manifest = decode(files.manifest);
+  manifest.signing.status = "pending";
+  const res = await loadCatalogSnapshot({ ...files, manifest: encode(manifest) });
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: manifest with an unexpected top-level field is rejected", async () => {
+  const files = realFiles();
+  const manifest = decode(files.manifest);
+  manifest.extra = true;
+  const res = await loadCatalogSnapshot({ ...files, manifest: encode(manifest) });
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a device with a non-positive display width is rejected", async () => {
+  const files = realFiles();
+  const devices = decode(files.devices);
+  devices.android[0].display.w = 0;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a device missing a required field is rejected", async () => {
+  const files = realFiles();
+  const devices = decode(files.devices);
+  delete devices.android[1].soc;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: an iOS device missing a build for one of its OS versions is rejected", async () => {
+  const files = realFiles();
+  const devices = decode(files.devices);
+  const ios = devices.ios_emulation[0];
+  delete ios.builds[ios.osVersions[0]];
+  const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: duplicate values inside a device's ramGb are rejected", async () => {
+  const files = realFiles();
+  const devices = decode(files.devices);
+  devices.android[2].ramGb = [8, 8];
+  const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a verified template record without a template is rejected", async () => {
+  const files = realFiles();
+  const ua = decode(files.uaTemplates);
+  ua.records.find((r: any) => r.status === "verified").template = null;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, uaTemplates: encode(ua) }, "uaTemplates"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a candidate template record carrying a template is rejected", async () => {
+  const files = realFiles();
+  const ua = decode(files.uaTemplates);
+  ua.records.find((r: any) => r.status === "candidate").template = "Mozilla/5.0";
+  const res = await loadCatalogSnapshot(remanifest({ ...files, uaTemplates: encode(ua) }, "uaTemplates"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a template record without evidence is rejected", async () => {
+  const files = realFiles();
+  const ua = decode(files.uaTemplates);
+  delete ua.records[0].evidence;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, uaTemplates: encode(ua) }, "uaTemplates"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a template record with an unexpected field is rejected", async () => {
+  const files = realFiles();
+  const ua = decode(files.uaTemplates);
+  ua.records[0].surprise = 1;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, uaTemplates: encode(ua) }, "uaTemplates"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: an unrecognised coverage state is rejected", async () => {
+  const files = realFiles();
+  const ua = decode(files.uaTemplates);
+  ua.coverage[0].platforms.android = "unknown";
+  const res = await loadCatalogSnapshot(remanifest({ ...files, uaTemplates: encode(ua) }, "uaTemplates"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a desktop browser version without an engine version is rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  delete desktop.platforms.windows.browsers.chrome.versions[0].engineVersion;
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("schema: a duplicate OS version id inside a desktop platform is rejected", async () => {
+  const files = realFiles();
+  const desktop = decode(files.desktop);
+  desktop.platforms.macos.osVersions.push({ ...desktop.platforms.macos.osVersions[0] });
+  const res = await loadCatalogSnapshot(remanifest({ ...files, desktop: encode(desktop) }, "desktop"));
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /fails schema validation/);
 });

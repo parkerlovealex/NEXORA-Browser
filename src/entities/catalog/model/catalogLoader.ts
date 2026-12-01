@@ -1,4 +1,10 @@
 import { CATALOG_FILE_PATHS, CATALOG_RELEASE_ID, PINNED_CATALOG_FILES } from "./catalogSnapshot.ts";
+import {
+  validateDesktopSchema,
+  validateDevicesSchema,
+  validateManifestSchema,
+  validateUaTemplatesSchema,
+} from "./catalogSchema.ts";
 
 /** Bundled catalog loader (Phase 5.4.1). Pure and leaf-local — no DOM, no
  *  profile imports, no storage — so the repo's `node --test` unit runner can
@@ -11,8 +17,10 @@ import { CATALOG_FILE_PATHS, CATALOG_RELEASE_ID, PINNED_CATALOG_FILES } from "./
  *       (a corrupt or truncated file fails here);
  *    2. the manifest and artifacts agree with each other — data versions,
  *       schema versions, and one catalog release ID across all four files —
- *       and the record structures are sound (unique IDs, template
- *       classifications intact);
+ *       and every payload satisfies its canonical schema (the manifest and
+ *       UA-template JSON Schemas, the device validator's error rules, and
+ *       the desktop catalog's published structure, ported in
+ *       catalogSchema.ts), with record IDs unique;
  *    3. all four files match the values pinned in the app build
  *       (`catalogSnapshot.ts`), so a coherent snapshot of the WRONG release
  *       is still rejected.
@@ -66,11 +74,17 @@ const isObj = (v: any): boolean => !!v && typeof v === "object" && !Array.isArra
 const isNonEmptyStr = (v: any): boolean => typeof v === "string" && v !== "";
 const isHex64 = (v: any): boolean => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+/** SHA-256 as lowercase hex, or null when the platform crypto call itself
+ *  fails — an explicit loader failure, never an escaped exception. */
+async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
+  try {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
 }
 
 function parseJson(bytes: Uint8Array, label: string): { value: any } | { error: string } {
@@ -133,42 +147,22 @@ function parseManifest(raw: any): Manifest | null {
   };
 }
 
-/** Validate one artifact's structure; returns an error string or null. */
+/** Validate one artifact against its canonical schema; returns an error
+ *  string or null. Template record-ID uniqueness is not expressible in the
+ *  JSON Schema, so the loader checks it here (device-ID uniqueness is part
+ *  of the ported device validator). */
 function checkStructure(
   key: "desktop" | "devices" | "uaTemplates",
   value: any,
 ): string | null {
-  if (!isObj(value)) return `catalog: ${key} payload is not an object`;
-  if (key === "devices") {
-    if (!Array.isArray(value.android) || !Array.isArray(value.ios_emulation)) {
-      return "catalog: devices payload lacks android / ios_emulation lists";
-    }
-    const seen = new Set<string>();
-    for (const list of [value.android, value.ios_emulation]) {
-      for (const d of list) {
-        if (!isObj(d) || !isNonEmptyStr(d.id)) return "catalog: a device record lacks an id";
-        if (seen.has(d.id)) return `catalog: duplicate device id "${d.id}"`;
-        seen.add(d.id);
-      }
-    }
-    return null;
-  }
-  if (key === "uaTemplates") {
-    if (!Array.isArray(value.records)) return "catalog: ua_templates payload lacks a records list";
-    const seen = new Set<string>();
-    for (const r of value.records) {
-      if (!isObj(r) || !isNonEmptyStr(r.id)) return "catalog: a template record lacks an id";
-      if (r.status !== "verified" && r.status !== "candidate") {
-        return `catalog: template "${r.id}" has an unknown status`;
-      }
-      if (seen.has(r.id)) return `catalog: duplicate template id "${r.id}"`;
-      seen.add(r.id);
-    }
-    return null;
-  }
-  // desktop
-  if (!isObj(value.platforms) || !isObj(value.platforms.windows) || !isObj(value.platforms.macos)) {
-    return "catalog: desktop payload lacks windows / macos platforms";
+  if (key === "devices") return validateDevicesSchema(value);
+  if (key === "desktop") return validateDesktopSchema(value);
+  const schemaResult = validateUaTemplatesSchema(value);
+  if (schemaResult) return schemaResult;
+  const seen = new Set<string>();
+  for (const r of value.records) {
+    if (seen.has(r.id)) return `catalog: duplicate template id "${r.id}"`;
+    seen.add(r.id);
   }
   return null;
 }
@@ -213,6 +207,8 @@ export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise
 
   const manifestJson = parseJson(bytes.manifest, "catalog-manifest.json");
   if ("error" in manifestJson) return fail(manifestJson.error);
+  const manifestSchemaError = validateManifestSchema(manifestJson.value);
+  if (manifestSchemaError) return fail(manifestSchemaError);
   const manifest = parseManifest(manifestJson.value);
   if (!manifest) return fail("catalog: manifest does not match the expected schema");
 
@@ -223,7 +219,9 @@ export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise
     if (bytes[key].length !== entry.sizeBytes) {
       return fail(`catalog: ${entry.file} size does not match the manifest`);
     }
-    if ((await sha256Hex(bytes[key])) !== entry.sha256) {
+    const digest = await sha256Hex(bytes[key]);
+    if (digest === null) return fail(`catalog: could not calculate the SHA-256 of ${entry.file}`);
+    if (digest !== entry.sha256) {
       return fail(`catalog: ${entry.file} hash does not match the manifest`);
     }
     const json = parseJson(bytes[key], entry.file);
@@ -249,7 +247,12 @@ export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise
   }
   for (const key of keys) {
     const pin = PINNED_CATALOG_FILES[key];
-    if (bytes[key].length !== pin.sizeBytes || (await sha256Hex(bytes[key])) !== pin.sha256) {
+    if (bytes[key].length !== pin.sizeBytes) {
+      return fail(`catalog: ${key} does not match the values pinned in this build`);
+    }
+    const digest = await sha256Hex(bytes[key]);
+    if (digest === null) return fail(`catalog: could not calculate the SHA-256 of ${key}`);
+    if (digest !== pin.sha256) {
       return fail(`catalog: ${key} does not match the values pinned in this build`);
     }
   }
@@ -303,7 +306,11 @@ export async function fetchBundledCatalog(): Promise<CatalogLoadResult> {
       return fail(`catalog: bundled file "${CATALOG_FILE_PATHS[key]}" could not be read`);
     }
     if (!res.ok) return fail(`catalog: bundled file "${CATALOG_FILE_PATHS[key]}" could not be read`);
-    files[key] = new Uint8Array(await res.arrayBuffer());
+    try {
+      files[key] = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      return fail(`catalog: bundled file "${CATALOG_FILE_PATHS[key]}" could not be read`);
+    }
   }
   return loadCatalogSnapshot(files);
 }

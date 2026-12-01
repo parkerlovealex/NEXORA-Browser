@@ -1,1 +1,253 @@
-{"catalogReleaseId":"2026.11.28.3","fixtures":[{"engineVersion":"158.0.0.0","expected":{"application":"eligible","outcome":"generated","ua":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"},"id":"win-chrome-158","kind":"browser","selection":{"browser_id":"chrome","browser_version":"158.0.0.0","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"windows","template_id":null}},{"engineVersion":"158.0.0.0","expected":{"application":"eligible","outcome":"generated","ua":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"},"id":"win-edge-158","kind":"browser","selection":{"browser_id":"edge","browser_version":"158.0.0.0","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"windows","template_id":null}},{"engineVersion":"157.0.0.0","expected":{"application":"eligible","outcome":"generated","ua":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0"},"id":"win-opera-140-engine-157","kind":"browser","selection":{"browser_id":"opera","browser_version":"140.0.0.0","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"windows","template_id":null}},{"engineVersion":"158.0.0.0","expected":{"errorIncludes":"engine major","outcome":"rejected"},"id":"win-opera-140-engine-158","kind":"browser","selection":{"browser_id":"opera","browser_version":"140.0.0.0","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"windows","template_id":null}},{"engineVersion":null,"expected":{"application":"not-applicable","outcome":"generated","ua":"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0"},"id":"win-firefox-161","kind":"browser","selection":{"browser_id":"firefox","browser_version":"161.0","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"windows","template_id":null}},{"engineVersion":"158.0.0.0","expected":{"application":"eligible","outcome":"generated","ua":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"},"id":"mac-chrome-158","kind":"browser","selection":{"browser_id":"chrome","browser_version":"158.0.0.0","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"macos","template_id":null}},{"engineVersion":null,"expected":{"application":"not-applicable","outcome":"generated","ua":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"},"id":"mac-safari-27.2","kind":"browser","selection":{"browser_id":"safari","browser_version":"27.2","catalog_release_id":"2026.11.28.3","device_id":null,"platform":"macos","template_id":null}},{"engineVersion":"159.0.8154.33","expected":{"application":"eligible","outcome":"generated","ua":"Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Mobile Safari/537.36"},"id":"android-chrome-s24","kind":"browser","selection":{"browser_id":"chrome","browser_version":"159.0.8154.33","catalog_release_id":"2026.11.28.3","device_id":"galaxy-s24","platform":"android","template_id":null}},{"engineVersion":"159.0.0.0","expected":{"application":"not-applicable","outcome":"generated","ua":"Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36 EdgA/158.0.4370.33"},"id":"android-edge-s24","kind":"browser","selection":{"browser_id":"edge","browser_version":"158.0.4370.33","catalog_release_id":"2026.11.28.3","device_id":"galaxy-s24","platform":"android","template_id":null}},{"engineVersion":null,"expected":{"application":"eligible","outcome":"generated","ua":"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/588.0.0.42.55;IABMV/1;]"},"id":"facebook-android-verified","kind":"app","selection":{"browser_id":null,"browser_version":null,"catalog_release_id":"2026.11.28.3","device_id":null,"platform":"android","template_id":"facebook-android-fb4a-observed-2026-v1"}},{"engineVersion":null,"expected":{"errorIncludes":"not verified","outcome":"rejected"},"id":"instagram-candidate-rejected","kind":"app","selection":{"browser_id":null,"browser_version":null,"catalog_release_id":"2026.11.28.3","device_id":null,"platform":"android","template_id":"instagram-android-appua-kt-v1"}},{"engineVersion":null,"expected":{"errorIncludes":"5.4.2.2","outcome":"rejected"},"id":"ios-chrome-deferred","kind":"browser","selection":{"browser_id":"chrome","browser_version":"158.0.8127.86","catalog_release_id":"2026.11.28.3","device_id":"iphone-16","platform":"ios","template_id":null}}],"source":"Expected UA strings captured 2026-12-01 by running the website generator itself (web/app.js buildBrowserUa / buildVerifiedAppUa, NEXORA repo) in a local harness against the bundled catalog snapshot 2026.11.28.3. Shared contract: the TypeScript generator tests consume this file now; the Rust re-derivation tests consume the same file in Phase 5.4.2.4. Do not edit expected strings by hand — recapture them from the website generator."}
+{
+  "catalogReleaseId": "2026.11.28.3",
+  "fixtures": [
+    {
+      "engineVersion": "158.0.0.0",
+      "expected": {
+        "application": "eligible",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+      },
+      "id": "win-chrome-158",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "chrome",
+        "browser_version": "158.0.0.0",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "windows",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "158.0.0.0",
+      "expected": {
+        "application": "eligible",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+      },
+      "id": "win-edge-158",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "edge",
+        "browser_version": "158.0.0.0",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "windows",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "157.0.0.0",
+      "expected": {
+        "application": "eligible",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0"
+      },
+      "id": "win-opera-140-engine-157",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "opera",
+        "browser_version": "140.0.0.0",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "windows",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "158.0.0.0",
+      "expected": {
+        "errorIncludes": "engine major",
+        "outcome": "rejected"
+      },
+      "id": "win-opera-140-engine-158",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "opera",
+        "browser_version": "140.0.0.0",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "windows",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": null,
+      "expected": {
+        "application": "not-applicable",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0"
+      },
+      "id": "win-firefox-161",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "firefox",
+        "browser_version": "161.0",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "windows",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "158.0.0.0",
+      "expected": {
+        "application": "eligible",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+      },
+      "id": "mac-chrome-158",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "chrome",
+        "browser_version": "158.0.0.0",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "macos",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": null,
+      "expected": {
+        "application": "not-applicable",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+      },
+      "id": "mac-safari-27.2",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "safari",
+        "browser_version": "27.2",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "macos",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "159.0.8154.33",
+      "expected": {
+        "application": "eligible",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Mobile Safari/537.36"
+      },
+      "id": "android-chrome-s24",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "chrome",
+        "browser_version": "159.0.8154.33",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": "galaxy-s24",
+        "platform": "android",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "159.0.0.0",
+      "expected": {
+        "application": "not-applicable",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36 EdgA/158.0.4370.33"
+      },
+      "id": "android-edge-s24",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "edge",
+        "browser_version": "158.0.4370.33",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": "galaxy-s24",
+        "platform": "android",
+        "template_id": null
+      }
+    },
+    {
+      "engineVersion": "158.0.0.0",
+      "expected": {
+        "application": "eligible",
+        "outcome": "generated",
+        "ua": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/588.0.0.42.55;IABMV/1;]"
+      },
+      "id": "facebook-android-verified",
+      "kind": "app",
+      "selection": {
+        "browser_id": null,
+        "browser_version": null,
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "android",
+        "template_id": "facebook-android-fb4a-observed-2026-v1"
+      }
+    },
+    {
+      "id": "facebook-android-engine-159",
+      "kind": "app",
+      "selection": {
+        "catalog_release_id": "2026.11.28.3",
+        "platform": "android",
+        "device_id": null,
+        "browser_id": null,
+        "browser_version": null,
+        "template_id": "facebook-android-fb4a-observed-2026-v1"
+      },
+      "engineVersion": "159.0.0.0",
+      "expected": {
+        "outcome": "rejected",
+        "errorIncludes": "engine major"
+      }
+    },
+    {
+      "id": "facebook-android-engine-unknown",
+      "kind": "app",
+      "selection": {
+        "catalog_release_id": "2026.11.28.3",
+        "platform": "android",
+        "device_id": null,
+        "browser_id": null,
+        "browser_version": null,
+        "template_id": "facebook-android-fb4a-observed-2026-v1"
+      },
+      "engineVersion": null,
+      "expected": {
+        "outcome": "rejected",
+        "errorIncludes": "engine unknown"
+      }
+    },
+    {
+      "engineVersion": null,
+      "expected": {
+        "errorIncludes": "not verified",
+        "outcome": "rejected"
+      },
+      "id": "instagram-candidate-rejected",
+      "kind": "app",
+      "selection": {
+        "browser_id": null,
+        "browser_version": null,
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": null,
+        "platform": "android",
+        "template_id": "instagram-android-appua-kt-v1"
+      }
+    },
+    {
+      "engineVersion": null,
+      "expected": {
+        "errorIncludes": "5.4.2.2",
+        "outcome": "rejected"
+      },
+      "id": "ios-chrome-deferred",
+      "kind": "browser",
+      "selection": {
+        "browser_id": "chrome",
+        "browser_version": "158.0.8127.86",
+        "catalog_release_id": "2026.11.28.3",
+        "device_id": "iphone-16",
+        "platform": "ios",
+        "template_id": null
+      }
+    }
+  ],
+  "source": "Expected UA strings captured 2026-12-01 by running the website generator itself (web/app.js buildBrowserUa / buildVerifiedAppUa, NEXORA repo) in a local harness against the bundled catalog snapshot 2026.11.28.3. Shared contract: the TypeScript generator tests consume this file now; the Rust re-derivation tests consume the same file in Phase 5.4.2.4. Do not edit expected strings by hand \u2014 recapture them from the website generator."
+}

@@ -28,7 +28,14 @@ import type { UaSelection } from "../model/types.ts";
  *    compatibility status "unknown" → generated, not-applicable, with the
  *      catalog's own reason (laboratory/export use only)
  *  iOS selections are rejected outright in this sub-step: iOS generation
- *  unlocks with the Phase 5.4.2.2 classifier correction. */
+ *  unlocks with the Phase 5.4.2.2 classifier correction.
+ *
+ *  Application templates carry the same engine rule (5.4.2.1 correction):
+ *  "verified" attests the template's evidence, not its fit for every
+ *  runtime. When the rendered UA carries a Chromium token, the descriptor
+ *  is required and its major must equal the token's major — the same H2
+ *  rule the profile-write boundary enforces — or the generation is
+ *  rejected. The template's literal tokens are never rewritten to fit. */
 
 export type UaGenerationResult =
   | { ok: true; ua: string; application: "eligible" | "not-applicable"; reason?: string }
@@ -230,16 +237,23 @@ export function generateBrowserUa(
 export function generateVerifiedAppUa(
   snapshot: CatalogSnapshot,
   selection: UaSelection,
+  opts: UaGeneratorOptions = {},
 ): UaGenerationResult {
   const releaseError = checkRelease(snapshot, selection);
   if (releaseError) return fail(releaseError);
   if (!selection.template_id) return fail("this selection does not name an application template");
+  if (selection.browser_id != null || selection.browser_version != null) {
+    return fail("a mixed selection: an application template selection must not name a browser or browser version");
+  }
   const record = Array.isArray(snapshot.uaTemplates?.records)
     ? snapshot.uaTemplates.records.find((r: any) => r.id === selection.template_id)
     : null;
   if (!record) return fail(`the catalog has no template "${selection.template_id}"`);
   if (record.status !== "verified") {
     return fail(`template "${record.id}" is not verified (status: ${record.status}); candidate templates are never generated`);
+  }
+  if (record.platform !== selection.platform) {
+    return fail(`template "${record.id}" is a ${record.platform} template; the selection claims ${selection.platform ?? "(no platform)"}`);
   }
   if (typeof record.template !== "string" || record.template === "") {
     return fail(`template "${record.id}" carries no template string`);
@@ -262,6 +276,21 @@ export function generateVerifiedAppUa(
       return fail(`template "${record.id}" slot {${name}} cannot be resolved from the catalog (${path})`);
     }
     ua = ua.split(`{${name}}`).join(value);
+  }
+  // Engine eligibility, the H2 rule: a Chromium token in the rendered UA
+  // must match the installed engine major, checked against the explicit
+  // descriptor. The literal token is never rewritten to make it match.
+  const chromiumToken = /(?:Chrome|Chromium|CriOS)\/(\d+)/.exec(ua);
+  if (chromiumToken) {
+    const installed = majorOf(opts.engineVersion ?? null);
+    if (installed === null) {
+      return fail("engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied");
+    }
+    if (Number(chromiumToken[1]) !== installed) {
+      return fail(
+        `engine major mismatch: the template's Chromium major is ${chromiumToken[1]}, the installed engine is ${installed}`,
+      );
+    }
   }
   return gen(ua, "eligible");
 }

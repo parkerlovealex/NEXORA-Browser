@@ -50,7 +50,7 @@ for (const fixture of fixtureFile.fixtures) {
     const res =
       fixture.kind === "browser"
         ? generateBrowserUa(snapshot, fixture.selection, { engineVersion: fixture.engineVersion })
-        : generateVerifiedAppUa(snapshot, fixture.selection);
+        : generateVerifiedAppUa(snapshot, fixture.selection, { engineVersion: fixture.engineVersion });
     if (fixture.expected.outcome === "rejected") {
       assert.equal(res.ok, false, `expected rejection, got ${JSON.stringify(res)}`);
       if (!res.ok) assert.ok(res.error.includes(fixture.expected.errorIncludes), `error "${res.error}" should mention "${fixture.expected.errorIncludes}"`);
@@ -156,19 +156,57 @@ test("an unknown template id is rejected", async () => {
   assert.equal(res.ok, false);
 });
 
-test("the verified Facebook template keeps its literal tokens against a newer engine", async () => {
+test("the verified Facebook template keeps its literal tokens when the engine matches", async () => {
   const snapshot = await loadSnapshot();
-  const res = generateVerifiedAppUa(snapshot, {
-    ...baseSelection,
-    platform: "android",
-    browser_id: null,
-    browser_version: null,
-    template_id: "facebook-android-fb4a-observed-2026-v1",
-  });
+  const res = generateVerifiedAppUa(
+    snapshot,
+    {
+      ...baseSelection,
+      platform: "android",
+      browser_id: null,
+      browser_version: null,
+      template_id: "facebook-android-fb4a-observed-2026-v1",
+    },
+    { engineVersion: "158.0.0.0" },
+  );
   assert.equal(res.ok, true);
   if (!res.ok) return;
   // The observed UA is literal: Chrome/158 and "Android 10; K" never change.
   assert.ok(res.ua.includes("Chrome/158.0.0.0"));
   assert.ok(res.ua.includes("Android 10; K"));
   assert.ok(res.ua.includes("FBAV/588.0.0.42.55"));
+});
+
+test("an application selection claiming the wrong platform is rejected", async () => {
+  const snapshot = await loadSnapshot();
+  const res = generateVerifiedAppUa(
+    snapshot,
+    {
+      ...baseSelection,
+      platform: "ios",
+      browser_id: null,
+      browser_version: null,
+      template_id: "facebook-android-fb4a-observed-2026-v1",
+    },
+    { engineVersion: "158.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /android template/);
+});
+
+test("a mixed browser/application selection is rejected", async () => {
+  const snapshot = await loadSnapshot();
+  const res = generateVerifiedAppUa(
+    snapshot,
+    {
+      ...baseSelection,
+      platform: "android",
+      browser_id: "chrome",
+      browser_version: null,
+      template_id: "facebook-android-fb4a-observed-2026-v1",
+    },
+    { engineVersion: "158.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /mixed selection/);
 });

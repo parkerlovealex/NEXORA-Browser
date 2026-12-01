@@ -257,10 +257,34 @@ fn recover_swap(layout: &swap::Layout) {
 /// The engine a swap put in, as the manifest keeps it.
 fn apply_record(m: &mut Manifest, r: &swap::Record) {
     m.browser_etag = Some(r.etag.clone());
-    if r.version.is_some() {
-        m.installed_chromium_version = r.version.clone();
-    }
+    // Unconditional, including None: a record whose version is unknown
+    // clears the previous engine's version — that version described the
+    // old engine, not the one just installed.
+    m.installed_chromium_version = r.version.clone();
     m.installed_engine_build = r.build.clone();
+}
+
+/// The manifest as ensure() persists it at the end of a run. The
+/// installed version is exactly what the install recorded — never an
+/// assumed, adopted, or compiled-in value.
+fn final_manifest(
+    local: &Manifest,
+    widevine_etag: Option<String>,
+    fingerprints_etag: Option<String>,
+    applied_chromium_version: Option<String>,
+    applied_signature: Option<String>,
+    applied_target: Option<EngineTarget>,
+) -> Manifest {
+    Manifest {
+        browser_etag: local.browser_etag.clone(),
+        widevine_etag,
+        fingerprints_etag,
+        applied_chromium_version,
+        applied_signature,
+        applied_target,
+        installed_chromium_version: local.installed_chromium_version.clone(),
+        installed_engine_build: local.installed_engine_build.clone(),
+    }
 }
 
 /// Why the last engine install did not finish, for the window to show.
@@ -367,6 +391,57 @@ mod engine_version_tests {
         // — never the compiled-in CHROMIUM_VERSION.
         assert_eq!(super::installed_record_version(None, None), None);
     }
+
+    #[test]
+    fn engine_version_apply_record_clears_a_stale_version() {
+        // The persisted state itself: applying a record whose version is
+        // unknown clears the previous engine's version (it described the
+        // old engine); a known version replaces it.
+        let mut m = super::Manifest {
+            installed_chromium_version: Some("157.0.0.0".to_string()),
+            ..Default::default()
+        };
+        let unknown = super::swap::Record { etag: "e2".to_string(), version: None, build: None };
+        super::apply_record(&mut m, &unknown);
+        assert_eq!(m.installed_chromium_version, None);
+        let known = super::swap::Record {
+            etag: "e3".to_string(),
+            version: Some("159.0.0.0".to_string()),
+            build: None,
+        };
+        super::apply_record(&mut m, &known);
+        assert_eq!(m.installed_chromium_version.as_deref(), Some("159.0.0.0"));
+    }
+
+    #[test]
+    fn engine_version_final_manifest_persists_no_assumed_version() {
+        // Both version sources unavailable: the manifest ensure() saves
+        // carries None — the compiled-in version is never persisted as
+        // the installed version. A genuinely recorded version persists
+        // verbatim.
+        let saved = super::final_manifest(&super::Manifest::default(), None, None, None, None, None);
+        assert_eq!(saved.installed_chromium_version, None);
+        let local = super::Manifest {
+            installed_chromium_version: Some("158.0.8127.36".to_string()),
+            ..Default::default()
+        };
+        let saved = super::final_manifest(&local, None, None, None, None, None);
+        assert_eq!(saved.installed_chromium_version.as_deref(), Some("158.0.8127.36"));
+    }
+
+    #[test]
+    fn engine_version_unknown_version_authorizes_no_migration() {
+        // No recorded version (and no on-disk marker in this
+        // environment): there is no migration target, so no
+        // version-dependent migration can run. A recorded version is
+        // the target.
+        assert_eq!(super::migration_target(&super::Manifest::default()), None);
+        let local = super::Manifest {
+            installed_chromium_version: Some("159.0.0.0".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(super::migration_target(&local).as_deref(), Some("159.0.0.0"));
+    }
 }
 
 /// Effective installed engine version. Trusts the version recorded at install
@@ -398,6 +473,14 @@ fn effective_installed_version(local: &Manifest) -> Option<String> {
         .installed_chromium_version
         .clone()
         .or_else(installed_engine_version)
+}
+
+/// The only authority for version-dependent profile migration: the
+/// installed engine's established descriptor — the version recorded at
+/// install time, else the live tree's own marker (Windows/macOS). When
+/// no descriptor exists, migration must not assume one: it does not run.
+fn migration_target(local: &Manifest) -> Option<String> {
+    effective_installed_version(local)
 }
 
 fn load_manifest() -> Manifest {
@@ -2263,10 +2346,6 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
     // Manifest unreachable → don't force a re-download.
     let need_browser =
         force || !installed_now || engine_outdated(&local, &manifest, &spec.browser.key);
-    let target_ver = manifest
-        .chromium_version
-        .clone()
-        .unwrap_or_else(|| CHROMIUM_VERSION.to_string());
     if need_browser {
         match install_engine(&window, &spec.browser, &layout, &manifest, force).await {
             Ok(record) => {
@@ -2326,58 +2405,66 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
     // download; it contributes no migration values: no grease, TLS or
     // per-platform builds. (The fingerprint library is not migrated —
     // Commit 5.3; bundled templates were just re-seeded above, and
-    // user-added donors are never normalized.)
+    // user-added donors are never normalized.) When no installed
+    // descriptor exists, no version-dependent migration runs at all.
     // The applied record advances only when every eligible profile
     // migrated (Commit 5.4); on any failure the previous record is
     // saved back unchanged so a later run retries.
-    let sig = migration_signature(&target_ver);
-    let mut migration_complete = true;
-    if local.applied_signature.as_deref() != Some(sig.as_str()) {
-        let (n, failures) = migrate_all_to(&target_ver);
-        if n > 0 {
-            eprintln!("[runtime] migrated {n} profile file(s) to {sig}");
+    let target_ver = migration_target(&local);
+    let (applied_chromium_version, applied_signature, applied_target) = match &target_ver {
+        Some(target) => {
+            let sig = migration_signature(target);
+            let mut migration_complete = true;
+            if local.applied_signature.as_deref() != Some(sig.as_str()) {
+                let (n, failures) = migrate_all_to(target);
+                if n > 0 {
+                    eprintln!("[runtime] migrated {n} profile file(s) to {sig}");
+                }
+                if !migration_record_advances(failures) {
+                    migration_complete = false;
+                    eprintln!(
+                        "[runtime] migration incomplete: {failures} eligible profile write(s) failed; applied record unchanged"
+                    );
+                }
+            }
+            if migration_complete {
+                (
+                    Some(target.clone()),
+                    Some(sig),
+                    Some(EngineTarget {
+                        chromium_version: target.clone(),
+                        grease_brand: None,
+                        grease_version: None,
+                        tls: None,
+                        android_chromium_version: None,
+                        desktop_chromium_versions: None,
+                    }),
+                )
+            } else {
+                (
+                    local.applied_chromium_version.clone(),
+                    local.applied_signature.clone(),
+                    local.applied_target.clone(),
+                )
+            }
         }
-        if !migration_record_advances(failures) {
-            migration_complete = false;
-            eprintln!(
-                "[runtime] migration incomplete: {failures} eligible profile write(s) failed; applied record unchanged"
-            );
-        }
-    }
-    let (applied_chromium_version, applied_signature, applied_target) = if migration_complete {
-        (
-            Some(target_ver.clone()),
-            Some(sig),
-            Some(EngineTarget {
-                chromium_version: target_ver.clone(),
-                grease_brand: None,
-                grease_version: None,
-                tls: None,
-                android_chromium_version: None,
-                desktop_chromium_versions: None,
-            }),
-        )
-    } else {
-        (
+        // No established installed descriptor: no version-dependent
+        // migration runs, and the applied record stays as it was.
+        None => (
             local.applied_chromium_version.clone(),
             local.applied_signature.clone(),
             local.applied_target.clone(),
-        )
+        ),
     };
 
-    save_manifest(&Manifest {
-        browser_etag: local.browser_etag.clone(),
+    save_manifest(&final_manifest(
+        &local,
         widevine_etag,
-        fingerprints_etag: fp_etag,
+        fp_etag,
         applied_chromium_version,
         applied_signature,
         applied_target,
-        // Recorded at the swap, never re-read off disk (a leftover
-        // `<old>.manifest` once kept the version "stuck"); an engine from
-        // before the record adopts the manifest's.
-        installed_chromium_version: local.installed_chromium_version.clone().or(Some(target_ver)),
-        installed_engine_build: local.installed_engine_build.clone(),
-    })
+    ))
     .map_err(|e| e.to_string())?;
 
     let _ = window.emit("runtime:done", ());

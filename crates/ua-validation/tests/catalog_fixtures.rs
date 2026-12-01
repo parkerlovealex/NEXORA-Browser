@@ -1,0 +1,157 @@
+//! Phase 5.4.2.4 tests: the embedded catalog snapshot verifies against
+//! its pins, the Rust generator agrees with the TypeScript generator on
+//! the shared golden fixtures (ua-generator-fixtures.json — the SAME file
+//! the TypeScript suite consumes), and the write-boundary check enforces
+//! the manual-override safeguard matrix.
+
+use serde_json::{json, Value};
+use ua_validation::catalog::{
+    check_catalog, generate_app_ua, generate_browser_ua, verify_bundled_snapshot, Application,
+    CatalogSelection,
+};
+
+const GOLDEN: &str = include_str!("../../../src/entities/profile/lib/ua-generator-fixtures.json");
+
+fn selection_of(v: &Value) -> CatalogSelection {
+    CatalogSelection::from_value(v).expect("fixture selection parses")
+}
+
+#[test]
+fn bundled_snapshot_verifies_against_pins() {
+    verify_bundled_snapshot().expect("embedded snapshot must verify");
+}
+
+#[test]
+fn golden_fixtures_match_typescript() {
+    let doc: Value = serde_json::from_str(GOLDEN).expect("fixtures parse");
+    let fixtures = doc["fixtures"].as_array().expect("fixtures array");
+    assert_eq!(fixtures.len(), 14, "the shared generator fixture set has 14 cases");
+    for fixture in fixtures {
+        let id = fixture["id"].as_str().unwrap_or("?");
+        let selection = selection_of(&fixture["selection"]);
+        let engine = fixture["engineVersion"].as_str();
+        let res = if fixture["kind"].as_str() == Some("app") {
+            generate_app_ua(&selection, engine)
+        } else {
+            generate_browser_ua(&selection, engine)
+        };
+        let expected = &fixture["expected"];
+        if expected["outcome"].as_str() == Some("rejected") {
+            let err = res.expect_err(&format!("fixture {id}: expected rejection"));
+            let needle = expected["errorIncludes"].as_str().unwrap_or("");
+            assert!(
+                err.contains(needle),
+                "fixture {id}: error \"{err}\" should mention \"{needle}\""
+            );
+        } else {
+            let got = res.unwrap_or_else(|e| panic!("fixture {id}: expected generation, got error: {e}"));
+            assert_eq!(got.ua, expected["ua"].as_str().unwrap_or(""), "fixture {id}: UA bytes");
+            let application = match got.application {
+                Application::Eligible => "eligible",
+                Application::NotApplicable => "not-applicable",
+            };
+            assert_eq!(application, expected["application"].as_str().unwrap_or(""), "fixture {id}: application");
+        }
+    }
+}
+
+const CHROME_158_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+const FACEBOOK_UA: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/588.0.0.42.55;IABMV/1;]";
+
+fn browser_cfg() -> Value {
+    json!({
+        "schema_version": 1,
+        "mode": "browser",
+        "selected": {
+            "catalog_release_id": "2026.11.28.3",
+            "platform": "windows",
+            "device_id": null,
+            "browser_id": "chrome",
+            "browser_version": "158.0.0.0",
+            "template_id": null
+        }
+    })
+}
+
+#[test]
+fn boundary_normal_selection_must_match() {
+    let cfg = browser_cfg();
+    assert!(check_catalog(CHROME_158_UA, &cfg, Some("158.0.0.0")).is_ok());
+    // A tampered effective UA is rejected.
+    let tampered = CHROME_158_UA.replace("Chrome/158", "Chrome/157");
+    assert!(check_catalog(&tampered, &cfg, Some("158.0.0.0")).is_err());
+    // An unknown engine cannot pass a catalog selection.
+    assert!(check_catalog(CHROME_158_UA, &cfg, None).is_err());
+    // A mismatched engine cannot pass either.
+    assert!(check_catalog(CHROME_158_UA, &cfg, Some("159.0.0.0")).is_err());
+}
+
+#[test]
+fn boundary_stale_release_is_rejected() {
+    let mut cfg = browser_cfg();
+    cfg["selected"]["catalog_release_id"] = json!("2026.11.28.2");
+    assert!(check_catalog(CHROME_158_UA, &cfg, Some("158.0.0.0")).is_err());
+}
+
+#[test]
+fn boundary_verified_template_must_match() {
+    let cfg = json!({
+        "schema_version": 1,
+        "mode": "application",
+        "selected": {
+            "catalog_release_id": "2026.11.28.3",
+            "platform": "android",
+            "device_id": null,
+            "browser_id": null,
+            "browser_version": null,
+            "template_id": "facebook-android-fb4a-observed-2026-v1"
+        }
+    });
+    assert!(check_catalog(FACEBOOK_UA, &cfg, Some("158.0.0.0")).is_ok());
+    assert!(check_catalog(FACEBOOK_UA, &cfg, Some("159.0.0.0")).is_err());
+    assert!(check_catalog(FACEBOOK_UA, &cfg, None).is_err());
+}
+
+#[test]
+fn boundary_candidate_template_is_rejected() {
+    let cfg = json!({
+        "schema_version": 1,
+        "mode": "application",
+        "selected": {
+            "catalog_release_id": "2026.11.28.3",
+            "platform": "android",
+            "device_id": null,
+            "browser_id": null,
+            "browser_version": null,
+            "template_id": "instagram-android-appua-kt-v1"
+        }
+    });
+    assert!(check_catalog("anything", &cfg, Some("158.0.0.0")).is_err());
+}
+
+#[test]
+fn boundary_manual_override_compares_only_catalog_baselines() {
+    // Catalog baseline: the baseline must match the re-derived UA; the
+    // override text itself is free.
+    let mut cfg = browser_cfg();
+    cfg["custom_override"] = json!(true);
+    cfg["override_base"] = json!({ "user_agent": CHROME_158_UA, "source": "catalog" });
+    assert!(check_catalog("Mozilla/5.0 (user's own override)", &cfg, Some("158.0.0.0")).is_ok());
+    cfg["override_base"] = json!({ "user_agent": "Mozilla/5.0 (stale baseline)", "source": "catalog" });
+    assert!(check_catalog("Mozilla/5.0 (user's own override)", &cfg, Some("158.0.0.0")).is_err());
+    // Donor baseline: no catalog comparison at all.
+    cfg["override_base"] = json!({ "user_agent": "Mozilla/5.0 (donor)", "source": "donor" });
+    assert!(check_catalog("Mozilla/5.0 (user's own override)", &cfg, Some("158.0.0.0")).is_ok());
+    // No baseline: nothing to compare.
+    let mut cfg2 = browser_cfg();
+    cfg2["custom_override"] = json!(true);
+    assert!(check_catalog("Mozilla/5.0 (user's own override)", &cfg2, Some("158.0.0.0")).is_ok());
+}
+
+#[test]
+fn boundary_no_selection_is_untouched() {
+    let legacy = json!({ "schema_version": 1, "mode": "browser", "selected": null });
+    assert!(check_catalog("Mozilla/5.0 (anything at all)", &legacy, None).is_ok());
+    let no_block = json!(null);
+    assert!(check_catalog("Mozilla/5.0 (anything at all)", &no_block, None).is_ok());
+}

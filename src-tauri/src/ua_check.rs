@@ -18,6 +18,10 @@
 //!   malformed data, and the stored payload is left untouched.
 //! - Nothing here rewrites the payload. The error carries the structured
 //!   findings as JSON so the UI can explain what needs correction.
+//! - Catalog selections (Phase 5.4.2.4): the UA re-derived from the
+//!   pinned bundled catalog must match the stored effective UA (or the
+//!   catalog override baseline), judged against the runtime's actual
+//!   installed engine. A mismatch blocks the write like any hard rule.
 
 use serde_json::{json, Value};
 use ua_validation::classifier::{classify, UaClass};
@@ -90,8 +94,41 @@ pub fn enforce(stored: &StoredProfile) -> anyhow::Result<Vec<Finding>> {
         });
         anyhow::bail!("UA validation failed: {}", report);
     }
-    let findings = validate(&input_of(stored));
+    let input = input_of(stored);
+    let findings = validate(&input);
     let legacy = class == UaClass::Legacy;
+    // Phase 5.4.2.4: catalog re-derivation at the write boundary. When the
+    // profile carries a catalog selection, the effective UA (or, for a
+    // manual override, the catalog baseline) must equal the UA re-derived
+    // from the pinned bundled catalog. The engine descriptor here is the
+    // runtime's actual installed engine — never the compiled-in fallback
+    // engine_major() uses for the legacy validator.
+    if let Some(cfg) = stored.config.get("ua_config") {
+        if let Err(message) =
+            ua_validation::catalog::check_catalog(&input.user_agent, cfg, crate::runtime::engine_version().as_deref())
+        {
+            let mut all: Vec<Value> = findings
+                .iter()
+                .map(|f| json!({
+                    "code": f.code,
+                    "severity": f.severity,
+                    "message": f.message,
+                }))
+                .collect();
+            all.push(json!({
+                "code": "CATALOG",
+                "severity": "error",
+                "message": message,
+            }));
+            let report = json!({
+                "error": "ua_validation_failed",
+                "class": class,
+                "legacy": legacy,
+                "findings": all,
+            });
+            anyhow::bail!("UA validation failed: {}", report);
+        }
+    }
     let blocking: Vec<&Finding> = findings
         .iter()
         .filter(|f| f.severity == Severity::Error && (!legacy || f.code == "H1"))

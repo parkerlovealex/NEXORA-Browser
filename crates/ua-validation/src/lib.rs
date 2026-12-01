@@ -16,6 +16,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod catalog;
 pub mod classifier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

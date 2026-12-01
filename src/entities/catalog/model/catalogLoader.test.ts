@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { loadCatalogSnapshot, type CatalogFiles } from "./catalogLoader.ts";
+import { CATALOG_RELEASE_ID, PINNED_CATALOG_FILES } from "./catalogSnapshot.ts";
 import { validateDesktopSchema, validateDevicesSchema } from "./catalogSchema.ts";
 
 /** Phase 5.4.1 regression suite. The happy path loads the REAL bundled
@@ -384,4 +385,16 @@ test("compat: a sidecar that misses one listed version is rejected", async () =>
   const res = await loadCatalogSnapshot(remanifest({ ...files, devices: encode(devices) }, "devices"));
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /fails schema validation/);
+});
+
+test("pins parity: the Rust write-boundary pins match the TypeScript pins (5.4.2.4)", () => {
+  const rust = readFileSync(
+    new URL("../../../../crates/ua-validation/src/catalog.rs", import.meta.url),
+    "utf8",
+  );
+  assert.ok(rust.includes(`"${CATALOG_RELEASE_ID}"`), "release id pin");
+  for (const [key, pin] of Object.entries(PINNED_CATALOG_FILES)) {
+    assert.ok(rust.includes(pin.sha256), `${key} sha256 pin`);
+    assert.ok(rust.includes(`, ${pin.sizeBytes})`), `${key} size pin`);
+  }
 });

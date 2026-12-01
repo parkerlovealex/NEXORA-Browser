@@ -23,6 +23,22 @@ test("parser: edge and opera are chromium with their engine major", () => {
   assert.equal(opera.major, 157);
 });
 
+test("parser: every iOS browser is webkit, version preserved (5.4.2.2)", () => {
+  const crios = parseUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0.8127.86 Mobile/15E148 Safari/604.1");
+  assert.equal(crios.family, "webkit");
+  assert.equal(crios.major, 158);
+  assert.equal(crios.platform, "ios");
+  const edgios = parseUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/158.0.4370.33 Mobile/15E148 Safari/605.1.15");
+  assert.equal(edgios.family, "webkit");
+  assert.equal(edgios.major, 158);
+  const fxios = parseUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/161.0 Mobile/15E148 Safari/605.1.15");
+  assert.equal(fxios.family, "webkit");
+  assert.equal(fxios.major, 161);
+  // Regression: the same brands off iOS keep their engine families.
+  assert.equal(parseUserAgent("Mozilla/5.0 (Linux; Android 17; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Mobile Safari/537.36").family, "chromium");
+  assert.equal(parseUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0").family, "gecko");
+});
+
 test("every finding carries a human message", () => {
   for (const c of fixtures.cases) {
     for (const f of validateUaConsistency(c.input)) {

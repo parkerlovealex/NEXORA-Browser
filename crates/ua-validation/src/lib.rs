@@ -7,6 +7,11 @@
 //! Pure and deterministic: no I/O, no network. The engine major is supplied
 //! by the caller from trusted local runtime information — never from the
 //! profile itself and never from an upstream manifest.
+//!
+//! iOS classification (Phase 5.4.2.2): on iOS every browser runs WebKit,
+//! whatever its brand token says, so CriOS, EdgiOS and FxiOS user agents
+//! classify as WebKit with their parsed version number preserved. An iOS
+//! UA therefore draws F1 (laboratory/export only), never H2.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -81,6 +86,19 @@ fn has_token_with_digit(ua: &str, prefix: &str) -> bool {
 }
 
 pub fn parse_user_agent(ua: &str) -> ParsedUa {
+    let platform = if ua.contains("Windows NT") {
+        Some("windows")
+    } else if ua.contains("Android") {
+        Some("android")
+    } else if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") {
+        Some("ios")
+    } else if ua.contains("Macintosh") || ua.contains("Mac OS X") {
+        Some("macos")
+    } else if ua.contains("Linux") {
+        Some("linux")
+    } else {
+        None
+    };
     let chrome = token_major(ua, &["Chrome/", "Chromium/", "CriOS/"]);
     let edge = token_major(ua, &["Edg/", "EdgA/", "EdgiOS/"]);
     let opera = token_major(ua, &["OPR/"]);
@@ -95,18 +113,13 @@ pub fn parse_user_agent(ua: &str) -> ParsedUa {
         } else {
             (None, None)
         };
-    let platform = if ua.contains("Windows NT") {
-        Some("windows")
-    } else if ua.contains("Android") {
-        Some("android")
-    } else if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") {
-        Some("ios")
-    } else if ua.contains("Macintosh") || ua.contains("Mac OS X") {
-        Some("macos")
-    } else if ua.contains("Linux") {
-        Some("linux")
+    // iOS rule (Phase 5.4.2.2): every browser on iOS runs WebKit, whatever
+    // its brand token says — CriOS, EdgiOS and FxiOS included. Only the
+    // family changes; the parsed version number is preserved.
+    let family = if platform == Some("ios") && family.is_some() {
+        Some("webkit")
     } else {
-        None
+        family
     };
     ParsedUa { family, major: if family.is_some() { major } else { None }, platform }
 }
@@ -172,7 +185,7 @@ pub fn validate(input: &ValidationInput) -> Vec<Finding> {
         return findings;
     }
     if let Some(engine) = input.engine_major {
-        if !override_ && parsed.family == Some("chromium") && parsed.major != Some(engine) {
+        if !override_ && parsed.family == Some("chromium") && parsed.platform != Some("ios") && parsed.major != Some(engine) {
             err!(
                 "H2",
                 format!(

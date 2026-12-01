@@ -12,12 +12,18 @@ import type { UaConfig } from "../model/types";
  *  Findings, in stable order:
  *    H1 UA cannot be parsed (no recognizable browser token)
  *    H2 effective UA engine major ≠ installed engine major
- *       (manual overrides are exempt, per the approved D1 safeguards)
+ *       (manual overrides are exempt, per the approved D1 safeguards;
+ *       iOS-platform UAs are exempt — every iOS browser is WebKit)
  *    H3 UA platform token contradicts the profile's OS
  *    H4 client-hints platform contradicts the profile's OS
  *    F1 browser family cannot back a Chromium live runtime
  *       (Firefox/Gecko, Safari/WebKit selections; error unless the value
  *       is an explicit manual override, where it is a warning)
+ *
+ *  iOS classification (Phase 5.4.2.2): on iOS every browser runs WebKit,
+ *  whatever its brand token says, so CriOS, EdgiOS and FxiOS user agents
+ *  classify as WebKit with their parsed version number preserved. An iOS
+ *  UA therefore draws F1 (laboratory/export only), never H2.
  *    W1 client hints inconsistent with the effective UA
  *    W2 implausible platform/display combination
  *    W3 selected catalog version differs from the effective UA
@@ -54,6 +60,12 @@ const majorOf = (v: string | null | undefined): number | null => {
 
 export function parseUserAgent(ua: string): ParsedUa {
   const s = typeof ua === "string" ? ua : "";
+  let platform: ParsedUa["platform"] = null;
+  if (/Windows NT/.test(s)) platform = "windows";
+  else if (/Android/.test(s)) platform = "android";
+  else if (/iPhone|iPad|iPod/.test(s)) platform = "ios";
+  else if (/Macintosh|Mac OS X/.test(s)) platform = "macos";
+  else if (/Linux/.test(s)) platform = "linux";
   let family: ParsedUa["family"] = null;
   let major: number | null = null;
   const chrome = /(?:Chrome|Chromium|CriOS)\/(\d+)/.exec(s);
@@ -70,12 +82,10 @@ export function parseUserAgent(ua: string): ParsedUa {
     family = "webkit";
     major = majorOf(/Version\/(\d+)/.exec(s)?.[1]);
   }
-  let platform: ParsedUa["platform"] = null;
-  if (/Windows NT/.test(s)) platform = "windows";
-  else if (/Android/.test(s)) platform = "android";
-  else if (/iPhone|iPad|iPod/.test(s)) platform = "ios";
-  else if (/Macintosh|Mac OS X/.test(s)) platform = "macos";
-  else if (/Linux/.test(s)) platform = "linux";
+  // iOS rule (Phase 5.4.2.2): every browser on iOS runs WebKit, whatever
+  // its brand token says — CriOS, EdgiOS and FxiOS included. Only the
+  // family changes; the parsed version number is preserved.
+  if (platform === "ios" && family !== null) family = "webkit";
   return { family, major, platform, mobile: /Mobile/.test(s) || platform === "android" || platform === "ios" };
 }
 
@@ -109,7 +119,7 @@ export function validateUaConsistency(input: UaValidationInput): UaFinding[] {
     err("H1", "The user agent cannot be parsed: no recognizable browser token.");
     return findings;
   }
-  if (input.engineMajor != null && !override && parsed.family === "chromium" && parsed.major !== input.engineMajor) {
+  if (input.engineMajor != null && !override && parsed.family === "chromium" && parsed.platform !== "ios" && parsed.major !== input.engineMajor) {
     err("H2", `The user agent's engine major (${parsed.major ?? "unknown"}) does not match the installed engine (${input.engineMajor}).`);
   }
   if (profileOs && parsed.platform && parsed.platform !== profileOs) {

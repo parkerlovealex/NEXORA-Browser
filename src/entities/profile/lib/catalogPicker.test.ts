@@ -322,3 +322,89 @@ test("preset gate: the preset's OS must match the option's platform", () => {
   assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "MacIntel", optionPlatform: "windows" }), "mismatch");
   assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Linux armv8l", optionPlatform: "windows" }), "mismatch");
 });
+
+import { catalogOptionIsCurrent } from "./catalogPicker.ts";
+import { parseUaConfig } from "../model/uaConfig.ts";
+import { platformFieldsFromStored, serializedNavigatorPlatform, applyClientHintsPlatform } from "./platformFields.ts";
+
+test("preset gate: an Android preset mismatches every desktop option", () => {
+  // Both Android platform shapes: the OS label and the handset
+  // navigator value Android presets actually carry.
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Android", optionPlatform: "windows" }), "mismatch");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Android", optionPlatform: "macos" }), "mismatch");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Linux armv8l", optionPlatform: "macos" }), "mismatch");
+});
+
+test("current identity: the full selection, release included, must match", async () => {
+  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const chrome = find(res.options, "windows", "chrome", "158.0.0.0");
+  assert.equal(catalogOptionIsCurrent(chrome.selection, chrome), true);
+  // Same browser and version recorded under an OLDER release: not
+  // current — the user can re-apply this release's entry.
+  assert.equal(
+    catalogOptionIsCurrent({ ...chrome.selection, catalog_release_id: "2026.11.24.1" }, chrome),
+    false,
+  );
+  assert.equal(catalogOptionIsCurrent(null, chrome), false);
+  assert.equal(
+    catalogOptionIsCurrent({ ...chrome.selection, template_id: "facebook-android-fb4a-observed-2026-v1" }, chrome),
+    false,
+  );
+});
+
+test("integration: a pick changes exactly the four approved fields", async () => {
+  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const patch = catalogPickPatch({ ua_config: null }, find(res.options, "macos", "chrome", "158.0.0.0"));
+  assert.equal(patch.ok, true);
+  if (!patch.ok) return;
+  assert.deepEqual(
+    Object.keys(patch).sort(),
+    ["client_hints_platform", "navigator_platform", "ok", "ua_config", "user_agent"],
+  );
+});
+
+test("integration: save and reload preserves the selection and platform mappings", async () => {
+  const snapshot = await realSnapshot();
+  const res = desktopCatalogOptions(snapshot, engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  for (const platform of ["windows", "macos"] as const) {
+    const patch = catalogPickPatch({ ua_config: null }, find(res.options, platform, "chrome", "158.0.0.0"));
+    assert.equal(patch.ok, true);
+    if (!patch.ok) return;
+    // The stored shape the save produces (serialization leaves).
+    const stored: any = {
+      navigator: {
+        user_agent: patch.user_agent,
+        platform: serializedNavigatorPlatform(patch.navigator_platform, undefined),
+      },
+      client_hints: applyClientHintsPlatform(
+        { brand_version: "158", platform_version: "10.0.0" },
+        patch.client_hints_platform,
+      ),
+      ua_config: JSON.parse(JSON.stringify(patch.ua_config)),
+    };
+    // Reload: the form read and the provenance verification.
+    const formFields = platformFieldsFromStored(stored);
+    assert.equal(formFields.navigator_platform, patch.navigator_platform);
+    assert.equal(formFields.client_hints_platform, patch.client_hints_platform);
+    const cfg = parseUaConfig(stored.ua_config);
+    assert.ok(cfg, "the reloaded ua_config parses");
+    assert.equal(
+      verifyCatalogBaseline(snapshot, engine158, cfg, stored.navigator.user_agent).state,
+      "verified",
+    );
+    const findings = validateUaConsistency({
+      userAgent: stored.navigator.user_agent,
+      profileOs: stored.navigator.platform,
+      clientHints: stored.client_hints,
+      uaConfig: cfg,
+      engineMajor: 158,
+    });
+    assert.deepEqual(findings.filter((x) => x.severity === "error"), [], `${platform} reload validates clean`);
+  }
+});

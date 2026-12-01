@@ -249,7 +249,6 @@ export function catalogClearOverride(
 }
 
 export type CatalogPresetGate = "open" | "match" | "mismatch" | "unresolved";
-
 /** The bound-preset gate for a catalog pick (Phase 5.4.3 plan Q6,
  *  applied in the 5.4.3.3 UI): no bound preset → open; a bound preset
  *  whose OS matches the option's platform → match; a different OS →
@@ -266,4 +265,22 @@ export function catalogPresetGate(input: {
   if (!input.presetBound) return "open";
   if (!input.presetPlatform) return "unresolved";
   return normalizeOs(input.presetPlatform) === input.optionPlatform ? "match" : "mismatch";
+}
+
+/** Whether an option is the profile's current selection (Phase
+ *  5.4.3.4): the FULL selection identity must match — including the
+ *  catalog release. A selection recorded under an older release is
+ *  not "current" for this release's option, so the user can re-apply
+ *  the current entry (which also refreshes the recorded release). */
+export function catalogOptionIsCurrent(
+  selected: UaSelection | null | undefined,
+  option: CatalogOption,
+): boolean {
+  if (!selected || selected.template_id != null) return false;
+  return (
+    selected.catalog_release_id === option.selection.catalog_release_id &&
+    selected.platform === option.platform &&
+    selected.browser_id === option.browserId &&
+    selected.browser_version === option.browserVersion
+  );
 }

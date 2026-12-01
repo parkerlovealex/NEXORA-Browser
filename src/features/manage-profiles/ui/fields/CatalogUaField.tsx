@@ -4,8 +4,8 @@ import { useT } from "../../../../shared/i18n";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
 import { useBundledCatalog, useCatalogStore } from "../../../../entities/catalog/model/catalogStore";
 import {
-  catalogEngineVersion, catalogPickPatch, catalogPresetGate, desktopCatalogOptions, useProfile,
-  type CatalogOption,
+  catalogEngineVersion, catalogOptionIsCurrent, catalogPickPatch, catalogPresetGate,
+  desktopCatalogOptions, useProfile, type CatalogOption,
 } from "../../../../entities/profile";
 import type { FieldProps } from "./types";
 
@@ -60,12 +60,7 @@ export function CatalogUaField({ f, u }: FieldProps) {
   };
 
   const selected = f.ua_config?.selected ?? null;
-  const isCurrent = (opt: CatalogOption): boolean =>
-    !!selected &&
-    selected.template_id == null &&
-    selected.platform === opt.platform &&
-    selected.browser_id === opt.browserId &&
-    selected.browser_version === opt.browserVersion;
+  const isCurrent = (opt: CatalogOption): boolean => catalogOptionIsCurrent(selected, opt);
 
   const apply = (opt: CatalogOption) => {
     const patch = catalogPickPatch(

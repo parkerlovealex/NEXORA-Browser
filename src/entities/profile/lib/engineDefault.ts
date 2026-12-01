@@ -1,5 +1,4 @@
-/** Engine-derived creation defaults (Phase 4.3c.4). Pure leaf module.
- *
+/** Engine-derived creation defaults (Phase 4.3c.4). Pure leaf module. *
  *  A new profile starts from the ACTUAL engine default: a reduced-token
  *  Chromium UA whose major comes from the installed engine descriptor
  *  (the Rust runtime's own record, surfaced to the UI through the GPU-caps
@@ -12,7 +11,14 @@
 /// if that constant ever changes, change this with it.
 export const FALLBACK_ENGINE_MAJOR = 158;
 
+import { parseUserAgent } from "./uaConsistency.ts";
+
 export type DesktopOs = "windows" | "macos" | "linux";
+
+/** An OS a Client Hints object can name: the desktop set plus Android
+ *  (Phase 5.4.4, Option 1). Android has no engine-default UA template —
+ *  this type feeds only the hints derivation. */
+export type ClientHintsOs = DesktopOs | "android";
 
 const UA_TEMPLATES: Record<DesktopOs, string> = {
   windows:
@@ -23,10 +29,11 @@ const UA_TEMPLATES: Record<DesktopOs, string> = {
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36",
 };
 
-const HINTS_PLATFORM: Record<DesktopOs, string> = {
+const HINTS_PLATFORM: Record<ClientHintsOs, string> = {
   windows: "Windows",
   macos: "macOS",
   linux: "Linux",
+  android: "Android",
 };
 
 function saneMajor(major: number | null | undefined): number {
@@ -55,7 +62,7 @@ export function engineMajorFromVersion(version?: string | null): number | null {
 /// without trustworthy installed-build information, which this layer does
 /// not have; the runtime supplies them at launch from local state.
 export function defaultClientHints(
-  os: DesktopOs,
+  os: ClientHintsOs,
   major?: number | null,
   platformVersion?: string,
 ): { platform: string; brand_version: string; platform_version?: string } {
@@ -64,4 +71,31 @@ export function defaultClientHints(
     brand_version: String(saneMajor(major)),
     ...(platformVersion ? { platform_version: platformVersion } : {}),
   };
+}
+
+/// The new-profile Client Hints derivation (Phase 4.3c.4; Android added
+/// in Phase 5.4.4 under the approved Option 1): consistent defaults read
+/// from the profile's EFFECTIVE user agent — its platform and its own
+/// major as brand_version. Nothing else is claimed: no brand_full_version,
+/// no GREASE brands, and never a version manufactured from the compiled-in
+/// engine constant — a UA whose major cannot be parsed derives NOTHING,
+/// and a non-Chromium UA (an Android Firefox, an iOS WebKit UA) derives
+/// nothing either. The caller (form.ts toStored) applies this only to a
+/// brand-new profile that carries no donor hints; existing profiles are
+/// never rewritten by it.
+export function derivedClientHintsForNewProfile(
+  userAgent: string,
+  platformVersion?: string,
+): { platform: string; brand_version: string; platform_version?: string } | null {
+  const parsed = parseUserAgent(userAgent);
+  if (parsed.family !== "chromium" || parsed.major === null) return null;
+  if (
+    parsed.platform !== "windows" &&
+    parsed.platform !== "macos" &&
+    parsed.platform !== "linux" &&
+    parsed.platform !== "android"
+  ) {
+    return null;
+  }
+  return defaultClientHints(parsed.platform, parsed.major, platformVersion);
 }

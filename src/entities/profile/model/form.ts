@@ -1,8 +1,7 @@
 import type { ProfileForm, NoiseMode } from "./types";
 import { parseUaConfig, uaConfigForStored } from "./uaConfig";
 import { mergeProfileMeta } from "./profileMeta";
-import { engineDefaultUa, defaultClientHints, type DesktopOs } from "../lib/engineDefault";
-import { parseUserAgent } from "../lib/uaConsistency";
+import { engineDefaultUa, derivedClientHintsForNewProfile } from "../lib/engineDefault";
 import { applyClientHintsPlatform, platformFieldsFromStored, serializedNavigatorPlatform } from "../lib/platformFields";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
@@ -239,14 +238,8 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
   // only — no fabricated full version, no GREASE. Donor hints always win;
   // existing profiles are never rewritten here.
   if (!prev && !base.client_hints) {
-    const parsed = parseUserAgent(f.user_agent);
-    if (
-      parsed.family === "chromium" &&
-      parsed.major !== null &&
-      (parsed.platform === "windows" || parsed.platform === "macos" || parsed.platform === "linux")
-    ) {
-      base.client_hints = defaultClientHints(parsed.platform as DesktopOs, parsed.major, pv || undefined);
-    }
+    const derived = derivedClientHintsForNewProfile(f.user_agent, pv || undefined);
+    if (derived) base.client_hints = derived;
   }
   // The explicit client-hints platform (Phase 5.4.3.2) applies only when
   // a hints object exists by now (donor's, platform_version's, or the

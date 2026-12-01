@@ -415,3 +415,56 @@ test("preset gate: Android options accept Android presets and reject desktop pre
   assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Win32", optionPlatform: "android" }), "mismatch");
   assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "MacIntel", optionPlatform: "android" }), "mismatch");
 });
+
+import { androidCatalogOptions } from "./catalogPicker.ts";
+
+const S24_CHROME_158_UA =
+  "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.93 Mobile Safari/537.36";
+
+test("android options: every catalog device, judged by the generator at the real engine", async () => {
+  const res = androidCatalogOptions(await realSnapshot(), engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.devices.length, 44);
+  const s24 = res.devices.find((d) => d.deviceId === "galaxy-s24");
+  assert.ok(s24);
+  assert.equal(s24.deviceLabel, "Samsung Galaxy S24");
+  assert.equal(s24.options.length, 20); // 4 browsers × 5 published versions
+
+  const chrome158 = s24.options.find((o) => o.browserId === "chrome" && o.browserVersion === "158.0.8127.93");
+  assert.equal(chrome158?.status, "eligible");
+  assert.equal(chrome158?.ua, S24_CHROME_158_UA);
+  assert.equal(chrome158?.selection.device_id, "galaxy-s24");
+
+  const chrome159 = s24.options.find((o) => o.browserId === "chrome" && o.browserVersion === "159.0.8154.33");
+  assert.equal(chrome159?.status, "rejected");
+  assert.match(chrome159?.reason ?? "", /159/);
+
+  const edge = s24.options.find((o) => o.browserId === "edge" && o.browserVersion === "158.0.4370.33");
+  assert.equal(edge?.status, "not-applicable");
+  assert.match(edge?.reason ?? "", /No Edge-to-Chromium engine mapping is recorded/);
+
+  const firefox = s24.options.find((o) => o.browserId === "firefox" && o.browserVersion === "161.0");
+  assert.equal(firefox?.status, "not-applicable");
+});
+
+test("android options: an unknown engine fails the enumeration closed", async () => {
+  const res = androidCatalogOptions(await realSnapshot(), { ok: false, error: "engine unknown" });
+  assert.equal(res.ok, false);
+});
+
+test("android pick: the patch carries the approved Android platform mappings", async () => {
+  const res = androidCatalogOptions(await realSnapshot(), engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const s24 = res.devices.find((d) => d.deviceId === "galaxy-s24");
+  const chrome158 = s24?.options.find((o) => o.browserId === "chrome" && o.browserVersion === "158.0.8127.93");
+  assert.ok(chrome158);
+  const patch = catalogPickPatch({ ua_config: null }, chrome158);
+  assert.equal(patch.ok, true);
+  if (!patch.ok) return;
+  assert.equal(patch.user_agent, S24_CHROME_158_UA);
+  assert.equal(patch.navigator_platform, "Linux armv8l");
+  assert.equal(patch.client_hints_platform, "Android");
+  assert.equal(patch.ua_config.selected?.device_id, "galaxy-s24");
+});

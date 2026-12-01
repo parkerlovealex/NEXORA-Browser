@@ -25,7 +25,9 @@ import { normalizeOs } from "./uaConsistency.ts";
 export type CatalogOptionStatus = "eligible" | "not-applicable" | "rejected";
 
 export interface CatalogOption {
-  platform: "windows" | "macos";
+  /** The selection's platform: "windows" | "macos" for desktop options,
+   *  "android" for Android options (Phase 5.4.4). */
+  platform: string;
   browserId: string;
   browserVersion: string;
   selection: UaSelection;
@@ -47,6 +49,20 @@ export type CatalogOptionsResult =
  *  each judged by the generator against the installed engine. An unknown
  *  engine fails the whole enumeration (the 5.4.2.3 rule: no catalog
  *  decision without a real descriptor). */
+/** Map one generator verdict to a picker option — the ONLY place a
+ *  status is assigned, shared by the desktop and Android enumerations
+ *  so the two can never drift. */
+function optionFromGeneration(selection: UaSelection, res: UaGenerationResult): CatalogOption {
+  const platform = selection.platform as string;
+  const browserId = selection.browser_id as string;
+  const browserVersion = selection.browser_version as string;
+  if (!res.ok) return { platform, browserId, browserVersion, selection, status: "rejected", reason: res.error };
+  if (res.application === "eligible") {
+    return { platform, browserId, browserVersion, selection, status: "eligible", ua: res.ua };
+  }
+  return { platform, browserId, browserVersion, selection, status: "not-applicable", ua: res.ua, reason: res.reason };
+}
+
 export function desktopCatalogOptions(
   snapshot: CatalogSnapshot,
   engine: CatalogEngineResult,
@@ -68,18 +84,73 @@ export function desktopCatalogOptions(
           browser_version: browserVersion,
           template_id: null,
         };
-        const res = generateBrowserUa(snapshot, selection, { engineVersion: engine.engineVersion });
-        if (!res.ok) {
-          options.push({ platform, browserId, browserVersion, selection, status: "rejected", reason: res.error });
-        } else if (res.application === "eligible") {
-          options.push({ platform, browserId, browserVersion, selection, status: "eligible", ua: res.ua });
-        } else {
-          options.push({ platform, browserId, browserVersion, selection, status: "not-applicable", ua: res.ua, reason: res.reason });
-        }
+        options.push(
+          optionFromGeneration(selection, generateBrowserUa(snapshot, selection, { engineVersion: engine.engineVersion })),
+        );
       }
     }
   }
   return { ok: true, options };
+}
+
+export interface AndroidCatalogDeviceOptions {
+  deviceId: string;
+  /** Presentation only: the catalog record's own brand + model. */
+  deviceLabel: string;
+  options: CatalogOption[];
+}
+
+export type AndroidCatalogOptionsResult =
+  | { ok: true; devices: AndroidCatalogDeviceOptions[] }
+  | { ok: false; error: string };
+
+const ANDROID_BROWSER_LISTS: Record<string, string> = {
+  chrome: "chromeAndroid",
+  firefox: "firefoxAndroid",
+  edge: "edgeAndroid",
+  opera: "operaAndroid",
+};
+
+/** Every Android option the catalog offers (Phase 5.4.4.2): each
+ *  catalog device × each catalog browser × each published version,
+ *  judged SOLELY by the accepted generator against the actual
+ *  installed engine descriptor — the same status rules as the desktop
+ *  enumeration. An unknown engine fails the whole enumeration closed,
+ *  exactly as on desktop. */
+export function androidCatalogOptions(
+  snapshot: CatalogSnapshot,
+  engine: CatalogEngineResult,
+): AndroidCatalogOptionsResult {
+  if (!engine.ok) return { ok: false, error: engine.error };
+  const devices = Array.isArray(snapshot.devices?.android) ? snapshot.devices.android : [];
+  const lists = snapshot.devices?.meta?.browserVersions ?? {};
+  return {
+    ok: true,
+    devices: devices.map((device: any) => {
+      const options: CatalogOption[] = [];
+      for (const [browserId, listKey] of Object.entries(ANDROID_BROWSER_LISTS)) {
+        const versions = Array.isArray(lists[listKey]) ? lists[listKey] : [];
+        for (const browserVersion of versions) {
+          const selection: UaSelection = {
+            catalog_release_id: snapshot.releaseId,
+            platform: "android",
+            device_id: device.id,
+            browser_id: browserId,
+            browser_version: String(browserVersion),
+            template_id: null,
+          };
+          options.push(
+            optionFromGeneration(selection, generateBrowserUa(snapshot, selection, { engineVersion: engine.engineVersion })),
+          );
+        }
+      }
+      return {
+        deviceId: String(device.id),
+        deviceLabel: `${device.brand ?? ""} ${device.model ?? device.id}`.trim(),
+        options,
+      };
+    }),
+  };
 }
 
 export type CatalogPickResult =

@@ -51,3 +51,49 @@ test("client hints: consistent with the effective UA, nothing untrusted claimed"
   assert.equal(withPv.platform, "macOS");
   assert.equal(withPv.platform_version, "14.5.0");
 });
+
+import { derivedClientHintsForNewProfile } from "./engineDefault.ts";
+
+test("derived hints: a new Android Chrome profile derives Android hints from its UA (5.4.4 Option 1)", () => {
+  assert.deepEqual(
+    derivedClientHintsForNewProfile(
+      "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Mobile Safari/537.36",
+    ),
+    { platform: "Android", brand_version: "159" },
+  );
+});
+
+test("derived hints: non-Chromium and unparseable UAs derive nothing — no brand is ever invented", () => {
+  // Android Firefox (Gecko): no Chromium brand information.
+  assert.equal(
+    derivedClientHintsForNewProfile(
+      "Mozilla/5.0 (Android 17; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0",
+    ),
+    null,
+  );
+  // iOS WebKit: not Chromium.
+  assert.equal(
+    derivedClientHintsForNewProfile(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0.8127.86 Mobile/15E148 Safari/604.1",
+    ),
+    null,
+  );
+  // Unparseable: no major can be read, so no brand_version is manufactured.
+  assert.equal(derivedClientHintsForNewProfile("not a user agent"), null);
+});
+
+test("derived hints: desktop derivation is unchanged", () => {
+  assert.deepEqual(
+    derivedClientHintsForNewProfile(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+    ),
+    { platform: "Windows", brand_version: "158" },
+  );
+  assert.deepEqual(
+    derivedClientHintsForNewProfile(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "10.0.0",
+    ),
+    { platform: "macOS", brand_version: "158", platform_version: "10.0.0" },
+  );
+});

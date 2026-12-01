@@ -1,5 +1,5 @@
 import type { CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
-import type { UaConfig, UaSelection } from "../model/types.ts";
+import type { UaConfig, UaOverrideBaseSource, UaSelection } from "../model/types.ts";
 import type { CatalogEngineResult } from "./catalogEngine.ts";
 import { platformFieldsForOs } from "./platformFields.ts";
 import { generateBrowserUa, generateVerifiedAppUa, type UaGenerationResult } from "./uaGenerator.ts";
@@ -145,24 +145,65 @@ export function regenerateSelection(
     : generateBrowserUa(snapshot, selection, opts);
 }
 
-/** Whether the profile's CURRENT effective UA is verified catalog-
- *  derived (Phase 5.4.3.2, GPT's preset-interaction direction): the
- *  stored selection regenerates successfully AND its UA byte-matches
- *  the effective UA. A selection alone proves nothing — a complete
- *  preset may have replaced the UA since (the selection is preserved
- *  by that operation), and a stale release or unknown engine cannot
- *  establish derivation. Used for override-baseline provenance only;
- *  any successful generation counts here (the UA is the catalog's,
- *  eligible or not) — Clear below is stricter and requires eligible. */
-export function catalogDerivedBaseline(
+export type CatalogBaselineVerification =
+  | { state: "no-selection" }
+  | { state: "verified" }
+  | { state: "superseded" }
+  | { state: "unverifiable"; error: string };
+
+/** The three-way verification of a stored selection against the
+ *  profile's CURRENT effective UA (Phase 5.4.3.2 correction — the
+ *  outcomes are NOT equivalent and must never collapse into one
+ *  boolean):
+ *  - verified: the selection regenerates and byte-matches the UA;
+ *  - superseded: regeneration succeeds but the UA differs — another
+ *    operation (a complete preset) replaced the catalog UA;
+ *  - unverifiable: derivation cannot be established at all — snapshot
+ *    unavailable (including still loading), engine unknown, stale
+ *    release, or generator rejection. */
+export function verifyCatalogBaseline(
   snapshot: CatalogSnapshot | null,
   engine: CatalogEngineResult,
   cfg: UaConfig | null,
   currentUa: string,
-): boolean {
-  if (!snapshot || !cfg?.selected) return false;
-  const res = regenerateSelection(snapshot, cfg.selected, engine);
-  return res.ok && res.ua === currentUa;
+): CatalogBaselineVerification {
+  const selected = cfg?.selected;
+  if (!selected) return { state: "no-selection" };
+  if (!snapshot) return { state: "unverifiable", error: "the bundled catalog is unavailable" };
+  if (!engine.ok) return { state: "unverifiable", error: engine.error };
+  const res = regenerateSelection(snapshot, selected, engine);
+  if (!res.ok) return { state: "unverifiable", error: res.error };
+  return res.ua === currentUa ? { state: "verified" } : { state: "superseded" };
+}
+
+/** The baseline source a first hand edit captures — the actual
+ *  provenance decision (Phase 5.4.3.2 correction):
+ *  - verified → "catalog" (outranks a bound donor: a GPU-only pick
+ *    never replaced the UA);
+ *  - superseded / no-selection → the ordinary donor → stored →
+ *    engine-default priority;
+ *  - unverifiable → "catalog" as a GUARDED baseline. Failing closed
+ *    here is the point: the profile carries a catalog selection whose
+ *    derivation could not be checked (snapshot still loading, engine
+ *    unknown, stale release), so the baseline is retained under the
+ *    catalog label and Clear routes to the catalog path — which
+ *    re-derives and byte-compares before restoring, and blocks while
+ *    verification is unavailable. It must never fall through to
+ *    donor/stored, whose generic token-alignment Clear would grant
+ *    restoration privileges verification never established. */
+export function uaEditBaseSource(input: {
+  snapshot: CatalogSnapshot | null;
+  engine: CatalogEngineResult;
+  cfg: UaConfig | null;
+  currentUa: string;
+  donorBound: boolean;
+  existingProfile: boolean;
+}): UaOverrideBaseSource {
+  const v = verifyCatalogBaseline(input.snapshot, input.engine, input.cfg, input.currentUa);
+  if (v.state === "verified" || v.state === "unverifiable") return "catalog";
+  if (input.donorBound) return "donor";
+  if (input.existingProfile) return "stored";
+  return "engine-default";
 }
 
 export type CatalogClearResult =

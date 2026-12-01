@@ -32,3 +32,52 @@ test("no hints object is manufactured and empty platforms change nothing", () =>
   const hints = { platform: "macOS" };
   assert.equal(applyClientHintsPlatform(hints, ""), hints);
 });
+
+import { defaultClientHints } from "./engineDefault.ts";
+import { platformFieldsFromStored, serializedNavigatorPlatform } from "./platformFields.ts";
+
+/** Phase 5.4.3.2 serialization coverage (GPT's five cases), composed
+ *  from the exact leaves form.ts delegates to: platformFieldsFromStored
+ *  (fromStored), serializedNavigatorPlatform + applyClientHintsPlatform
+ *  (toStored), defaultClientHints (the new-profile derivation). */
+
+test("serialization 1: an unrelated save preserves the stored platform values", () => {
+  const stored: any = {
+    navigator: { user_agent: "Mozilla/5.0", platform: "MacIntel" },
+    client_hints: { platform: "macOS", brand_version: "152" },
+  };
+  const form = platformFieldsFromStored(stored);
+  assert.equal(serializedNavigatorPlatform(form.navigator_platform, stored.navigator.platform), "MacIntel");
+  assert.deepEqual(applyClientHintsPlatform(stored.client_hints, form.client_hints_platform), stored.client_hints);
+});
+
+test("serialization 2: a catalog selection writes the approved mappings", () => {
+  const fields = platformFieldsForOs("windows");
+  assert.ok(fields);
+  assert.equal(serializedNavigatorPlatform(fields.navigatorPlatform, "MacIntel"), "Win32");
+  const hints = applyClientHintsPlatform({ platform: "macOS", brand_version: "152" }, fields.clientHintsPlatform);
+  assert.equal(hints?.platform, "Windows");
+});
+
+test("serialization 3: an existing profile without hints receives none", () => {
+  assert.equal(applyClientHintsPlatform(undefined, "Windows"), undefined);
+  assert.equal(serializedNavigatorPlatform("", undefined), undefined);
+});
+
+test("serialization 4: a new profile derives normal hints and the mapping applies", () => {
+  const derived = defaultClientHints("windows", 158);
+  assert.equal(derived.platform, "Windows");
+  const applied = applyClientHintsPlatform({ ...derived }, platformFieldsForOs("windows")!.clientHintsPlatform);
+  assert.equal(applied?.platform, "Windows");
+  assert.equal((applied as any)?.brand_version, "158");
+});
+
+test("serialization 5: donor platform values take precedence over stored ones", () => {
+  // The complete-preset patch writes the donor's values into the form
+  // fields (covered in presetPatch.test.ts); serialization then prefers
+  // the form value over the previously stored one.
+  assert.equal(serializedNavigatorPlatform("MacIntel", "Win32"), "MacIntel");
+  const hints = applyClientHintsPlatform({ platform: "Windows", brand_version: "158" }, "macOS");
+  assert.equal(hints?.platform, "macOS");
+  assert.equal(hints?.brand_version, "158");
+});

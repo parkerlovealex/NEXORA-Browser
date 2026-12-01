@@ -3,7 +3,7 @@ import { parseUaConfig, uaConfigForStored } from "./uaConfig";
 import { mergeProfileMeta } from "./profileMeta";
 import { engineDefaultUa, defaultClientHints, type DesktopOs } from "../lib/engineDefault";
 import { parseUserAgent } from "../lib/uaConsistency";
-import { applyClientHintsPlatform } from "../lib/platformFields";
+import { applyClientHintsPlatform, platformFieldsFromStored, serializedNavigatorPlatform } from "../lib/platformFields";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
@@ -96,8 +96,9 @@ export function fromStored(stored: any, engineMajor?: number | null): ProfileFor
   // replaced: flag it so edits create no new config over it (4.3c.6).
   f.ua_config_unparsed =
     f.ua_config === null && stored != null && typeof stored === "object" && "ua_config" in stored && stored.ua_config != null;
-  f.navigator_platform = stored?.navigator?.platform ?? "";
-  f.client_hints_platform = stored?.client_hints?.platform ?? "";
+  const storedPlatform = platformFieldsFromStored(stored);
+  f.navigator_platform = storedPlatform.navigator_platform;
+  f.client_hints_platform = storedPlatform.client_hints_platform;
   f.hardware_concurrency = stored?.navigator?.hardware_concurrency ?? 8;
   f.refresh_rate = stored?.screen?.refresh_rate ?? 60;
   f.screen_w = stored?.screen?.width ?? 0;
@@ -215,15 +216,18 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
     accept_language: f.language === AUTO_LANG ? null : deriveAcceptLanguage(f.language),
     languages: f.language === AUTO_LANG ? null : deriveLanguagesArray(f.language),
     user_agent: f.user_agent,
-    // Explicit platform value (Phase 5.4.3.2): a catalog pick or a
-    // complete preset set it; empty leaves the stored/donor value.
-    ...(f.navigator_platform ? { platform: f.navigator_platform } : {}),
     hardware_concurrency: f.hardware_concurrency,
     device_memory: f.device_memory,
     // Empty → inherit donor; set → write to both navigator + client_hints.
     ...(pv ? { platform_version: pv } : {}),
     do_not_track: f.do_not_track ? "1" : null,
   };
+  // The serialized navigator.platform (Phase 5.4.3.2): the form's
+  // explicit value (a catalog pick's or a complete preset's) wins; an
+  // empty form value preserves the stored one; neither leaves it absent.
+  const navPlatform = serializedNavigatorPlatform(f.navigator_platform, base.navigator.platform);
+  if (navPlatform) base.navigator.platform = navPlatform;
+  else delete base.navigator.platform;
   if (pv) {
     base.client_hints = {
       ...(base.client_hints || {}),

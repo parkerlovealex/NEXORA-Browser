@@ -8,8 +8,8 @@ import { useT } from "../../../../shared/i18n";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
 import { useBundledCatalog } from "../../../../entities/catalog/model/catalogStore";
 import {
-  catalogClearOverride, catalogDerivedBaseline, catalogEngineVersion,
-  engineMajorFromVersion, uaBaseSource, uaEditConfig, uaClearOverride, uaRestoredBaseline,
+  catalogClearOverride, catalogEngineVersion, uaEditBaseSource,
+  engineMajorFromVersion, uaEditConfig, uaClearOverride, uaRestoredBaseline,
   type UaOverrideBaseSource,
 } from "../../../../entities/profile";
 import type { FieldProps } from "./types";
@@ -33,19 +33,25 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
   const snapshot = useBundledCatalog();
   const engine = catalogEngineVersion(caps);
   // Manual UA override (Phase 4.3c.6): the first hand edit captures the UA
-  // in effect before it as the baseline, with its provenance tracked from
-  // form state. Phase 5.4.3.2 priority: a verified catalog-derived UA
-  // (the stored selection regenerates and byte-matches the effective UA)
-  // outranks a bound fingerprint preset — a GPU-only pick never replaced
-  // the UA — then donor, stored, engine-default. Later edits preserve
-  // the captured baseline.
-  const catalogDerived =
-    !template && catalogDerivedBaseline(snapshot, engine, f.ua_config, f.user_agent);
-  const baseSource: UaOverrideBaseSource = uaBaseSource({
-    catalogDerived,
-    donorBound: !!f.gpu_preset_id,
-    existingProfile: !!f.id,
-  });
+  // in effect before it as the baseline. Its provenance is the three-way
+  // catalog decision (Phase 5.4.3.2): a selection that regenerates and
+  // byte-matches is catalog (outranking a bound GPU preset, which never
+  // replaced the UA); a selection that regenerates differently was
+  // superseded and the ordinary donor/stored/engine-default priority
+  // applies; a selection whose derivation cannot be established right
+  // now (catalog still loading, engine unknown, stale release) retains
+  // a guarded catalog baseline, so Clear can never fall through to the
+  // generic restore for it. Later edits preserve the captured baseline.
+  const baseSource: UaOverrideBaseSource = template
+    ? "engine-default"
+    : uaEditBaseSource({
+        snapshot,
+        engine,
+        cfg: f.ua_config,
+        currentUa: f.user_agent,
+        donorBound: !!f.gpu_preset_id,
+        existingProfile: !!f.id,
+      });
   const onUaChange = (v: string) => {
     u("user_agent", v);
     // A template/donor editing session changes the donor UA only: it must

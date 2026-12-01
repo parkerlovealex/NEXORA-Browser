@@ -217,3 +217,29 @@ test("GPU-only selection: platform fields untouched", () => {
   assert.equal("navigator_platform" in patch, false);
   assert.equal("client_hints_platform" in patch, false);
 });
+
+test("confirmation preview: the two platform fields appear with real before/after values", () => {
+  const formCatalog: any = {
+    ...form,
+    navigator_platform: "Win32",
+    client_hints_platform: "Windows",
+  };
+  const macDonor: any = {
+    id: "gpu-mac",
+    label: GPU_NEW_LABEL,
+    platform: "macOS",
+    payload: {
+      navigator: { user_agent: UA_BEFORE, hardware_concurrency: 8, device_memory: 8 },
+      screen: { width: 1440, height: 900 },
+      client_hints: { platform_version: "14.6.1" },
+    },
+  };
+  const rows = presetChanges(formCatalog, null, macDonor, {});
+  const nav = rows.find((r) => r.field === "navigatorPlatform");
+  const hints = rows.find((r) => r.field === "clientHintsPlatform");
+  assert.ok(nav && hints, "both platform rows are listed");
+  assert.equal(nav.current, "Win32");
+  assert.equal(nav.proposed, "MacIntel");
+  assert.equal(hints.current, "Windows");
+  assert.equal(hints.proposed, "macOS");
+});

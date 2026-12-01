@@ -106,6 +106,16 @@ export function presetChanges(
       proposed: patch.platform_version || "—",
     },
     {
+      field: "navigatorPlatform",
+      current: f.navigator_platform || "—",
+      proposed: patch.navigator_platform || "—",
+    },
+    {
+      field: "clientHintsPlatform",
+      current: f.client_hints_platform || "—",
+      proposed: patch.client_hints_platform || "—",
+    },
+    {
       field: "cores",
       current: String(f.hardware_concurrency),
       proposed: String(patch.hardware_concurrency ?? f.hardware_concurrency),

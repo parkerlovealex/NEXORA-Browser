@@ -50,3 +50,28 @@ export function applyClientHintsPlatform<T extends Record<string, unknown>>(
   if (!platform || !hints) return hints;
   return { ...hints, platform };
 }
+
+/** The form's platform fields as read from a stored profile (Phase
+ *  5.4.3.2 serialization): absent values become empty strings, so an
+ *  unrelated save round-trips exactly what was stored. */
+export function platformFieldsFromStored(stored: any): {
+  navigator_platform: string;
+  client_hints_platform: string;
+} {
+  return {
+    navigator_platform: typeof stored?.navigator?.platform === "string" ? stored.navigator.platform : "",
+    client_hints_platform: typeof stored?.client_hints?.platform === "string" ? stored.client_hints.platform : "",
+  };
+}
+
+/** The navigator.platform a save writes (Phase 5.4.3.2 serialization):
+ *  the form's explicit value wins (a catalog pick's or donor's
+ *  mapping); an empty form value preserves the previously stored one;
+ *  neither means the field stays absent. */
+export function serializedNavigatorPlatform(
+  formValue: string,
+  prevValue: unknown,
+): string | undefined {
+  if (formValue) return formValue;
+  return typeof prevValue === "string" && prevValue ? prevValue : undefined;
+}

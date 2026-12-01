@@ -14,6 +14,8 @@ function fieldLabel(t: ReturnType<typeof useT>, field: string): string {
     case "platform": return t("presetConfirm.field.platform");
     case "userAgent": return t("presetConfirm.field.userAgent");
     case "platformVersion": return t("presetConfirm.field.platformVersion");
+    case "navigatorPlatform": return t("presetConfirm.field.navigatorPlatform");
+    case "clientHintsPlatform": return t("presetConfirm.field.clientHintsPlatform");
     case "cores": return t("presetConfirm.field.cores");
     case "memory": return t("presetConfirm.field.memory");
     case "display": return t("presetConfirm.field.display");

@@ -30,24 +30,6 @@ export function uaEditConfig(
   };
 }
 
-/** The provenance of the UA in effect when the first hand edit lands
- *  (Phase 5.4.3.2 priority, GPT's ruling): a verified catalog-derived
- *  UA outranks a bound donor — a GPU-only pick never replaced the UA,
- *  so a catalog UA under a bound preset is still catalog-derived. The
- *  catalog verification itself (regenerate + byte-compare) lives in
- *  catalogPicker.catalogDerivedBaseline; this helper only orders the
- *  already-established facts. */
-export function uaBaseSource(input: {
-  catalogDerived: boolean;
-  donorBound: boolean;
-  existingProfile: boolean;
-}): UaOverrideBaseSource {
-  if (input.catalogDerived) return "catalog";
-  if (input.donorBound) return "donor";
-  if (input.existingProfile) return "stored";
-  return "engine-default";
-}
-
 /** The UA a Clear override restores: the captured baseline, with its
  *  Chrome token aligned to the current installed engine major when the
  *  baseline is a Chromium UA from a different engine (GPT's rule: clear

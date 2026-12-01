@@ -140,16 +140,3 @@ test("an incompatible donor cannot smuggle an H2 exemption through materializati
   });
   assert.ok(!exempt.some((f) => f.code === "H2"));
 });
-
-import { uaBaseSource } from "./uaOverride.ts";
-
-test("base source priority: catalog outranks a bound donor", () => {
-  assert.equal(uaBaseSource({ catalogDerived: true, donorBound: true, existingProfile: true }), "catalog");
-  assert.equal(uaBaseSource({ catalogDerived: true, donorBound: false, existingProfile: false }), "catalog");
-});
-
-test("base source priority: donor, then stored, then engine-default", () => {
-  assert.equal(uaBaseSource({ catalogDerived: false, donorBound: true, existingProfile: true }), "donor");
-  assert.equal(uaBaseSource({ catalogDerived: false, donorBound: false, existingProfile: true }), "stored");
-  assert.equal(uaBaseSource({ catalogDerived: false, donorBound: false, existingProfile: false }), "engine-default");
-});

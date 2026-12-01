@@ -139,7 +139,7 @@ test("patch: a not-applicable option cannot be applied", async () => {
   assert.equal(patch.ok, false);
 });
 
-import { catalogClearOverride, catalogDerivedBaseline } from "./catalogPicker.ts";
+import { catalogClearOverride, uaEditBaseSource, verifyCatalogBaseline } from "./catalogPicker.ts";
 import { validateUaConsistency } from "./uaConsistency.ts";
 import type { UaConfig } from "../model/types.ts";
 
@@ -205,30 +205,63 @@ test("mappings: a picked profile validates with no H3, H4, or W1 findings", asyn
   }
 });
 
-test("provenance: a byte-matching regenerated selection is catalog-derived", async () => {
+test("provenance decision: a byte-matching selection captures a catalog baseline", async () => {
   const snapshot = await realSnapshot();
   const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
-  assert.equal(catalogDerivedBaseline(snapshot, engine158, cfg, WIN_CHROME_UA), true);
+  assert.equal(verifyCatalogBaseline(snapshot, engine158, cfg, WIN_CHROME_UA).state, "verified");
+  // …and the catalog source outranks a bound GPU preset.
+  assert.equal(
+    uaEditBaseSource({ snapshot, engine: engine158, cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
+    "catalog",
+  );
 });
 
-test("provenance: a superseded UA (complete preset) is NOT catalog-derived", async () => {
+test("provenance decision: a superseded UA falls back to donor/stored priority", async () => {
   const snapshot = await realSnapshot();
   const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
   const donorUa =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
-  assert.equal(catalogDerivedBaseline(snapshot, engine158, cfg, donorUa), false);
+  assert.equal(verifyCatalogBaseline(snapshot, engine158, cfg, donorUa).state, "superseded");
+  assert.equal(
+    uaEditBaseSource({ snapshot, engine: engine158, cfg, currentUa: donorUa, donorBound: true, existingProfile: true }),
+    "donor",
+  );
+  assert.equal(
+    uaEditBaseSource({ snapshot, engine: engine158, cfg, currentUa: donorUa, donorBound: false, existingProfile: true }),
+    "stored",
+  );
 });
 
-test("provenance: unknown engine or stale release cannot establish derivation", async () => {
+test("provenance decision: unverifiable derivation retains a GUARDED catalog baseline", async () => {
   const snapshot = await realSnapshot();
   const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
-  assert.equal(catalogDerivedBaseline(snapshot, catalogEngineVersion(null), cfg, WIN_CHROME_UA), false);
-  const stale: UaConfig = {
-    ...cfg,
-    selected: { ...winChromeSelection, catalog_release_id: "2026.11.24.1" },
-  };
-  assert.equal(catalogDerivedBaseline(snapshot, engine158, stale, WIN_CHROME_UA), false);
-  assert.equal(catalogDerivedBaseline(snapshot, engine158, null, WIN_CHROME_UA), false);
+  // Snapshot still loading (null), engine unknown, stale release: in
+  // every case the decision must be the guarded catalog baseline —
+  // never a fall-through to donor/stored and their generic Clear.
+  assert.equal(verifyCatalogBaseline(null, engine158, cfg, WIN_CHROME_UA).state, "unverifiable");
+  assert.equal(
+    uaEditBaseSource({ snapshot: null, engine: engine158, cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
+    "catalog",
+  );
+  assert.equal(
+    uaEditBaseSource({ snapshot, engine: catalogEngineVersion(null), cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
+    "catalog",
+  );
+  const stale: UaConfig = { ...cfg, selected: { ...winChromeSelection, catalog_release_id: "2026.11.24.1" } };
+  assert.equal(verifyCatalogBaseline(snapshot, engine158, stale, WIN_CHROME_UA).state, "unverifiable");
+  assert.equal(
+    uaEditBaseSource({ snapshot, engine: engine158, cfg: stale, currentUa: WIN_CHROME_UA, donorBound: false, existingProfile: true }),
+    "catalog",
+  );
+});
+
+test("provenance decision: no selection uses the ordinary priority", async () => {
+  const snapshot = await realSnapshot();
+  assert.equal(verifyCatalogBaseline(snapshot, engine158, null, WIN_CHROME_UA).state, "no-selection");
+  assert.equal(
+    uaEditBaseSource({ snapshot, engine: engine158, cfg: null, currentUa: WIN_CHROME_UA, donorBound: false, existingProfile: false }),
+    "engine-default",
+  );
 });
 
 test("clear: a valid catalog baseline re-derives and clears, selection intact", async () => {

@@ -3,6 +3,7 @@ import type { UaConfig, UaOverrideBaseSource, UaSelection } from "../model/types
 import type { CatalogEngineResult } from "./catalogEngine.ts";
 import { platformFieldsForOs } from "./platformFields.ts";
 import { generateBrowserUa, generateVerifiedAppUa, type UaGenerationResult } from "./uaGenerator.ts";
+import { normalizeOs } from "./uaConsistency.ts";
 
 /** Catalog picker model (Phase 5.4.3.1). Pure and leaf-local: a validated
  *  bundled snapshot and the catalog engine descriptor go in; the desktop
@@ -209,7 +210,6 @@ export function uaEditBaseSource(input: {
 export type CatalogClearResult =
   | { ok: true; user_agent: string; ua_config: UaConfig }
   | { ok: false; error: string };
-
 /** Catalog-specific Clear override (Phase 5.4.3.2). A catalog baseline
  *  is restored ONLY by re-deriving it: the selection regenerates
  *  through the accepted generator under the actual installed engine,
@@ -246,4 +246,24 @@ export function catalogClearOverride(
   }
   const { override_base: _dropped, ...rest } = cfg;
   return { ok: true, user_agent: res.ua, ua_config: { ...rest, custom_override: false } };
+}
+
+export type CatalogPresetGate = "open" | "match" | "mismatch" | "unresolved";
+
+/** The bound-preset gate for a catalog pick (Phase 5.4.3 plan Q6,
+ *  applied in the 5.4.3.3 UI): no bound preset → open; a bound preset
+ *  whose OS matches the option's platform → match; a different OS →
+ *  mismatch (the option stays disabled until the preset/OS controls
+ *  match); a bound preset that cannot be resolved → unresolved, which
+ *  fails closed. The preset's OS is read from its platform string
+ *  through the validator's own normalizer, so "Win32" and "Windows"
+ *  both mean windows. */
+export function catalogPresetGate(input: {
+  presetBound: boolean;
+  presetPlatform?: string | null;
+  optionPlatform: string;
+}): CatalogPresetGate {
+  if (!input.presetBound) return "open";
+  if (!input.presetPlatform) return "unresolved";
+  return normalizeOs(input.presetPlatform) === input.optionPlatform ? "match" : "mismatch";
 }

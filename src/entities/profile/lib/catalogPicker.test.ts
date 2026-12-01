@@ -306,3 +306,19 @@ test("clear: a not-applicable selection blocks Clear", async () => {
   });
   assert.equal(catalogClearOverride(cfg, snapshot, engine158).ok, false);
 });
+
+import { catalogPresetGate } from "./catalogPicker.ts";
+
+test("preset gate: open without a bound preset, fail-closed when unresolvable", () => {
+  assert.equal(catalogPresetGate({ presetBound: false, presetPlatform: null, optionPlatform: "windows" }), "open");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: null, optionPlatform: "windows" }), "unresolved");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "", optionPlatform: "macos" }), "unresolved");
+});
+
+test("preset gate: the preset's OS must match the option's platform", () => {
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Win32", optionPlatform: "windows" }), "match");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Windows", optionPlatform: "windows" }), "match");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "MacIntel", optionPlatform: "macos" }), "match");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "MacIntel", optionPlatform: "windows" }), "mismatch");
+  assert.equal(catalogPresetGate({ presetBound: true, presetPlatform: "Linux armv8l", optionPlatform: "windows" }), "mismatch");
+});

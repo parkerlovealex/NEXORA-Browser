@@ -7,6 +7,7 @@ import { CPU_OPTIONS, MEMORY_OPTIONS, REFRESH_RATE_OPTIONS } from "../../../../s
 import { useT } from "../../../../shared/i18n";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
 import { useBundledCatalog } from "../../../../entities/catalog/model/catalogStore";
+import { CatalogUaField } from "./CatalogUaField";
 import {
   catalogClearOverride, catalogEngineVersion, uaEditBaseSource,
   engineMajorFromVersion, uaEditConfig, uaClearOverride, uaRestoredBaseline,
@@ -114,6 +115,8 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
           )}
         </div>
       )}
+
+      {!template && <CatalogUaField f={f} u={u} />}
 
       <div className="grid grid-cols-2 gap-[12px]">
         <SelectField

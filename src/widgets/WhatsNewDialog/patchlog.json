@@ -3,6 +3,44 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.8",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "id": "release-integrity",
+          "title": "Release integrity",
+          "lead": "Every version declaration has to agree before a release can be published.",
+          "tag": "fix",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "The release workflow now checks that the release tag matches the app version, and that the versions declared for the app, the Rust crate and the npm package are all the same. A release whose versions disagree cannot be published, so the version a release announces is the version it contains."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2.1.7",
+      "date": "2026-11-27",
+      "entries": [
+        {
+          "id": "nexora-name",
+          "title": "A new name",
+          "lead": "ShardBrowser Launcher is now NEXORA Browser.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "The product identity, the application name and the release naming were updated throughout. Nothing else about the app changed: your profiles, proxies and settings carry over exactly as they were."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.6",
       "date": "2026-11-19",
       "entries": [

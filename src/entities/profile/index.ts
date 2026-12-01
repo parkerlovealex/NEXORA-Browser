@@ -3,6 +3,8 @@ export * from "./model/api";
 export * from "./model/form";
 export * from "./model/uaConfig";
 export * from "./lib/engineDefault";
+export * from "./lib/catalogEngine";
+export * from "./lib/catalogPicker";
 export * from "./lib/presetPatch";
 export * from "./lib/uaOverride";
 export * from "./lib/useProfile";

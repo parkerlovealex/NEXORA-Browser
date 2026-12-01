@@ -149,6 +149,16 @@ export type ProfileForm = {
    *  set, edits create no new config, so the original block survives the
    *  save verbatim (Phase 4.3c.1a). Never written to the payload. */
   ua_config_unparsed: boolean;
+  /** navigator.platform as an explicit form value (Phase 5.4.3.2):
+   *  round-trips from the stored payload; a catalog pick or a complete
+   *  preset sets it from the approved per-OS mapping / the donor.
+   *  Empty = no explicit value; toStored then leaves the stored
+   *  navigator block's platform untouched. */
+  navigator_platform: string;
+  /** client_hints.platform, same treatment (Phase 5.4.3.2): applied by
+   *  toStored only when a client-hints object exists in the payload —
+   *  never manufactured for an existing profile. */
+  client_hints_platform: string;
   hardware_concurrency: number;
   device_memory: number;
   /// Sec-CH-UA-Platform-Version override; empty = use donor preset's value.

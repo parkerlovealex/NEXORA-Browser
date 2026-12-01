@@ -6,8 +6,10 @@ import { SelectField, optionsOf } from "../../../../shared/ui/SelectField";
 import { CPU_OPTIONS, MEMORY_OPTIONS, REFRESH_RATE_OPTIONS } from "../../../../shared/constants";
 import { useT } from "../../../../shared/i18n";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
+import { useBundledCatalog } from "../../../../entities/catalog/model/catalogStore";
 import {
-  engineMajorFromVersion, uaEditConfig, uaClearOverride, uaRestoredBaseline,
+  catalogClearOverride, catalogDerivedBaseline, catalogEngineVersion,
+  engineMajorFromVersion, uaBaseSource, uaEditConfig, uaClearOverride, uaRestoredBaseline,
   type UaOverrideBaseSource,
 } from "../../../../entities/profile";
 import type { FieldProps } from "./types";
@@ -28,12 +30,22 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
   const host = useHostHardware();
   const caps = useGpuCompat((s) => s.caps);
   const engineMajor = engineMajorFromVersion(caps?.engine_version);
+  const snapshot = useBundledCatalog();
+  const engine = catalogEngineVersion(caps);
   // Manual UA override (Phase 4.3c.6): the first hand edit captures the UA
   // in effect before it as the baseline, with its provenance tracked from
-  // form state — a bound fingerprint preset means the UA came from the
-  // donor, an existing profile means it was stored, a fresh form means it
-  // is the engine default. Later edits preserve the captured baseline.
-  const baseSource: UaOverrideBaseSource = f.gpu_preset_id ? "donor" : f.id ? "stored" : "engine-default";
+  // form state. Phase 5.4.3.2 priority: a verified catalog-derived UA
+  // (the stored selection regenerates and byte-matches the effective UA)
+  // outranks a bound fingerprint preset — a GPU-only pick never replaced
+  // the UA — then donor, stored, engine-default. Later edits preserve
+  // the captured baseline.
+  const catalogDerived =
+    !template && catalogDerivedBaseline(snapshot, engine, f.ua_config, f.user_agent);
+  const baseSource: UaOverrideBaseSource = uaBaseSource({
+    catalogDerived,
+    donorBound: !!f.gpu_preset_id,
+    existingProfile: !!f.id,
+  });
   const onUaChange = (v: string) => {
     u("user_agent", v);
     // A template/donor editing session changes the donor UA only: it must
@@ -43,8 +55,21 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
     if (next !== f.ua_config) u("ua_config", next);
   };
   const override = !template && f.ua_config?.custom_override === true;
-  const clearable = override && uaRestoredBaseline(f.ua_config, engineMajor) != null;
+  // A catalog baseline clears ONLY by re-derivation (Phase 5.4.3.2): the
+  // selection must regenerate eligible under the installed engine and
+  // byte-match the captured baseline. The token-alignment restore below
+  // serves every non-catalog baseline and is never used for catalog ones.
+  const isCatalogBase = override && f.ua_config?.override_base?.source === "catalog";
+  const catalogClear = isCatalogBase ? catalogClearOverride(f.ua_config, snapshot, engine) : null;
+  const clearable =
+    override && (isCatalogBase ? catalogClear?.ok === true : uaRestoredBaseline(f.ua_config, engineMajor) != null);
   const onClearOverride = () => {
+    if (isCatalogBase) {
+      if (!catalogClear?.ok) return;
+      u("user_agent", catalogClear.user_agent);
+      u("ua_config", catalogClear.ua_config);
+      return;
+    }
     const cleared = uaClearOverride(f.ua_config, engineMajor);
     if (!cleared) return;
     u("user_agent", cleared.user_agent);
@@ -76,6 +101,8 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
             <Button size="xsmall" variant="neutral" mode="stroke" onClick={onClearOverride}>
               {t("uaOverride.clear")}
             </Button>
+          ) : isCatalogBase && catalogClear && !catalogClear.ok ? (
+            <p className="m-0 text-secondary text-text-soft-400">{catalogClear.error}</p>
           ) : (
             <p className="m-0 text-secondary text-text-soft-400">{t("uaOverride.baseMissing")}</p>
           )}

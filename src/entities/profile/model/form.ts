@@ -3,6 +3,7 @@ import { parseUaConfig, uaConfigForStored } from "./uaConfig";
 import { mergeProfileMeta } from "./profileMeta";
 import { engineDefaultUa, defaultClientHints, type DesktopOs } from "../lib/engineDefault";
 import { parseUserAgent } from "../lib/uaConsistency";
+import { applyClientHintsPlatform } from "../lib/platformFields";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
@@ -40,6 +41,11 @@ export const defaultForm = (engineMajor?: number | null): ProfileForm => ({
   // until an actual catalog selection or an explicit override is made.
   ua_config: null,
   ua_config_unparsed: false,
+  // No explicit platform values until a catalog pick or a complete
+  // preset sets them (Phase 5.4.3.2); fromStored fills them from the
+  // stored payload so unrelated saves round-trip them unchanged.
+  navigator_platform: "",
+  client_hints_platform: "",
   hardware_concurrency: 8,
   device_memory: 16,
   // Empty = inherit donor; setGpu refreshes via enrich_picks_for_preset.
@@ -90,6 +96,8 @@ export function fromStored(stored: any, engineMajor?: number | null): ProfileFor
   // replaced: flag it so edits create no new config over it (4.3c.6).
   f.ua_config_unparsed =
     f.ua_config === null && stored != null && typeof stored === "object" && "ua_config" in stored && stored.ua_config != null;
+  f.navigator_platform = stored?.navigator?.platform ?? "";
+  f.client_hints_platform = stored?.client_hints?.platform ?? "";
   f.hardware_concurrency = stored?.navigator?.hardware_concurrency ?? 8;
   f.refresh_rate = stored?.screen?.refresh_rate ?? 60;
   f.screen_w = stored?.screen?.width ?? 0;
@@ -207,6 +215,9 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
     accept_language: f.language === AUTO_LANG ? null : deriveAcceptLanguage(f.language),
     languages: f.language === AUTO_LANG ? null : deriveLanguagesArray(f.language),
     user_agent: f.user_agent,
+    // Explicit platform value (Phase 5.4.3.2): a catalog pick or a
+    // complete preset set it; empty leaves the stored/donor value.
+    ...(f.navigator_platform ? { platform: f.navigator_platform } : {}),
     hardware_concurrency: f.hardware_concurrency,
     device_memory: f.device_memory,
     // Empty → inherit donor; set → write to both navigator + client_hints.
@@ -233,6 +244,12 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
       base.client_hints = defaultClientHints(parsed.platform as DesktopOs, parsed.major, pv || undefined);
     }
   }
+  // The explicit client-hints platform (Phase 5.4.3.2) applies only when
+  // a hints object exists by now (donor's, platform_version's, or the
+  // new-profile derivation above): every other hints property is
+  // preserved, and no object is manufactured for an existing profile
+  // that has none.
+  base.client_hints = applyClientHintsPlatform(base.client_hints, f.client_hints_platform);
 
   // The rest of the screen block comes from the fingerprint template; only the
   // refresh rate is the operator's to set, because it is the one part of it a

@@ -138,3 +138,138 @@ test("patch: a not-applicable option cannot be applied", async () => {
   const patch = catalogPickPatch({ ua_config: null }, firefox);
   assert.equal(patch.ok, false);
 });
+
+import { catalogClearOverride, catalogDerivedBaseline } from "./catalogPicker.ts";
+import { validateUaConsistency } from "./uaConsistency.ts";
+import type { UaConfig } from "../model/types.ts";
+
+const WIN_CHROME_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+const winChromeSelection = {
+  catalog_release_id: "2026.11.28.3",
+  platform: "windows" as const,
+  device_id: null,
+  browser_id: "chrome",
+  browser_version: "158.0.0.0",
+  template_id: null,
+};
+
+function catalogOverrideCfg(overrides: Partial<UaConfig> = {}): UaConfig {
+  return {
+    schema_version: 1,
+    mode: "browser",
+    selected: { ...winChromeSelection },
+    custom_override: true,
+    origin: "donor",
+    override_base: { user_agent: WIN_CHROME_UA, source: "catalog" },
+    ...overrides,
+  };
+}
+
+test("patch: a pick carries the approved platform mapping for its OS", async () => {
+  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const win = catalogPickPatch({ ua_config: null }, find(res.options, "windows", "chrome", "158.0.0.0"));
+  assert.equal(win.ok, true);
+  if (win.ok) {
+    assert.equal(win.navigator_platform, "Win32");
+    assert.equal(win.client_hints_platform, "Windows");
+  }
+  const mac = catalogPickPatch({ ua_config: null }, find(res.options, "macos", "chrome", "158.0.0.0"));
+  assert.equal(mac.ok, true);
+  if (mac.ok) {
+    assert.equal(mac.navigator_platform, "MacIntel");
+    assert.equal(mac.client_hints_platform, "macOS");
+  }
+});
+
+test("mappings: a picked profile validates with no H3, H4, or W1 findings", async () => {
+  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  for (const [platform, browserId] of [["windows", "chrome"], ["macos", "chrome"]] as const) {
+    const patch = catalogPickPatch({ ua_config: null }, find(res.options, platform, browserId, "158.0.0.0"));
+    assert.equal(patch.ok, true);
+    if (!patch.ok) return;
+    const findings = validateUaConsistency({
+      userAgent: patch.user_agent,
+      profileOs: patch.navigator_platform,
+      clientHints: { platform: patch.client_hints_platform, brand_version: "158" },
+      uaConfig: patch.ua_config,
+      engineMajor: 158,
+    });
+    const bad = findings.filter((f) => f.code === "H3" || f.code === "H4" || f.code === "W1");
+    assert.deepEqual(bad, [], `${platform} pick is platform-consistent`);
+  }
+});
+
+test("provenance: a byte-matching regenerated selection is catalog-derived", async () => {
+  const snapshot = await realSnapshot();
+  const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
+  assert.equal(catalogDerivedBaseline(snapshot, engine158, cfg, WIN_CHROME_UA), true);
+});
+
+test("provenance: a superseded UA (complete preset) is NOT catalog-derived", async () => {
+  const snapshot = await realSnapshot();
+  const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
+  const donorUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+  assert.equal(catalogDerivedBaseline(snapshot, engine158, cfg, donorUa), false);
+});
+
+test("provenance: unknown engine or stale release cannot establish derivation", async () => {
+  const snapshot = await realSnapshot();
+  const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
+  assert.equal(catalogDerivedBaseline(snapshot, catalogEngineVersion(null), cfg, WIN_CHROME_UA), false);
+  const stale: UaConfig = {
+    ...cfg,
+    selected: { ...winChromeSelection, catalog_release_id: "2026.11.24.1" },
+  };
+  assert.equal(catalogDerivedBaseline(snapshot, engine158, stale, WIN_CHROME_UA), false);
+  assert.equal(catalogDerivedBaseline(snapshot, engine158, null, WIN_CHROME_UA), false);
+});
+
+test("clear: a valid catalog baseline re-derives and clears, selection intact", async () => {
+  const snapshot = await realSnapshot();
+  const res = catalogClearOverride(catalogOverrideCfg(), snapshot, engine158);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.user_agent, WIN_CHROME_UA);
+  assert.equal(res.ua_config.custom_override, false);
+  assert.equal("override_base" in res.ua_config, false);
+  assert.equal(res.ua_config.selected?.browser_id, "chrome");
+  assert.equal(res.ua_config.origin, "donor");
+});
+
+test("clear: a baseline the generator no longer reproduces blocks Clear", async () => {
+  const snapshot = await realSnapshot();
+  const tampered = catalogOverrideCfg({
+    override_base: { user_agent: WIN_CHROME_UA.replace("158.0.0.0", "157.0.0.0"), source: "catalog" },
+  });
+  const res = catalogClearOverride(tampered, snapshot, engine158);
+  assert.equal(res.ok, false);
+});
+
+test("clear: engine mismatch, unknown engine, and stale release all block", async () => {
+  const snapshot = await realSnapshot();
+  const cfg = catalogOverrideCfg();
+  assert.equal(catalogClearOverride(cfg, snapshot, catalogEngineVersion({ engine_version: "159.0.0.0" })).ok, false);
+  assert.equal(catalogClearOverride(cfg, snapshot, catalogEngineVersion(null)).ok, false);
+  const stale = catalogOverrideCfg({
+    selected: { ...winChromeSelection, catalog_release_id: "2026.11.24.1" },
+  });
+  assert.equal(catalogClearOverride(stale, snapshot, engine158).ok, false);
+  assert.equal(catalogClearOverride(cfg, null, engine158).ok, false);
+});
+
+test("clear: a not-applicable selection blocks Clear", async () => {
+  const snapshot = await realSnapshot();
+  const firefoxUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0";
+  const cfg = catalogOverrideCfg({
+    selected: { ...winChromeSelection, browser_id: "firefox", browser_version: "161.0" },
+    override_base: { user_agent: firefoxUa, source: "catalog" },
+  });
+  assert.equal(catalogClearOverride(cfg, snapshot, engine158).ok, false);
+});

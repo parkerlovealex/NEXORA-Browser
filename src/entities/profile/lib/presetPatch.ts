@@ -14,6 +14,7 @@
 import type { ProfileForm } from "../model/types";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { pickedPlatformVersion } from "./phone.ts";
+import { platformFieldsForOs } from "./platformFields.ts";
 import { parseUserAgent } from "./uaConsistency.ts";
 import { uaConfigAfterPreset } from "./uaOverride.ts";
 
@@ -52,12 +53,21 @@ export function completePresetPatch(
   picks: PresetPicks,
 ): Partial<ProfileForm> {
   const nav = fp.payload?.navigator ?? {};
+  const donorHints = fp.payload?.client_hints ?? {};
+  const osFields = platformFieldsForOs(fp.platform);
   return {
     ...gpuOnlyPatch(f, fp, picks),
     // The template's own when the backend draws none, never the previous OS's (#131).
     platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
     user_agent: nav.user_agent ?? f.user_agent,
     ua_config: uaConfigAfterPreset(f.ua_config),
+    // The donor's platform identity replaces any earlier catalog pick's
+    // (Phase 5.4.3.2) — a complete replacement must not leave stale
+    // catalog platform values behind. The payload's own values win;
+    // the canonical per-OS mapping covers donors that declare only
+    // their OS; an unidentifiable donor leaves the form values as-is.
+    navigator_platform: nav.platform ?? osFields?.navigatorPlatform ?? f.navigator_platform,
+    client_hints_platform: donorHints.platform ?? osFields?.clientHintsPlatform ?? f.client_hints_platform,
   };
 }
 

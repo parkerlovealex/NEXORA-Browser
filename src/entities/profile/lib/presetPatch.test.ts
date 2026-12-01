@@ -175,3 +175,45 @@ test("preset-confirmed state survives save and reload", () => {
   assert.equal(reloaded?.override_base, undefined);
   assert.deepEqual(reloaded?.selected, SELECTION_159);
 });
+
+test("complete preset: platform fields follow the donor, no stale catalog values", () => {
+  const formCatalog: any = {
+    ...form,
+    navigator_platform: "Win32",
+    client_hints_platform: "Windows",
+  };
+  const macDonor: any = {
+    id: "gpu-mac",
+    label: GPU_NEW_LABEL,
+    platform: "macOS",
+    payload: {
+      navigator: { user_agent: UA_BEFORE, hardware_concurrency: 8, device_memory: 8 },
+      screen: { width: 1440, height: 900 },
+      client_hints: { platform_version: "14.6.1" },
+    },
+  };
+  const patch = completePresetPatch(formCatalog, macDonor, {});
+  assert.equal(patch.navigator_platform, "MacIntel");
+  assert.equal(patch.client_hints_platform, "macOS");
+});
+
+test("complete preset: the donor payload's own platform values win over the OS mapping", () => {
+  const donorWithPlatform: any = {
+    id: "gpu-win",
+    label: GPU_OLD_LABEL,
+    platform: "Windows",
+    payload: {
+      navigator: { user_agent: UA_DONOR, platform: "Win32" },
+      client_hints: { platform: "Windows", platform_version: "15.0.0" },
+    },
+  };
+  const patch = completePresetPatch(form, donorWithPlatform, {});
+  assert.equal(patch.navigator_platform, "Win32");
+  assert.equal(patch.client_hints_platform, "Windows");
+});
+
+test("GPU-only selection: platform fields untouched", () => {
+  const patch = gpuOnlyPatch(form, donor, picks);
+  assert.equal("navigator_platform" in patch, false);
+  assert.equal("client_hints_platform" in patch, false);
+});

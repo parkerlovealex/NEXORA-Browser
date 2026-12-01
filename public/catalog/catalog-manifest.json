@@ -1,0 +1,35 @@
+{
+  "artifacts": {
+    "desktop": {
+      "dataVersion": "2026.11.28.2",
+      "file": "desktop-catalog.json",
+      "schemaVersion": 1,
+      "sha256": "ddda4e8828c994172020886c00336310097edeb44c17ecefb1b9e490b1ab4a1e",
+      "sizeBytes": 37975
+    },
+    "devices": {
+      "dataVersion": "2026.11.28.1",
+      "file": "devices.json",
+      "schemaVersion": 2,
+      "sha256": "5dc5b4fc0d4c24e54e5be26e7ff6efc6b2559f8fce274cc5d57bb72281e46a5c",
+      "sizeBytes": 140758
+    },
+    "uaTemplates": {
+      "dataVersion": "2026.11.28.2",
+      "file": "ua_templates.json",
+      "schemaVersion": 1,
+      "sha256": "33a3d05d4c50adb1bcc43e2493f2884cfb49ce7e6184792257177abb41c360d8",
+      "sizeBytes": 24956
+    }
+  },
+  "catalogReleaseId": "2026.11.28.3",
+  "releaseSequence": 3,
+  "schemaVersion": 1,
+  "signing": {
+    "algorithm": null,
+    "keyId": null,
+    "note": "Unsigned release contract. Phase 4.4 signs this manifest with the dedicated NEXORA catalog key; do not treat it as a trust anchor until signing.status is 'signed' and the signature verifies.",
+    "signature": null,
+    "status": "unsigned"
+  }
+}

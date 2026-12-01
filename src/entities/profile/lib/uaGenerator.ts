@@ -1,0 +1,267 @@
+import type { CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import type { UaSelection } from "../model/types.ts";
+
+/** Catalog UA generation core (Phase 5.4.2.1). Pure and deterministic: the
+ *  validated bundled snapshot (Phase 5.4.1) and an existing UaSelection go
+ *  in, a result comes out. No DOM, no Tauri, no fetching, no profile
+ *  mutation, and no invented data — a missing catalog entry, engine version,
+ *  or device build is an explicit failure, never a guess.
+ *
+ *  Construction mirrors the website generator (web/app.js buildBrowserUa /
+ *  buildVerifiedAppUa) byte-for-byte, with the directed exclusions: the
+ *  website's hardcoded Opera engine map is not copied (the catalog record's
+ *  engineVersion is authoritative), the iOS "15E148" build fallback is not
+ *  copied, and a missing Android build fails instead of being silently
+ *  omitted. The OS version is the selected device's latest (numerically
+ *  sorted), matching the website's default; UaSelection carries no OS field.
+ *
+ *  The runtime engine descriptor is an explicit input (Phase 5.4.2.3,
+ *  catalog flows only): it comes from runtime::engine_version() via the
+ *  caller's caps channel. It is never substituted with a compiled-in
+ *  fallback here; a Chromium catalog claim that cannot be checked against a
+ *  real descriptor fails.
+ *
+ *  Eligibility follows the catalog's own compatibility data:
+ *    known Chromium + majors equal to the installed engine major → eligible
+ *    known Chromium + different major → rejected (engine-major mismatch)
+ *    Gecko / WebKit → generated, not-applicable (F1 governs live use)
+ *    compatibility status "unknown" → generated, not-applicable, with the
+ *      catalog's own reason (laboratory/export use only)
+ *  iOS selections are rejected outright in this sub-step: iOS generation
+ *  unlocks with the Phase 5.4.2.2 classifier correction. */
+
+export type UaGenerationResult =
+  | { ok: true; ua: string; application: "eligible" | "not-applicable"; reason?: string }
+  | { ok: false; error: string };
+
+export interface UaGeneratorOptions {
+  /** Full installed-engine version string from the runtime descriptor,
+   *  or null/empty when the engine is unknown. */
+  engineVersion?: string | null;
+}
+
+const fail = (error: string): UaGenerationResult => ({ ok: false, error });
+const gen = (ua: string, application: "eligible" | "not-applicable", reason?: string): UaGenerationResult =>
+  reason === undefined ? { ok: true, ua, application } : { ok: true, ua, application, reason };
+
+function majorOf(version: string | null | undefined): number | null {
+  if (!version) return null;
+  const head = version.split(".")[0];
+  return /^\d+$/.test(head) ? Number(head) : null;
+}
+
+/** Latest version by the website's numericVersionSort ordering (segments
+ *  split on [._-], numeric compare, string compare on ties). */
+function latestVersion(versions: string[]): string | null {
+  if (versions.length === 0) return null;
+  const sorted = [...new Set(versions)].sort((a, b) => {
+    const aa = String(a).split(/[._-]/).map((x) => Number(x) || 0);
+    const bb = String(b).split(/[._-]/).map((x) => Number(x) || 0);
+    for (let i = 0; i < Math.max(aa.length, bb.length); i++) {
+      const diff = (aa[i] || 0) - (bb[i] || 0);
+      if (diff) return diff;
+    }
+    return String(a).localeCompare(String(b));
+  });
+  return sorted[sorted.length - 1];
+}
+
+/** The device's exact build for an OS version: the builds map first, then
+ *  the buildsRecent matching rule; null when the catalog records neither. */
+function resolveBuild(device: any, osVersion: string): string | null {
+  const direct = device?.builds?.[osVersion];
+  if (typeof direct === "string" && direct !== "") return direct;
+  const recent = Array.isArray(device?.buildsRecent)
+    ? device.buildsRecent.find((x: any) => String(x?.version) === String(osVersion))
+    : null;
+  return typeof recent?.build === "string" && recent.build !== "" ? recent.build : null;
+}
+
+type CompatVerdict =
+  | { application: "eligible"; reason?: undefined }
+  | { application: "not-applicable"; reason: string }
+  | { error: string };
+
+/** Judge a generated UA against the catalog's compatibility object and the
+ *  installed-engine descriptor. Shared by the desktop and Android paths. */
+function judgeCompatibility(compat: any, engineVersion: string | null | undefined): CompatVerdict {
+  if (!compat || typeof compat !== "object") {
+    return { error: "the catalog records no engine compatibility for this selection" };
+  }
+  if (compat.status === "unknown") {
+    return {
+      application: "not-applicable",
+      reason: typeof compat.reason === "string" && compat.reason !== "" ? compat.reason : "engine compatibility is unknown in the catalog",
+    };
+  }
+  if (compat.family === "gecko" || compat.family === "webkit") {
+    return {
+      application: "not-applicable",
+      reason: `${compat.family} user agents cannot back a Chromium live runtime (F1)`,
+    };
+  }
+  if (compat.family === "chromium") {
+    if (!Array.isArray(compat.majors) || compat.majors.length === 0) {
+      return { error: "engine compatibility cannot be established: the catalog records no engine majors for this selection" };
+    }
+    const installed = majorOf(engineVersion ?? null);
+    if (installed === null) {
+      return { error: "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied" };
+    }
+    if (!(compat.majors.length === 1 && compat.majors[0] === installed)) {
+      return {
+        error: `engine major mismatch: the catalog engine major for this selection is ${compat.majors.join("/")}, the installed engine is ${installed}`,
+      };
+    }
+    return { application: "eligible" };
+  }
+  return { error: "the catalog records an unrecognised engine family for this selection" };
+}
+
+function checkRelease(snapshot: CatalogSnapshot, selection: UaSelection): string | null {
+  if (selection.catalog_release_id !== snapshot.releaseId) {
+    return `stale selection: it names catalog release ${selection.catalog_release_id ?? "(none)"}, the bundled catalog is ${snapshot.releaseId}`;
+  }
+  return null;
+}
+
+export function generateBrowserUa(
+  snapshot: CatalogSnapshot,
+  selection: UaSelection,
+  opts: UaGeneratorOptions = {},
+): UaGenerationResult {
+  const releaseError = checkRelease(snapshot, selection);
+  if (releaseError) return fail(releaseError);
+  if (selection.template_id) {
+    return fail("this selection names an application template; use generateVerifiedAppUa");
+  }
+  const platform = selection.platform ?? "";
+  const browserId = selection.browser_id ?? "";
+  const browserVersion = selection.browser_version ?? "";
+  if (!browserId || !browserVersion) return fail("the selection does not name a browser and version");
+
+  if (platform === "ios") {
+    return fail("iOS generation is deferred to Phase 5.4.2.2 (classifier correction)");
+  }
+
+  if (platform === "windows" || platform === "macos") {
+    const platformData = snapshot.desktop?.platforms?.[platform];
+    const browser = platformData?.browsers?.[browserId];
+    if (!browser) return fail(`the catalog has no ${browserId} browser for ${platform}`);
+    const record = Array.isArray(browser.versions)
+      ? browser.versions.find((v: any) => v.uaVersion === browserVersion)
+      : null;
+    if (!record) return fail(`the catalog has no ${browserId} version ${browserVersion} for ${platform}`);
+    if (browserId === "safari" && platform !== "macos") return fail("Safari is only available for macOS");
+    const chromiumPlatform =
+      platform === "windows" ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10_15_7";
+    let ua: string;
+    if (browserId === "firefox") {
+      const firefoxPlatform = platform === "windows" ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10.15";
+      ua = `Mozilla/5.0 (${firefoxPlatform}; rv:${browserVersion}) Gecko/20100101 Firefox/${browserVersion}`;
+    } else if (browserId === "safari") {
+      ua = `Mozilla/5.0 (${chromiumPlatform}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${browserVersion} Safari/605.1.15`;
+    } else {
+      if (!record.engineVersion) {
+        return fail(`the catalog record for ${browserId} ${browserVersion} carries no engine version`);
+      }
+      const base = `Mozilla/5.0 (${chromiumPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${record.engineVersion} Safari/537.36`;
+      if (browserId === "chrome") ua = base;
+      else if (browserId === "edge") ua = `${base} Edg/${browserVersion}`;
+      else if (browserId === "opera") ua = `${base} OPR/${browserVersion}`;
+      else return fail(`unsupported ${platform} browser: ${browserId}`);
+    }
+    const verdict = judgeCompatibility(record.engineCompatibility, opts.engineVersion);
+    if ("error" in verdict) return fail(verdict.error);
+    return gen(ua, verdict.application, verdict.reason);
+  }
+
+  if (platform === "android") {
+    const device = Array.isArray(snapshot.devices?.android)
+      ? snapshot.devices.android.find((d: any) => d.id === selection.device_id)
+      : null;
+    if (!device) return fail(`the catalog has no Android device "${selection.device_id ?? "(none)"}"`);
+    const osVersion = Array.isArray(device.osVersions) ? latestVersion(device.osVersions.map(String)) : null;
+    if (!osVersion) return fail(`device ${device.id} has no supported OS versions in the catalog`);
+    const build = resolveBuild(device, osVersion);
+    if (!build) {
+      return fail(`the catalog records no build for ${device.id} on Android ${osVersion}; a build is never fabricated or omitted`);
+    }
+    const model = device.uaModel || device.id;
+    const listKey = (
+      { chrome: "chromeAndroid", firefox: "firefoxAndroid", edge: "edgeAndroid", opera: "operaAndroid" } as Record<string, string>
+    )[browserId];
+    if (!listKey) return fail(`"${browserId}" is not a catalog browser for Android`);
+    const versions = snapshot.devices?.meta?.browserVersions?.[listKey];
+    if (!Array.isArray(versions) || !versions.includes(browserVersion)) {
+      return fail(`the catalog has no ${browserId} version ${browserVersion} for Android`);
+    }
+    const compat = snapshot.devices?.meta?.browserVersionCompatibility?.[listKey]?.[browserVersion];
+    if (!compat) return fail(`the catalog records no compatibility entry for ${browserId} ${browserVersion} on Android`);
+    const head = `Mozilla/5.0 (Linux; Android ${osVersion}; ${model} Build/${build}) AppleWebKit/537.36 (KHTML, like Gecko) `;
+    let ua: string;
+    if (browserId === "chrome") {
+      ua = `${head}Chrome/${browserVersion} Mobile Safari/537.36`;
+    } else if (browserId === "firefox") {
+      ua = `Mozilla/5.0 (Android ${osVersion}; Mobile; rv:${browserVersion}) Gecko/${browserVersion} Firefox/${browserVersion}`;
+    } else {
+      const engineVersion = opts.engineVersion ?? "";
+      if (!engineVersion) {
+        return fail("engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied");
+      }
+      const base = `${head}Chrome/${engineVersion} Mobile Safari/537.36`;
+      ua = browserId === "edge" ? `${base} EdgA/${browserVersion}` : `${base} OPR/${browserVersion}`;
+    }
+    const verdict = judgeCompatibility(compat, opts.engineVersion);
+    if ("error" in verdict) return fail(verdict.error);
+    return gen(ua, verdict.application, verdict.reason);
+  }
+
+  return fail(`unsupported platform: ${platform || "(none)"}`);
+}
+
+/** Generate from a VERIFIED application template record, resolved by its
+ *  exact template_id. Candidate records are always rejected. Slot values
+ *  resolve through the record's own slots map (dotted paths into the
+ *  devices catalog, e.g. "meta.apps.facebook.version" — the website reads
+ *  the app's top-level version/build pair the same way); a slot that cannot
+ *  be resolved fails the generation. Literal template content — including
+ *  its Android and Chrome tokens — is never altered. */
+export function generateVerifiedAppUa(
+  snapshot: CatalogSnapshot,
+  selection: UaSelection,
+): UaGenerationResult {
+  const releaseError = checkRelease(snapshot, selection);
+  if (releaseError) return fail(releaseError);
+  if (!selection.template_id) return fail("this selection does not name an application template");
+  const record = Array.isArray(snapshot.uaTemplates?.records)
+    ? snapshot.uaTemplates.records.find((r: any) => r.id === selection.template_id)
+    : null;
+  if (!record) return fail(`the catalog has no template "${selection.template_id}"`);
+  if (record.status !== "verified") {
+    return fail(`template "${record.id}" is not verified (status: ${record.status}); candidate templates are never generated`);
+  }
+  if (typeof record.template !== "string" || record.template === "") {
+    return fail(`template "${record.id}" carries no template string`);
+  }
+  if (Array.isArray(record.unresolved_slots) && record.unresolved_slots.length > 0) {
+    return fail(`template "${record.id}" has unresolved slots: ${record.unresolved_slots.join(", ")}`);
+  }
+  let ua = record.template as string;
+  const placeholders = [...ua.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]);
+  for (const name of new Set(placeholders)) {
+    const path = record.slots?.[name];
+    if (typeof path !== "string" || path === "") {
+      return fail(`template "${record.id}" slot {${name}} has no catalog source`);
+    }
+    let value: any = snapshot.devices;
+    for (const part of path.split(".")) {
+      value = value?.[part];
+    }
+    if (typeof value !== "string" || value === "") {
+      return fail(`template "${record.id}" slot {${name}} cannot be resolved from the catalog (${path})`);
+    }
+    ua = ua.split(`{${name}}`).join(value);
+  }
+  return gen(ua, "eligible");
+}

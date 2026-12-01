@@ -3318,6 +3318,7 @@
   "uaCatalog.device": "Device",
   "uaCatalog.notVerified": "Not verified",
   "uaCatalog.verified": "Verified",
+  "uaCatalog.verifiedUnavailable": "Verified — unavailable on this engine",
   "uaCatalog.help": "From the bundled catalog. Applies the user agent and its platform fields only.",
   "uaCatalog.laboratory": "Laboratory / export only",
   "uaCatalog.loading": "Loading the catalog…",

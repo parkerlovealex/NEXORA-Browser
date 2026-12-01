@@ -105,7 +105,10 @@ export function AppTemplateUaField({ f, u }: FieldProps) {
                     <span className="text-secondary text-text-soft-400">{t("uaCatalog.verified")}</span>
                   )}
                   {opt.status === "rejected" && (
-                    <span className="text-secondary text-text-soft-400">{opt.reason}</span>
+                    <>
+                      <span className="text-secondary text-text-soft-400">{t("uaCatalog.verifiedUnavailable")}</span>
+                      <span className="text-secondary text-text-soft-400">{opt.reason}</span>
+                    </>
                   )}
                   {opt.status === "not-applicable" && (
                     <span className="text-secondary text-text-soft-400">

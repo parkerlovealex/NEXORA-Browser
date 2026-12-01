@@ -3318,6 +3318,7 @@
   "uaCatalog.device": "设备",
   "uaCatalog.notVerified": "未验证",
   "uaCatalog.verified": "已验证",
+  "uaCatalog.verifiedUnavailable": "已验证 — 当前引擎不可用",
   "uaCatalog.help": "来自内置目录。仅应用用户代理及其平台字段。",
   "uaCatalog.laboratory": "仅实验室/导出",
   "uaCatalog.loading": "正在加载目录…",

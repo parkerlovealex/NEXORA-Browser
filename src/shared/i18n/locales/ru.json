@@ -3318,6 +3318,7 @@
   "uaCatalog.device": "Устройство",
   "uaCatalog.notVerified": "Не подтверждён",
   "uaCatalog.verified": "Подтверждён",
+  "uaCatalog.verifiedUnavailable": "Подтверждён — недоступен на этом движке",
   "uaCatalog.help": "Из встроенного каталога. Применяет только user agent и его поля платформы.",
   "uaCatalog.laboratory": "Только лаборатория / экспорт",
   "uaCatalog.loading": "Загрузка каталога…",

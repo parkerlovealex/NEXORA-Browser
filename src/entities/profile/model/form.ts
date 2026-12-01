@@ -1,7 +1,8 @@
 import type { ProfileForm, NoiseMode } from "./types";
 import { parseUaConfig, uaConfigForStored } from "./uaConfig";
 import { mergeProfileMeta } from "./profileMeta";
-import { engineDefaultUa, derivedClientHintsForNewProfile } from "../lib/engineDefault";
+import { engineDefaultUa, composeClientHints, engineMajorFromVersion } from "../lib/engineDefault";
+import { useGpuCompat } from "../../../shared/model/gpuCompat";
 import { applyClientHintsPlatform, platformFieldsFromStored, serializedNavigatorPlatform } from "../lib/platformFields";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
@@ -227,20 +228,18 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
   const navPlatform = serializedNavigatorPlatform(f.navigator_platform, base.navigator.platform);
   if (navPlatform) base.navigator.platform = navPlatform;
   else delete base.navigator.platform;
-  if (pv) {
-    base.client_hints = {
-      ...(base.client_hints || {}),
-      platform_version: pv,
-    };
-  }
-  // A brand-new profile with no donor hints gets consistent defaults
-  // derived from its effective UA (Phase 4.3c.4): platform + engine major
-  // only — no fabricated full version, no GREASE. Donor hints always win;
-  // existing profiles are never rewritten here.
-  if (!prev && !base.client_hints) {
-    const derived = derivedClientHintsForNewProfile(f.user_agent, pv || undefined);
-    if (derived) base.client_hints = derived;
-  }
+  // The Client Hints settlement (Phase 4.3c.4 derivation; composed with
+  // the explicit platform version in Phase 5.4.4.2): donor hints win, a
+  // brand-new hint-less profile derives platform + brand version from
+  // its effective UA (never from the unverified fallback default), and
+  // the platform version composes on top. Existing profiles are never
+  // given a manufactured object here.
+  base.client_hints = composeClientHints(base.client_hints, {
+    isNewProfile: !prev,
+    userAgent: f.user_agent,
+    platformVersion: pv,
+    verifiedMajor: engineMajorFromVersion(useGpuCompat.getState().caps?.engine_version),
+  });
   // The explicit client-hints platform (Phase 5.4.3.2) applies only when
   // a hints object exists by now (donor's, platform_version's, or the
   // new-profile derivation above): every other hints property is

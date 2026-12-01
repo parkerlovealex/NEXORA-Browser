@@ -97,3 +97,81 @@ test("derived hints: desktop derivation is unchanged", () => {
     { platform: "macOS", brand_version: "158", platform_version: "10.0.0" },
   );
 });
+
+import { composeClientHints } from "./engineDefault.ts";
+
+const ANDROID_CHROME_159 =
+  "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Mobile Safari/537.36";
+
+test("derived hints: the unverified fallback default never becomes a brand version (5.4.4.2 correction 1)", () => {
+  // The actual new-profile default path with an unavailable engine
+  // descriptor: defaultForm's UA is the fallback reduced-token default.
+  const fallbackUa = engineDefaultUa("macos", null);
+  assert.equal(derivedClientHintsForNewProfile(fallbackUa, undefined, null), null);
+  // The same bytes with a REPORTED major are verified and derive.
+  assert.deepEqual(derivedClientHintsForNewProfile(fallbackUa, undefined, 158), {
+    platform: "macOS",
+    brand_version: "158",
+  });
+  // A catalog-picked Android UA is not the fallback default: it derives
+  // even while the descriptor is unreported (its version is the pick's).
+  assert.deepEqual(derivedClientHintsForNewProfile(ANDROID_CHROME_159, undefined, null), {
+    platform: "Android",
+    brand_version: "159",
+  });
+});
+
+test("compose: an explicit platform version composes with the derivation (5.4.4.2 correction 2)", () => {
+  assert.deepEqual(
+    composeClientHints(undefined, {
+      isNewProfile: true,
+      userAgent: ANDROID_CHROME_159,
+      platformVersion: "17.0",
+      verifiedMajor: 159,
+    }),
+    { platform: "Android", brand_version: "159", platform_version: "17.0" },
+  );
+});
+
+test("compose: donor hints win and existing hint-less profiles are never manufactured", () => {
+  const donor = { platform: "Windows", brand_version: "140" };
+  assert.deepEqual(
+    composeClientHints(donor, {
+      isNewProfile: true,
+      userAgent: ANDROID_CHROME_159,
+      platformVersion: "17.0",
+      verifiedMajor: 159,
+    }),
+    { platform: "Windows", brand_version: "140", platform_version: "17.0" },
+  );
+  // Existing profile, no hints, no platform version: stays absent.
+  assert.equal(
+    composeClientHints(undefined, {
+      isNewProfile: false,
+      userAgent: ANDROID_CHROME_159,
+      platformVersion: "",
+      verifiedMajor: 159,
+    }),
+    undefined,
+  );
+  // Existing profile with only a platform version: exactly today's shape.
+  assert.deepEqual(
+    composeClientHints(undefined, {
+      isNewProfile: false,
+      userAgent: ANDROID_CHROME_159,
+      platformVersion: "17.0",
+      verifiedMajor: 159,
+    }),
+    { platform_version: "17.0" },
+  );
+  // Android Firefox through the composition still derives no brand.
+  assert.equal(
+    composeClientHints(undefined, {
+      isNewProfile: true,
+      userAgent: "Mozilla/5.0 (Android 17; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0",
+      platformVersion: "",
+      verifiedMajor: 161,
+    }),
+    undefined,
+  );
+});

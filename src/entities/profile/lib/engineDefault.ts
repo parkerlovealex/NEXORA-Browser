@@ -83,9 +83,18 @@ export function defaultClientHints(
 /// nothing either. The caller (form.ts toStored) applies this only to a
 /// brand-new profile that carries no donor hints; existing profiles are
 /// never rewritten by it.
+///
+/// `verifiedMajor` is the engine major the runtime actually reported
+/// (null when it has not reported, undefined when the caller cannot say).
+/// The one untrustworthy input is the engine-default UA at the FALLBACK
+/// major: when the runtime never reported, that reduced-token default's
+/// version is a documented placeholder, not a measurement, and it must
+/// not harden into a brand_version (Phase 5.4.4.2 correction). The same
+/// bytes WITH a reported major are verified and derive normally.
 export function derivedClientHintsForNewProfile(
   userAgent: string,
   platformVersion?: string,
+  verifiedMajor?: number | null,
 ): { platform: string; brand_version: string; platform_version?: string } | null {
   const parsed = parseUserAgent(userAgent);
   if (parsed.family !== "chromium" || parsed.major === null) return null;
@@ -97,5 +106,52 @@ export function derivedClientHintsForNewProfile(
   ) {
     return null;
   }
+  if (
+    verifiedMajor === null &&
+    parsed.platform !== "android" &&
+    userAgent === engineDefaultUa(parsed.platform, FALLBACK_ENGINE_MAJOR)
+  ) {
+    return null;
+  }
   return defaultClientHints(parsed.platform, parsed.major, platformVersion);
+}
+
+export type ClientHintsRecord = {
+  platform?: string;
+  brand_version?: string;
+  platform_version?: string;
+  [key: string]: unknown;
+};
+
+/// The Client Hints settlement toStored performs (Phase 5.4.4.2
+/// correction): donor/stored hints are preserved; a brand-new profile
+/// with no hints yet derives them from its effective UA; an explicit
+/// platform version then composes ON TOP — it never replaces the
+/// derivation. (The previous ordering stamped the platform version
+/// first, which created a hints object early and silently suppressed
+/// the derivation, leaving a profile with a platform version but no
+/// brand version.) The explicit hints-platform application stays in
+/// form.ts, after this settlement, exactly as before.
+export function composeClientHints(
+  existing: ClientHintsRecord | undefined,
+  input: {
+    isNewProfile: boolean;
+    userAgent: string;
+    platformVersion: string;
+    verifiedMajor?: number | null;
+  },
+): ClientHintsRecord | undefined {
+  let hints = existing;
+  if (input.isNewProfile && !hints) {
+    const derived = derivedClientHintsForNewProfile(
+      input.userAgent,
+      input.platformVersion || undefined,
+      input.verifiedMajor,
+    );
+    if (derived) hints = derived;
+  }
+  if (input.platformVersion) {
+    hints = { ...(hints || {}), platform_version: input.platformVersion };
+  }
+  return hints;
 }

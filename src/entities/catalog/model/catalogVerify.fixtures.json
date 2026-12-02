@@ -1,0 +1,21 @@
+{
+ "comment": "Golden vectors for catalogVerify.test.ts. The keypair is a THROWAWAY test key generated once for these vectors; its private half was discarded and it must never be trusted by a shipped build (the shipped slots live in catalogKeys.ts).",
+ "keyId": "nexora-catalog-test-1",
+ "publicKeyBase64": "aLj2AOoOlTAkVMAgTRxKdJe+mcp7GEo1bhZPkFUGE0k=",
+ "ordinary": {
+  "manifestCanonical": "{\"artifacts\":{\"desktop\":{\"dataVersion\":\"2026.11.28.2\",\"file\":\"desktop-catalog.json\",\"schemaVersion\":1,\"sha256\":\"ddda4e8828c994172020886c00336310097edeb44c17ecefb1b9e490b1ab4a1e\",\"sizeBytes\":37975},\"devices\":{\"dataVersion\":\"2026.11.28.1\",\"file\":\"devices.json\",\"schemaVersion\":2,\"sha256\":\"5dc5b4fc0d4c24e54e5be26e7ff6efc6b2559f8fce274cc5d57bb72281e46a5c\",\"sizeBytes\":140758},\"uaTemplates\":{\"dataVersion\":\"2026.11.28.2\",\"file\":\"ua_templates.json\",\"schemaVersion\":1,\"sha256\":\"33a3d05d4c50adb1bcc43e2493f2884cfb49ce7e6184792257177abb41c360d8\",\"sizeBytes\":24956}},\"catalogReleaseId\":\"2026.12.15.1\",\"releaseSequence\":4,\"releaseType\":\"ordinary\",\"schemaVersion\":1,\"signing\":{\"algorithm\":\"ed25519\",\"keyId\":\"nexora-catalog-test-1\",\"status\":\"signed\"}}",
+  "envelope": {
+   "key_id": "nexora-catalog-test-1",
+   "algorithm": "ed25519",
+   "signature": "OGl5FzxqlO2EjNZx1uF77rfuQ2tqfFv+eni1Kg4+CVEDoYlWZwnc/6dlnUVOKtA3I6prW+VBh3Lt47ONSAnCCQ=="
+  }
+ },
+ "removalBearing": {
+  "manifestCanonical": "{\"artifacts\":{\"desktop\":{\"dataVersion\":\"2026.11.28.2\",\"file\":\"desktop-catalog.json\",\"schemaVersion\":1,\"sha256\":\"ddda4e8828c994172020886c00336310097edeb44c17ecefb1b9e490b1ab4a1e\",\"sizeBytes\":37975},\"devices\":{\"dataVersion\":\"2026.11.28.1\",\"file\":\"devices.json\",\"schemaVersion\":2,\"sha256\":\"5dc5b4fc0d4c24e54e5be26e7ff6efc6b2559f8fce274cc5d57bb72281e46a5c\",\"sizeBytes\":140758},\"uaTemplates\":{\"dataVersion\":\"2026.11.28.2\",\"file\":\"ua_templates.json\",\"schemaVersion\":1,\"sha256\":\"33a3d05d4c50adb1bcc43e2493f2884cfb49ce7e6184792257177abb41c360d8\",\"sizeBytes\":24956}},\"breakingChanges\":{\"removedBrowserVersions\":[],\"removedDevices\":[\"galaxy-a52\"],\"removedTemplates\":[\"messenger-android-candidate-1\"]},\"catalogReleaseId\":\"2026.12.15.2\",\"releaseSequence\":100,\"releaseType\":\"removal-bearing\",\"schemaVersion\":1,\"signing\":{\"algorithm\":\"ed25519\",\"keyId\":\"nexora-catalog-test-1\",\"status\":\"signed\"}}",
+  "envelope": {
+   "key_id": "nexora-catalog-test-1",
+   "algorithm": "ed25519",
+   "signature": "MIlO7UNr1E+SdcQglwqSvi2DZdpb2Dn7Z9z0hUFTvrsSiDw18rqxjcM7+a2EG0npc8eW89uBO6knDI2mTBClAA=="
+  }
+ }
+}

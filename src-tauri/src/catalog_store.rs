@@ -387,6 +387,47 @@ fn commit_pointer_impl(
     Ok(())
 }
 
+/// The bundled-state marker (Phase 5.4.8.4, Amendment A): the pointer
+/// content that authoritatively declares "the bundled catalog is the
+/// active catalog". Written as the current pointer by the restore
+/// operation, atomically, under the same commit lock — the resolver
+/// treats it as final and ignores any remaining remote backup.
+pub const BUNDLED_MARKER: &[u8] = br#"{"source":"bundled"}"#;
+
+/// Restore the bundled catalog, atomically: under the commit lock,
+/// replace the current pointer with the bundled-state marker (temp +
+/// sync + rename + directory sync), then remove the backup pointer.
+/// A crash before the rename leaves the old state untouched; a crash
+/// after it leaves the marker governing, with any leftover backup
+/// pointer ignored by the resolver and any leftover snapshots inert
+/// orphans. Snapshot removal is the caller's follow-up, deliberately
+/// outside the atomic step.
+fn restore_bundled_impl(root: &Path) -> Result<(), String> {
+    let _commit_guard = POINTER_COMMIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ensure_root(root)?;
+    let current = root.join("pointer.json");
+    let previous = root.join("pointer.previous.json");
+    reject_symlink(&current)?;
+    reject_symlink(&previous)?;
+    let tmp = root.join("pointer.json.tmp");
+    write_file_sync(&tmp, BUNDLED_MARKER)?;
+    fs::rename(&tmp, &current)
+        .map_err(|e| format!("catalog store: cannot write bundled marker: {e}"))?;
+    sync_dir(root);
+    match fs::remove_file(&previous) {
+        Ok(()) => sync_dir(root),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return err(&format!(
+                "catalog store: cannot remove backup pointer: {e}"
+            ))
+        }
+    }
+    Ok(())
+}
+
 fn read_pointer_impl(root: &Path, which: &str) -> Result<Option<Vec<u8>>, String> {
     let name = match which {
         "current" => "pointer.json",
@@ -486,6 +527,12 @@ pub fn catalog_store_read_pointer(which: String) -> Result<Option<Vec<u8>>, Stri
     let root = store_root()?;
     ensure_root(&root)?;
     read_pointer_impl(&root, &which)
+}
+
+#[tauri::command]
+pub fn catalog_store_restore_bundled() -> Result<(), String> {
+    let root = store_root()?;
+    restore_bundled_impl(&root)
 }
 
 #[tauri::command]
@@ -639,6 +686,30 @@ mod tests {
         let current = read_pointer_impl(&root, "current").unwrap().unwrap();
         assert!(current == br#"{"v":2}"# || current == br#"{"v":3}"#, "winner's pointer stands");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_store_restore_bundled_writes_the_authoritative_marker() {
+        let root = temp_root("restore");
+        commit_pointer_impl(&root, br#"{"v":1}"#, true, None).unwrap();
+        commit_pointer_impl(&root, br#"{"v":2}"#, true, Some(&sha256_hex(br#"{"v":1}"#))).unwrap();
+        restore_bundled_impl(&root).unwrap();
+        // The marker is the current pointer; the backup is gone.
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), BUNDLED_MARKER);
+        assert!(read_pointer_impl(&root, "previous").unwrap().is_none());
+        // Idempotent: restoring again succeeds and changes nothing.
+        restore_bundled_impl(&root).unwrap();
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), BUNDLED_MARKER);
+        // And the store still chains afterward: a commit assessed
+        // against the marker succeeds and replaces it.
+        commit_pointer_impl(&root, br#"{"v":3}"#, false, Some(&sha256_hex(BUNDLED_MARKER))).unwrap();
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":3}"#);
+        let _ = fs::remove_dir_all(&root);
+        // Restore on a pristine store (no pointers at all) works too.
+        let root2 = temp_root("restore-empty");
+        restore_bundled_impl(&root2).unwrap();
+        assert_eq!(read_pointer_impl(&root2, "current").unwrap().unwrap(), BUNDLED_MARKER);
+        let _ = fs::remove_dir_all(&root2);
     }
 
     #[test]

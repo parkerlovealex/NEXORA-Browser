@@ -2993,6 +2993,7 @@ pub fn run() {
             catalog_store::catalog_store_read_pointer,
             catalog_store::catalog_store_discard,
             catalog_store::catalog_store_list_snapshots,
+            catalog_store::catalog_store_restore_bundled,
         ])
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());

@@ -24,8 +24,16 @@ export interface CatalogStore {
   /** preserveCurrent is the pipeline's verified judgment (Finding B):
    *  true only when the current pointer parses and its snapshot fully
    *  re-verifies — otherwise the store leaves the existing backup
-   *  pointer exactly as it stands. */
-  commitPointer(pointerBytes: Uint8Array, preserveCurrent: boolean): Promise<void>;
+   *  pointer exactly as it stands. expectedCurrentSha256 is the
+   *  optimistic-concurrency guard: the SHA-256 (lowercase hex) of the
+   *  exact current-pointer bytes the judgment was made against, or
+   *  null when no pointer existed; the store refuses the commit,
+   *  writing nothing, if the on-disk pointer no longer matches. */
+  commitPointer(
+    pointerBytes: Uint8Array,
+    preserveCurrent: boolean,
+    expectedCurrentSha256: string | null,
+  ): Promise<void>;
   readPointer(which: "current" | "previous"): Promise<Uint8Array | null>;
   discard(area: CatalogStoreArea, releaseId: string): Promise<void>;
   listSnapshots(): Promise<string[]>;
@@ -50,10 +58,11 @@ export function tauriCatalogStore(): CatalogStore | null {
     async promote(releaseId) {
       await invoke("catalog_store_promote", { releaseId });
     },
-    async commitPointer(pointerBytes, preserveCurrent) {
+    async commitPointer(pointerBytes, preserveCurrent, expectedCurrentSha256) {
       await invoke("catalog_store_commit_pointer", {
         pointer: Array.from(pointerBytes),
         preserveCurrent,
+        expectedCurrentSha256,
       });
     },
     async readPointer(which) {

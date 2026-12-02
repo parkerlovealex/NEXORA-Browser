@@ -219,7 +219,7 @@ export async function stageCatalogUpdate(
     previousReleaseId: assessed.previousReleaseId,
   };
   try {
-    await store.commitPointer(pointerBytes(pointer), assessed.preserveCurrent);
+    await store.commitPointer(pointerBytes(pointer), assessed.preserveCurrent, assessed.expectedCurrentSha256);
   } catch {
     return { status: "rejected", reason: "pointer commit failed" };
   }
@@ -239,29 +239,53 @@ export async function stageCatalogUpdate(
   return { status: "activated", releaseId: pointer.activeReleaseId, releaseSequence: pointer.releaseSequence };
 }
 
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** Finding B assessment (see the call site): returns which existing
- *  pointer, if any, is a fully verified last-known-good. */
+ *  pointer, if any, is a fully verified last-known-good — plus the
+ *  SHA-256 of the exact current-pointer bytes assessed, which the
+ *  store checks again at commit time (optimistic concurrency: if
+ *  the pointer changed after this assessment, the commit is
+ *  refused and the update must be re-attempted, never committed on
+ *  a stale judgment). */
 async function assessPointerState(
   store: CatalogStore,
   slots: readonly CatalogPublicKeySlot[],
-): Promise<{ preserveCurrent: boolean; previousReleaseId: string | null }> {
-  const verifiedId = async (which: "current" | "previous"): Promise<string | null> => {
-    const raw = await store.readPointer(which);
+): Promise<{
+  preserveCurrent: boolean;
+  previousReleaseId: string | null;
+  expectedCurrentSha256: string | null;
+}> {
+  const verifiedId = async (raw: Uint8Array | null): Promise<string | null> => {
     if (!raw) return null;
     const pointer = parsePointer(raw);
     if (!pointer) return null;
     const snapshot = await loadRemoteSnapshot(store, pointer, slots);
     return snapshot ? pointer.activeReleaseId : null;
   };
+  let rawCurrent: Uint8Array | null = null;
   try {
-    const currentId = await verifiedId("current");
-    if (currentId) return { preserveCurrent: true, previousReleaseId: currentId };
-    const backupId = await verifiedId("previous");
-    if (backupId) return { preserveCurrent: false, previousReleaseId: backupId };
+    rawCurrent = await store.readPointer("current");
+  } catch {
+    /* unreadable — treated as no certifiable current pointer */
+  }
+  const expectedCurrentSha256 = rawCurrent ? await sha256Hex(rawCurrent) : null;
+  try {
+    const currentId = await verifiedId(rawCurrent);
+    if (currentId) {
+      return { preserveCurrent: true, previousReleaseId: currentId, expectedCurrentSha256 };
+    }
+    const backupId = await verifiedId(await store.readPointer("previous"));
+    if (backupId) {
+      return { preserveCurrent: false, previousReleaseId: backupId, expectedCurrentSha256 };
+    }
   } catch {
     /* an unreadable store cannot certify any pointer as good */
   }
-  return { preserveCurrent: false, previousReleaseId: null };
+  return { preserveCurrent: false, previousReleaseId: null, expectedCurrentSha256 };
 }
 
 /** Read and fully re-verify the snapshot a pointer names. Any failure

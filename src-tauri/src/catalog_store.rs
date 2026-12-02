@@ -26,6 +26,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 const FILE_NAMES: [&str; 5] = [
     "catalog-manifest.json",
     "catalog-manifest.sig",
@@ -296,7 +304,12 @@ fn promote_impl(root: &Path, id: &str) -> Result<(), String> {
 /// pointer into pointer.previous.json (temp + sync + rename + dir
 /// sync), then write the new pointer the same way. A crash leaves the
 /// old or the new pointer — never a torn one, and never neither.
-fn commit_pointer_impl(root: &Path, bytes: &[u8], preserve_current: bool) -> Result<(), String> {
+fn commit_pointer_impl(
+    root: &Path,
+    bytes: &[u8],
+    preserve_current: bool,
+    expected_current_sha256: Option<&str>,
+) -> Result<(), String> {
     if bytes.is_empty() || bytes.len() > MAX_POINTER_BYTES {
         return err("catalog store: pointer has an invalid size");
     }
@@ -306,21 +319,44 @@ fn commit_pointer_impl(root: &Path, bytes: &[u8], preserve_current: bool) -> Res
     reject_symlink(&current)?;
     reject_symlink(&previous)?;
 
+    // Optimistic concurrency (Finding B follow-up): the caller's
+    // preservation judgment was made against a specific current
+    // pointer, identified by the SHA-256 of its raw bytes (None when
+    // no pointer existed at assessment time). If the pointer on disk
+    // is not exactly the assessed one, refuse the commit BEFORE
+    // writing anything and let the caller re-assess — a stale
+    // judgment must never overwrite a valid backup.
+    let current_bytes = match fs::read(&current) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return err(&format!("catalog store: cannot read current pointer: {e}")),
+    };
+    if current_bytes.is_some() {
+        let md = fs::metadata(&current)
+            .map_err(|e| format!("catalog store: cannot stat current pointer: {e}"))?;
+        if !md.is_file() {
+            return err("catalog store: pointer.json is not a regular file");
+        }
+    }
+    let actual_sha256 = current_bytes.as_deref().map(sha256_hex);
+    if actual_sha256.as_deref() != expected_current_sha256 {
+        return err(
+            "catalog store: pointer changed since assessment; re-assess before committing",
+        );
+    }
+
     // preserve_current is the caller's verified judgment (Phase
     // 5.4.8.3 correction, Finding B): the TypeScript pipeline passes
     // true only when the current pointer parses AND its snapshot
     // fully re-verifies. When the current pointer is corrupt, copying
     // it over the backup would destroy the last-known-good recovery
     // record — so the existing backup is left exactly as it stands.
+    // The bytes preserved are exactly the bytes whose hash matched
+    // the assessment above.
     if preserve_current {
-        if let Ok(md) = fs::metadata(&current) {
-            if !md.is_file() {
-                return err("catalog store: pointer.json is not a regular file");
-            }
-            let old = fs::read(&current)
-                .map_err(|e| format!("catalog store: cannot read current pointer: {e}"))?;
+        if let Some(old) = &current_bytes {
             let tmp = root.join("pointer.previous.json.tmp");
-            write_file_sync(&tmp, &old)?;
+            write_file_sync(&tmp, old)?;
             fs::rename(&tmp, &previous)
                 .map_err(|e| format!("catalog store: cannot preserve previous pointer: {e}"))?;
             sync_dir(root);
@@ -420,9 +456,13 @@ pub fn catalog_store_promote(release_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn catalog_store_commit_pointer(pointer: Vec<u8>, preserve_current: bool) -> Result<(), String> {
+pub fn catalog_store_commit_pointer(
+    pointer: Vec<u8>,
+    preserve_current: bool,
+    expected_current_sha256: Option<String>,
+) -> Result<(), String> {
     let root = store_root()?;
-    commit_pointer_impl(&root, &pointer, preserve_current)
+    commit_pointer_impl(&root, &pointer, preserve_current, expected_current_sha256.as_deref())
 }
 
 #[tauri::command]
@@ -503,13 +543,13 @@ mod tests {
     #[test]
     fn catalog_store_pointer_commit_preserves_previous() {
         let root = temp_root("pointer");
-        commit_pointer_impl(&root, br#"{"v":1}"#, true).unwrap();
+        commit_pointer_impl(&root, br#"{"v":1}"#, true, None).unwrap();
         assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":1}"#);
         assert!(read_pointer_impl(&root, "previous").unwrap().is_none());
-        commit_pointer_impl(&root, br#"{"v":2}"#, true).unwrap();
+        commit_pointer_impl(&root, br#"{"v":2}"#, true, Some(&sha256_hex(br#"{"v":1}"#))).unwrap();
         assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":2}"#);
         assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
-        assert!(commit_pointer_impl(&root, &vec![0u8; MAX_POINTER_BYTES + 1], true).is_err());
+        assert!(commit_pointer_impl(&root, &vec![0u8; MAX_POINTER_BYTES + 1], true, None).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -519,13 +559,37 @@ mod tests {
         // pointer is corrupt, the commit must NOT copy it over the
         // last-known-good backup.
         let root = temp_root("pointer-spare");
-        commit_pointer_impl(&root, br#"{"v":1}"#, true).unwrap();
-        commit_pointer_impl(&root, br#"{"v":2}"#, true).unwrap();
+        commit_pointer_impl(&root, br#"{"v":1}"#, true, None).unwrap();
+        commit_pointer_impl(&root, br#"{"v":2}"#, true, Some(&sha256_hex(br#"{"v":1}"#))).unwrap();
         // Current is now v2, backup is v1. A commit that spares the
         // backup replaces only the current pointer.
-        commit_pointer_impl(&root, br#"{"v":3}"#, false).unwrap();
+        commit_pointer_impl(&root, br#"{"v":3}"#, false, Some(&sha256_hex(br#"{"v":2}"#))).unwrap();
         assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":3}"#);
         assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_store_pointer_commit_rejects_a_stale_assessment() {
+        // Optimistic concurrency: the expected hash pins the exact
+        // pointer bytes the caller assessed. Any divergence — changed
+        // bytes, an unexpected pointer, a vanished pointer — rejects
+        // the commit with NOTHING written.
+        let root = temp_root("pointer-occ");
+        commit_pointer_impl(&root, br#"{"v":1}"#, true, None).unwrap();
+        commit_pointer_impl(&root, br#"{"v":2}"#, true, Some(&sha256_hex(br#"{"v":1}"#))).unwrap();
+        // Current is v2, backup is v1. A commit assessed against v1
+        // (stale) must be refused, leaving both pointers untouched.
+        let stale = commit_pointer_impl(&root, br#"{"v":3}"#, true, Some(&sha256_hex(br#"{"v":1}"#)));
+        assert!(stale.is_err());
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":2}"#);
+        assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
+        // Expecting "no pointer" while one exists is also a mismatch.
+        assert!(commit_pointer_impl(&root, br#"{"v":3}"#, true, None).is_err());
+        // And the correctly assessed commit still succeeds.
+        commit_pointer_impl(&root, br#"{"v":3}"#, true, Some(&sha256_hex(br#"{"v":2}"#))).unwrap();
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":3}"#);
+        assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":2}"#);
         let _ = fs::remove_dir_all(&root);
     }
 

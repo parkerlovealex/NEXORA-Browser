@@ -165,11 +165,20 @@ class MemoryStore implements CatalogStore {
     this.snapshots.set(releaseId, dir);
     this.staging.delete(releaseId);
   }
-  async commitPointer(pointerBytes: Uint8Array, preserveCurrent: boolean): Promise<void> {
+  async commitPointer(
+    pointerBytes: Uint8Array,
+    preserveCurrent: boolean,
+    expectedCurrentSha256: string | null,
+  ): Promise<void> {
     if (this.failAt === "commitPointer") throw new Error("injected pointer failure");
-    // Mirrors the Rust store's Finding B semantics: the current
-    // pointer becomes the backup only when the pipeline certified
-    // it verified-good.
+    // Mirrors the Rust store: the optimistic-concurrency check runs
+    // first and writes nothing on mismatch; then the Finding B
+    // semantics — the current pointer becomes the backup only when
+    // the pipeline certified it verified-good.
+    const actual = this.pointerCurrent ? sha256(this.pointerCurrent) : null;
+    if (actual !== expectedCurrentSha256) {
+      throw new Error("pointer changed since assessment");
+    }
     if (preserveCurrent) this.pointerPrevious = this.pointerCurrent;
     this.pointerCurrent = pointerBytes;
   }
@@ -450,4 +459,43 @@ test("Finding B row 5: a backup naming a corrupted snapshot is rejected", async 
   store.pointerCurrent = new TextEncoder().encode("}{ corrupt");
   const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
   assert.equal(resolved.source, "bundled");
+});
+
+test("Finding B concurrency: a pointer changed after assessment refuses the commit, writing nothing", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  const currentBefore = store.pointerCurrent;
+  const previousBefore = store.pointerPrevious;
+  // A racing writer replaces the current pointer between the
+  // pipeline's assessment and its commit: the wrapper swaps the
+  // stored current pointer at the moment commit is attempted, and
+  // the store's expected-hash check must refuse.
+  class RacingStore extends MemoryStore {
+    override async commitPointer(
+      bytes: Uint8Array,
+      preserve: boolean,
+      expected: string | null,
+    ): Promise<void> {
+      this.pointerCurrent = enc('{"activeReleaseId":"2026.12.20.1","releaseSequence":9,"previousReleaseId":null}');
+      return super.commitPointer(bytes, preserve, expected);
+    }
+  }
+  const racing = new RacingStore(network);
+  racing.snapshots = store.snapshots;
+  racing.pointerCurrent = currentBefore;
+  racing.pointerPrevious = previousBefore;
+  const c = buildCandidate({ releaseId: "2026.12.17.1", releaseSequence: 6, releaseType: "ordinary" });
+  for (const [k, v] of c.network) network.set(k, v);
+  const rc = await stageCatalogUpdate(
+    c.offer,
+    { releaseId: "2026.12.16.1", releaseSequence: 5, source: "remote" },
+    { store: racing, slots: testSlots },
+  );
+  assert.equal(rc.status, "rejected", JSON.stringify(rc));
+  if (rc.status === "rejected") assert.match(rc.reason, /pointer commit failed/);
+  // The racing pointer stands; the backup was NOT overwritten by a
+  // stale judgment, and the candidate was never activated.
+  assert.equal(parsePtr(racing.pointerCurrent)?.activeReleaseId, "2026.12.20.1");
+  assert.deepEqual(racing.pointerPrevious, previousBefore);
 });

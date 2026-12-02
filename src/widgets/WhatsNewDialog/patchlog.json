@@ -3,6 +3,36 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.9",
+      "date": "2026-12-02",
+      "entries": [
+        {
+          "id": "remote-catalog-updates",
+          "title": "Remote Catalog Updates",
+          "lead": "The catalog can now be updated between app releases — every update is signed, verified, and activated only when you choose.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "list",
+              "items": [
+                "Introduced signed remote catalog discovery and verification.",
+                "Added Settings → Catalog for checking and activating catalog updates.",
+                "Added secure catalog staging and integrity verification.",
+                "Added recovery options to roll back to a previous verified remote catalog or restore the bundled catalog.",
+                "Added safeguards to preserve existing profile selections during catalog changes.",
+                "Improved catalog compatibility and release integrity."
+              ]
+            },
+            {
+              "type": "p",
+              "text": "Catalog updates require explicit user activation and take effect after restarting the application."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.8",
       "date": "2026-11-28",
       "entries": [

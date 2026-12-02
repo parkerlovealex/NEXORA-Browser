@@ -108,6 +108,33 @@ test("an objects.githubusercontent.com asset URL is accepted", async () => {
   assert.equal(r.status, "offer", JSON.stringify(r));
 });
 
+test("a release-assets.githubusercontent.com asset URL is accepted (the host real GitHub downloads redirect to)", async () => {
+  const release = goodRelease();
+  release.assets[3].browser_download_url =
+    "https://release-assets.githubusercontent.com/github-production-release-asset/1474578913/7e6ecb3b?sig=abc";
+  const { fetcher } = stubJson(release);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+});
+
+test("release-assets lookalikes are 'none'", async () => {
+  const cases: [string, string][] = [
+    ["suffix lookalike", "https://release-assets.githubusercontent.com.evil.example.com/x/devices.json"],
+    ["prefix lookalike", "https://notrelease-assets.githubusercontent.com/x/devices.json"],
+    ["bare githubusercontent", "https://githubusercontent.com/x/devices.json"],
+    ["explicit port", "https://release-assets.githubusercontent.com:443/x/devices.json"],
+    ["embedded credentials", "https://user@release-assets.githubusercontent.com/x/devices.json"],
+    ["http scheme", "http://release-assets.githubusercontent.com/x/devices.json"],
+  ];
+  for (const [label, url] of cases) {
+    const release = goodRelease();
+    release.assets[3].browser_download_url = url;
+    const { fetcher } = stubJson(release);
+    const r = await discoverCatalogRelease(fetcher);
+    assert.equal(r.status, "none", label);
+  }
+});
+
 test("non-200 responses, network failures and unreadable bodies are 'none'", async () => {
   await expectNone(goodRelease(), { status: 404 });
   await expectNone(goodRelease(), { status: 500 });

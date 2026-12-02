@@ -33,7 +33,16 @@ const FILE_NAMES: [&str; 5] = [
     "devices.json",
     "ua_templates.json",
 ];
-const ASSET_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
+/// The exact hosts a catalog download may touch: the API's github.com
+/// URLs redirect to release-assets.githubusercontent.com (verified
+/// against a real NEXORA-Browser v2.1.8 release asset, 2026-12-02);
+/// objects.githubusercontent.com is the legacy asset host. Exact
+/// matches only — never a wildcard.
+const ASSET_HOSTS: [&str; 3] = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
 const MAX_POINTER_BYTES: usize = 16 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 
@@ -287,7 +296,7 @@ fn promote_impl(root: &Path, id: &str) -> Result<(), String> {
 /// pointer into pointer.previous.json (temp + sync + rename + dir
 /// sync), then write the new pointer the same way. A crash leaves the
 /// old or the new pointer — never a torn one, and never neither.
-fn commit_pointer_impl(root: &Path, bytes: &[u8]) -> Result<(), String> {
+fn commit_pointer_impl(root: &Path, bytes: &[u8], preserve_current: bool) -> Result<(), String> {
     if bytes.is_empty() || bytes.len() > MAX_POINTER_BYTES {
         return err("catalog store: pointer has an invalid size");
     }
@@ -297,17 +306,25 @@ fn commit_pointer_impl(root: &Path, bytes: &[u8]) -> Result<(), String> {
     reject_symlink(&current)?;
     reject_symlink(&previous)?;
 
-    if let Ok(md) = fs::metadata(&current) {
-        if !md.is_file() {
-            return err("catalog store: pointer.json is not a regular file");
+    // preserve_current is the caller's verified judgment (Phase
+    // 5.4.8.3 correction, Finding B): the TypeScript pipeline passes
+    // true only when the current pointer parses AND its snapshot
+    // fully re-verifies. When the current pointer is corrupt, copying
+    // it over the backup would destroy the last-known-good recovery
+    // record — so the existing backup is left exactly as it stands.
+    if preserve_current {
+        if let Ok(md) = fs::metadata(&current) {
+            if !md.is_file() {
+                return err("catalog store: pointer.json is not a regular file");
+            }
+            let old = fs::read(&current)
+                .map_err(|e| format!("catalog store: cannot read current pointer: {e}"))?;
+            let tmp = root.join("pointer.previous.json.tmp");
+            write_file_sync(&tmp, &old)?;
+            fs::rename(&tmp, &previous)
+                .map_err(|e| format!("catalog store: cannot preserve previous pointer: {e}"))?;
+            sync_dir(root);
         }
-        let old = fs::read(&current)
-            .map_err(|e| format!("catalog store: cannot read current pointer: {e}"))?;
-        let tmp = root.join("pointer.previous.json.tmp");
-        write_file_sync(&tmp, &old)?;
-        fs::rename(&tmp, &previous)
-            .map_err(|e| format!("catalog store: cannot preserve previous pointer: {e}"))?;
-        sync_dir(root);
     }
 
     let tmp = root.join("pointer.json.tmp");
@@ -403,9 +420,9 @@ pub fn catalog_store_promote(release_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn catalog_store_commit_pointer(pointer: Vec<u8>) -> Result<(), String> {
+pub fn catalog_store_commit_pointer(pointer: Vec<u8>, preserve_current: bool) -> Result<(), String> {
     let root = store_root()?;
-    commit_pointer_impl(&root, &pointer)
+    commit_pointer_impl(&root, &pointer, preserve_current)
 }
 
 #[tauri::command]
@@ -463,6 +480,15 @@ mod tests {
     fn catalog_store_url_policy() {
         assert!(validate_asset_url("https://github.com/parkerlovealex/NEXORA/releases/download/x/devices.json").is_ok());
         assert!(validate_asset_url("https://objects.githubusercontent.com/asset/123").is_ok());
+        // The host GitHub's release downloads actually redirect to
+        // (verified against the real v2.1.8 release, 2026-12-02).
+        assert!(validate_asset_url("https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?sig=x").is_ok());
+        // Lookalikes of every allowed host stay rejected.
+        assert!(validate_asset_url("https://release-assets.githubusercontent.com.evil.example.com/x").is_err());
+        assert!(validate_asset_url("https://notrelease-assets.githubusercontent.com/x").is_err());
+        assert!(validate_asset_url("https://githubusercontent.com/x").is_err());
+        assert!(validate_asset_url("https://release-assets.githubusercontent.com:443/x").is_err());
+        assert!(validate_asset_url("https://user@release-assets.githubusercontent.com/x").is_err());
         // The default port written explicitly must be rejected even
         // though URL parsers normalize it away.
         assert!(validate_asset_url("https://github.com:443/x").is_err());
@@ -477,13 +503,29 @@ mod tests {
     #[test]
     fn catalog_store_pointer_commit_preserves_previous() {
         let root = temp_root("pointer");
-        commit_pointer_impl(&root, br#"{"v":1}"#).unwrap();
+        commit_pointer_impl(&root, br#"{"v":1}"#, true).unwrap();
         assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":1}"#);
         assert!(read_pointer_impl(&root, "previous").unwrap().is_none());
-        commit_pointer_impl(&root, br#"{"v":2}"#).unwrap();
+        commit_pointer_impl(&root, br#"{"v":2}"#, true).unwrap();
         assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":2}"#);
         assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
-        assert!(commit_pointer_impl(&root, &vec![0u8; MAX_POINTER_BYTES + 1]).is_err());
+        assert!(commit_pointer_impl(&root, &vec![0u8; MAX_POINTER_BYTES + 1], true).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_store_pointer_commit_can_spare_the_backup() {
+        // Finding B: when the caller has established the current
+        // pointer is corrupt, the commit must NOT copy it over the
+        // last-known-good backup.
+        let root = temp_root("pointer-spare");
+        commit_pointer_impl(&root, br#"{"v":1}"#, true).unwrap();
+        commit_pointer_impl(&root, br#"{"v":2}"#, true).unwrap();
+        // Current is now v2, backup is v1. A commit that spares the
+        // backup replaces only the current pointer.
+        commit_pointer_impl(&root, br#"{"v":3}"#, false).unwrap();
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":3}"#);
+        assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -113,11 +113,19 @@ const none = (reason: string): CatalogDiscoveryResult => ({ status: "none", reas
 const TAG_PATTERN = /^catalog-(\d{4}\.\d{2}\.\d{2}\.\d+)$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
-/** Hosts an asset download URL may point at. The API normally returns
- *  github.com URLs (which redirect to objects.githubusercontent.com at
- *  download time); both are permitted, nothing else is. 5.4.8.3 must
- *  repeat this validation independently before downloading. */
-const ASSET_HOSTS = new Set(["github.com", "objects.githubusercontent.com"]);
+/** Hosts an asset download URL may point at. The API returns github.com
+ *  URLs, which redirect at download time to
+ *  release-assets.githubusercontent.com (verified against a real
+ *  NEXORA-Browser v2.1.8 release asset, 2026-12-02, during the
+ *  5.4.8.3 correction round); objects.githubusercontent.com is the
+ *  legacy asset host. These three exact hosts, nothing else — never a
+ *  wildcard. 5.4.8.3 must repeat this validation independently before
+ *  downloading, and the Rust transport re-validates every hop. */
+const ASSET_HOSTS = new Set([
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
 
 export function isValidCatalogAssetUrl(raw: unknown): raw is string {
   if (typeof raw !== "string" || raw === "") return false;

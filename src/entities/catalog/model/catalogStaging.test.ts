@@ -165,9 +165,12 @@ class MemoryStore implements CatalogStore {
     this.snapshots.set(releaseId, dir);
     this.staging.delete(releaseId);
   }
-  async commitPointer(pointerBytes: Uint8Array): Promise<void> {
+  async commitPointer(pointerBytes: Uint8Array, preserveCurrent: boolean): Promise<void> {
     if (this.failAt === "commitPointer") throw new Error("injected pointer failure");
-    this.pointerPrevious = this.pointerCurrent;
+    // Mirrors the Rust store's Finding B semantics: the current
+    // pointer becomes the backup only when the pipeline certified
+    // it verified-good.
+    if (preserveCurrent) this.pointerPrevious = this.pointerCurrent;
     this.pointerCurrent = pointerBytes;
   }
   async readPointer(which: "current" | "previous"): Promise<Uint8Array | null> {
@@ -359,6 +362,92 @@ test("an orphan snapshot without a pointer is never activated by existing", asyn
   const { network, files } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
   const store = new MemoryStore(network);
   store.snapshots.set("2026.12.15.1", new Map(Object.entries(files)));
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
+});
+
+/* ---- Finding B (5.4.8.3 correction round): pointer preservation ---- */
+
+const parsePtr = (bytes: Uint8Array | null): any =>
+  bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+
+async function activateTwo(store: MemoryStore, network: Map<string, Uint8Array>) {
+  const a = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  for (const [k, v] of a.network) network.set(k, v);
+  await stageCatalogUpdate(a.offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  const b = buildCandidate({ releaseId: "2026.12.16.1", releaseSequence: 5, releaseType: "ordinary" });
+  for (const [k, v] of b.network) network.set(k, v);
+  const rb = await stageCatalogUpdate(
+    b.offer,
+    { releaseId: "2026.12.15.1", releaseSequence: 4, source: "remote" },
+    { store, slots: testSlots },
+  );
+  assert.equal(rb.status, "activated", JSON.stringify(rb));
+}
+
+test("Finding B row 1: a valid current pointer is preserved as the backup", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  assert.equal(parsePtr(store.pointerCurrent)?.activeReleaseId, "2026.12.16.1");
+  assert.equal(parsePtr(store.pointerPrevious)?.activeReleaseId, "2026.12.15.1");
+});
+
+test("Finding B row 2: a corrupt current pointer never overwrites the good backup during an update", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  const goodBackup = store.pointerPrevious;
+  assert.ok(goodBackup);
+  // Corrupt the current pointer; the resolver recovers via the backup.
+  store.pointerCurrent = new TextEncoder().encode("}{ corrupt");
+  const recovered = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(recovered.baseline?.releaseId, "2026.12.15.1");
+  // A subsequent update (next sequence over the recovered baseline)
+  // must leave the good backup byte-identical and name it as previous.
+  const c = buildCandidate({ releaseId: "2026.12.17.1", releaseSequence: 5, releaseType: "ordinary" });
+  for (const [k, v] of c.network) network.set(k, v);
+  const rc = await stageCatalogUpdate(
+    c.offer,
+    { releaseId: "2026.12.15.1", releaseSequence: 4, source: "remote" },
+    { store, slots: testSlots },
+  );
+  assert.equal(rc.status, "activated", JSON.stringify(rc));
+  assert.deepEqual(store.pointerPrevious, goodBackup);
+  assert.equal(parsePtr(store.pointerCurrent)?.activeReleaseId, "2026.12.17.1");
+  assert.equal(parsePtr(store.pointerCurrent)?.previousReleaseId, "2026.12.15.1");
+});
+
+test("Finding B row 3: both pointers corrupt falls back to the bundled catalog", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  store.pointerCurrent = new TextEncoder().encode("}{ corrupt");
+  store.pointerPrevious = new TextEncoder().encode("}{ also corrupt");
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
+});
+
+test("Finding B row 4: a backup naming a missing snapshot is rejected", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  store.snapshots.delete("2026.12.15.1"); // the backup's snapshot is gone
+  store.pointerCurrent = new TextEncoder().encode("}{ corrupt");
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
+});
+
+test("Finding B row 5: a backup naming a corrupted snapshot is rejected", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  const dir = store.snapshots.get("2026.12.15.1")!;
+  const devices = dir.get("devices.json")!;
+  const mutated = new Uint8Array(devices);
+  mutated[10] ^= 0xff;
+  dir.set("devices.json", mutated);
+  store.pointerCurrent = new TextEncoder().encode("}{ corrupt");
   const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
   assert.equal(resolved.source, "bundled");
 });

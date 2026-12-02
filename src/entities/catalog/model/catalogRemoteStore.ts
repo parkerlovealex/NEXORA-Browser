@@ -21,7 +21,11 @@ export interface CatalogStore {
   promote(releaseId: string): Promise<void>;
   /** Atomically replace the active pointer, preserving the current
    *  one as the last-known-good backup first. */
-  commitPointer(pointerBytes: Uint8Array): Promise<void>;
+  /** preserveCurrent is the pipeline's verified judgment (Finding B):
+   *  true only when the current pointer parses and its snapshot fully
+   *  re-verifies — otherwise the store leaves the existing backup
+   *  pointer exactly as it stands. */
+  commitPointer(pointerBytes: Uint8Array, preserveCurrent: boolean): Promise<void>;
   readPointer(which: "current" | "previous"): Promise<Uint8Array | null>;
   discard(area: CatalogStoreArea, releaseId: string): Promise<void>;
   listSnapshots(): Promise<string[]>;
@@ -46,8 +50,11 @@ export function tauriCatalogStore(): CatalogStore | null {
     async promote(releaseId) {
       await invoke("catalog_store_promote", { releaseId });
     },
-    async commitPointer(pointerBytes) {
-      await invoke("catalog_store_commit_pointer", { pointer: Array.from(pointerBytes) });
+    async commitPointer(pointerBytes, preserveCurrent) {
+      await invoke("catalog_store_commit_pointer", {
+        pointer: Array.from(pointerBytes),
+        preserveCurrent,
+      });
     },
     async readPointer(which) {
       const v = await invoke<number[] | null>("catalog_store_read_pointer", { which });

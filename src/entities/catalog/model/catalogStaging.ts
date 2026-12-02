@@ -196,7 +196,8 @@ export async function stageCatalogUpdate(
   }
 
   // Step 5 — promotion, then the ordered pointer swap (the Rust store
-  // preserves the previous pointer before replacing the current one).
+  // preserves the previous pointer before replacing the current one
+  // when the pipeline's Finding B assessment says it is verified-good).
   // A failure here leaves at worst an orphan snapshot, which is never
   // activated merely by existing.
   try {
@@ -204,13 +205,21 @@ export async function stageCatalogUpdate(
   } catch {
     return reject("snapshot promotion failed");
   }
+  // Finding B assessment, immediately before the commit: the
+  // current pointer is preserved as the new backup only if it
+  // parses AND its snapshot fully re-verifies. If the current
+  // pointer is corrupt but the existing backup is good, the backup
+  // survives untouched and is named as the new pointer's previous —
+  // a successful update must never destroy the ability to recover
+  // from an older failure.
+  const assessed = await assessPointerState(store, slots);
   const pointer: CatalogPointer = {
     activeReleaseId: offer.catalogReleaseId,
     releaseSequence: manifest.releaseSequence,
-    previousReleaseId: baseline.source === "remote" ? baseline.releaseId : null,
+    previousReleaseId: assessed.previousReleaseId,
   };
   try {
-    await store.commitPointer(pointerBytes(pointer));
+    await store.commitPointer(pointerBytes(pointer), assessed.preserveCurrent);
   } catch {
     return { status: "rejected", reason: "pointer commit failed" };
   }
@@ -228,6 +237,31 @@ export async function stageCatalogUpdate(
   }
 
   return { status: "activated", releaseId: pointer.activeReleaseId, releaseSequence: pointer.releaseSequence };
+}
+
+/** Finding B assessment (see the call site): returns which existing
+ *  pointer, if any, is a fully verified last-known-good. */
+async function assessPointerState(
+  store: CatalogStore,
+  slots: readonly CatalogPublicKeySlot[],
+): Promise<{ preserveCurrent: boolean; previousReleaseId: string | null }> {
+  const verifiedId = async (which: "current" | "previous"): Promise<string | null> => {
+    const raw = await store.readPointer(which);
+    if (!raw) return null;
+    const pointer = parsePointer(raw);
+    if (!pointer) return null;
+    const snapshot = await loadRemoteSnapshot(store, pointer, slots);
+    return snapshot ? pointer.activeReleaseId : null;
+  };
+  try {
+    const currentId = await verifiedId("current");
+    if (currentId) return { preserveCurrent: true, previousReleaseId: currentId };
+    const backupId = await verifiedId("previous");
+    if (backupId) return { preserveCurrent: false, previousReleaseId: backupId };
+  } catch {
+    /* an unreadable store cannot certify any pointer as good */
+  }
+  return { preserveCurrent: false, previousReleaseId: null };
 }
 
 /** Read and fully re-verify the snapshot a pointer names. Any failure

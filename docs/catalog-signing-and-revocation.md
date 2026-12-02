@@ -33,6 +33,30 @@ is stated, not softened.
   authenticated section before installing such a release. An ordinary
   manifest carrying removals is misclassified and rejected.
 
+## Verification rules (as implemented in catalogVerify.ts)
+
+- Parsing is strict: duplicate keys, trailing input, unescaped control
+  characters, unpaired UTF-16 surrogates (escaped or programmatic),
+  and integers outside the safe range (|n| > 2^53 − 1) are all
+  rejected. Parsed objects are null-prototype, so a `__proto__` key is
+  an ordinary property. Integer-valued manifest fields
+  (`releaseSequence`, `schemaVersion`, artifact `sizeBytes` and
+  `schemaVersion`) must additionally be exact, in-range integers.
+- Base64 (the envelope signature, the compiled-in public keys) is
+  canonical: decoding then re-encoding must reproduce the input
+  exactly.
+- Points (the public key, the signature's R) must decode from a
+  canonical encoding (y < p; the x = 0 / sign = 1 form rejected), lie
+  on the curve, not be small-order points, and lie in the prime-order
+  subgroup ([L]P = identity). The scalar S must satisfy S < L.
+- The verification equation is delegated to the platform's WebCrypto
+  Ed25519 where the runtime provides it (probed once at first use);
+  the strictness checks above always run locally first, so acceptance
+  rules are identical on every runtime. Where WebCrypto Ed25519 is
+  absent, a pure-TypeScript implementation held to the same checks and
+  the official RFC 8032 test vectors is used. Any platform error fails
+  closed.
+
 ## Key custody (Karn's decision K-01, Option A)
 
 - The private key exists in exactly two places: as a protected secret

@@ -95,7 +95,9 @@ export function parseStrictJson(text: string): any {
 
   function parseObject(depth: number): any {
     pos++; // {
-    const obj: Record<string, any> = {};
+    // Null-prototype object: a "__proto__" key in the input must become
+    // an ordinary own property, never a prototype mutation.
+    const obj: Record<string, any> = Object.create(null);
     const seen = new Set<string>();
     skipWs();
     if (text[pos] === "}") {
@@ -171,8 +173,24 @@ export function parseStrictJson(text: string): any {
         else if (e === "u") {
           const hex = text.slice(pos + 1, pos + 5);
           if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw err("invalid \\u escape");
-          out += String.fromCharCode(parseInt(hex, 16));
+          const unit = parseInt(hex, 16);
           pos += 4;
+          if (unit >= 0xd800 && unit <= 0xdbff) {
+            // A high surrogate is only valid as half of an escaped pair.
+            if (text[pos + 1] !== "\\" || text[pos + 2] !== "u") {
+              throw err("unpaired high surrogate in string");
+            }
+            const hex2 = text.slice(pos + 3, pos + 7);
+            if (!/^[0-9a-fA-F]{4}$/.test(hex2)) throw err("invalid \\u escape");
+            const low = parseInt(hex2, 16);
+            if (low < 0xdc00 || low > 0xdfff) throw err("unpaired high surrogate in string");
+            out += String.fromCharCode(unit, low);
+            pos += 6;
+          } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+            throw err("unpaired low surrogate in string");
+          } else {
+            out += String.fromCharCode(unit);
+          }
         } else throw err(`invalid escape '\\${e}'`);
         pos++;
         continue;
@@ -203,6 +221,13 @@ export function parseStrictJson(text: string): any {
     }
     const value = Number(text.slice(start, pos));
     if (!Number.isFinite(value)) throw err("number out of range");
+    // An integer the double cannot hold exactly must never enter a
+    // manifest: 9007199254740992 parses and reserializes identically
+    // while already being outside the safe-integer range, so the
+    // canonical byte comparison alone would not catch it.
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      throw err("integer outside the safe range");
+    }
     return value;
   }
 
@@ -227,7 +252,24 @@ export function canonicalizeJson(value: any): string {
     if (!Number.isFinite(value)) throw new Error("canonical JSON: non-finite number");
     return String(value);
   }
-  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "string") {
+    // JSON.stringify emits lone surrogates as \udXXX escapes; a string
+    // containing one has no well-formed canonical form, so refuse it
+    // rather than canonicalize an ill-formed string.
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = value.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) {
+          throw new Error("canonical JSON: unpaired surrogate in string");
+        }
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        throw new Error("canonical JSON: unpaired surrogate in string");
+      }
+    }
+    return JSON.stringify(value);
+  }
   if (Array.isArray(value)) return `[${value.map(canonicalizeJson).join(",")}]`;
   if (typeof value === "object") {
     const keys = Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -332,6 +374,7 @@ function pointDecode(bytes: Uint8Array): ExtPoint | null {
     x = x * SQRT_M1 % FIELD_P;
     if ((x * x - xx + FIELD_P) % FIELD_P !== 0n) return null;
   }
+  if (x === 0n && sign === 1n) return null; // non-canonical: -0 is not 0
   if ((x & 1n) !== sign) x = (FIELD_P - x) % FIELD_P;
   return toExt(x, y);
 }
@@ -358,13 +401,19 @@ function isSmallOrder(point: ExtPoint): boolean {
 }
 
 /** Decode a point for verification duty: the encoding must be canonical
- *  (pointDecode already rejects y >= p), the point must be on the curve,
- *  and it must not be a small-order point. Small-order public keys or R
- *  values would otherwise admit forgeries against the plain verification
- *  equation, so both are refused before any arithmetic is trusted. */
+ *  (pointDecode already rejects y >= p and the x = 0 / sign = 1 form),
+ *  the point must be on the curve, it must not be a small-order point,
+ *  and it must lie in the prime-order subgroup ([L]P = identity). The
+ *  subgroup check is not implied by the small-order check: a point can
+ *  mix a prime-subgroup component with a torsion component, passing
+ *  [8]P != identity while still sitting outside the subgroup. Both
+ *  checks together characterize exactly the prime-order subgroup (the
+ *  identity itself is excluded by the small-order check). */
 function decodeCheckedPoint(bytes: Uint8Array): ExtPoint | null {
   const point = pointDecode(bytes);
   if (point === null || isSmallOrder(point)) return null;
+  const lTimes = scalarMult(point, GROUP_L);
+  if (lTimes.x !== 0n || lTimes.y !== lTimes.z) return null;
   return point;
 }
 
@@ -468,6 +517,10 @@ function decodeBase64Strict(text: string): Uint8Array | null {
     const bin = atob(text);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    // Canonical encoding only: re-encoding the decoded bytes must
+    // reproduce the input exactly (this refuses non-zero trailing bits
+    // in the final character, which atob silently ignores).
+    if (btoa(bin) !== text) return null;
     return out;
   } catch {
     return null;
@@ -565,6 +618,42 @@ export async function verifySignedCatalogManifest(
 
   if (signing.status !== "signed") return fail("manifest signing.status is not 'signed'");
   if (signing.algorithm !== "ed25519") return fail("manifest signing.algorithm is not ed25519");
+
+  // Integer-field schema: the fields the update logic will compare and
+  // order by must be exact integers. (The strict parser already refuses
+  // integers outside the safe range; these checks refuse non-integers,
+  // negatives and missing values in the fields that carry semantics.)
+  const isSafeInt = (v: any): v is number =>
+    typeof v === "number" && Number.isSafeInteger(v);
+  if (typeof manifest.catalogReleaseId !== "string" || manifest.catalogReleaseId === "") {
+    return fail("manifest catalogReleaseId is missing");
+  }
+  if (!isSafeInt(manifest.releaseSequence) || manifest.releaseSequence < 0) {
+    return fail("manifest releaseSequence is not a non-negative safe integer");
+  }
+  if (!isSafeInt(manifest.schemaVersion) || manifest.schemaVersion < 1) {
+    return fail("manifest schemaVersion is not a positive safe integer");
+  }
+  const artifacts = manifest.artifacts;
+  if (artifacts !== undefined && artifacts !== null) {
+    if (typeof artifacts !== "object" || Array.isArray(artifacts)) {
+      return fail("manifest artifacts section is malformed");
+    }
+    for (const entry of Object.values(artifacts as Record<string, any>)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return fail("manifest artifacts section is malformed");
+      }
+      if (entry.sizeBytes !== undefined && (!isSafeInt(entry.sizeBytes) || entry.sizeBytes < 0)) {
+        return fail("artifact sizeBytes is not a non-negative safe integer");
+      }
+      if (
+        entry.schemaVersion !== undefined &&
+        (!isSafeInt(entry.schemaVersion) || entry.schemaVersion < 1)
+      ) {
+        return fail("artifact schemaVersion is not a positive safe integer");
+      }
+    }
+  }
 
   const releaseType = manifest.releaseType;
   if (releaseType !== "ordinary" && releaseType !== "removal-bearing") {

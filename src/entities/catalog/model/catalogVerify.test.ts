@@ -243,7 +243,12 @@ test("strict parser rejects trailing input, leading zeros and duplicate keys", (
   assert.throws(() => parseStrictJson('{"a":01}'), /expected ',' or '}'/);
   assert.throws(() => parseStrictJson('{"a":1,"a":2}'), /duplicate key/);
   assert.throws(() => parseStrictJson("[1,2,]"), /unexpected character/);
-  assert.deepEqual(parseStrictJson('{"a":[1,2.5,"x",null,true]}'), { a: [1, 2.5, "x", null, true] });
+  // Parsed objects are null-prototype by design (see the __proto__
+  // regression test), so compare canonical serializations, not prototypes.
+  assert.equal(
+    canonicalizeJson(parseStrictJson('{"a":[1,2.5,"x",null,true]}')),
+    '{"a":[1,2.5,"x",null,true]}',
+  );
 });
 
 test("canonicalization sorts keys by UTF-16 and serializes numbers per RFC 8785", () => {
@@ -352,15 +357,48 @@ test("strict parser rejects duplicate keys at deeper nesting levels", () => {
 test("a manifest with an unsafe integer (2^53 + 1) is rejected, not silently rounded", async () => {
   const { slots, signManifest, base } = runtimeSetup();
   const m = { ...base(), releaseType: "ordinary" };
-  // Sign the canonical form the runtime produces, then re-serialize the
-  // sequence as 9007199254740993 in the raw bytes: parsing rounds it,
-  // canonicalization reserializes the rounded value, byte-compare fails.
   const { envelopeBytes } = signManifest(m);
   const raw = canonicalizeJson(m).replace('"releaseSequence":9', '"releaseSequence":9007199254740993');
   assert.notEqual(raw, canonicalizeJson(m));
   const r = await verifySignedCatalogManifest(enc(raw), envelopeBytes, slots);
   assert.equal(r.ok, false);
-  if (!r.ok) assert.match(r.error, /not the canonical form/);
+  if (!r.ok) assert.match(r.error, /integer outside the safe range/);
+});
+
+test("an integer at exactly 2^53 is rejected too (it reserializes identically but is unsafe)", async () => {
+  assert.throws(() => parseStrictJson('{"n":9007199254740992}'), /integer outside the safe range/);
+  assert.throws(() => parseStrictJson('{"n":-9007199254740992}'), /integer outside the safe range/);
+  assert.equal(parseStrictJson('{"n":9007199254740991}').n, 9007199254740991);
+  const { slots, signManifest, base } = runtimeSetup();
+  const m = { ...base(), releaseType: "ordinary" };
+  const { envelopeBytes } = signManifest(m);
+  const raw = canonicalizeJson(m).replace('"releaseSequence":9', '"releaseSequence":9007199254740992');
+  const r = await verifySignedCatalogManifest(enc(raw), envelopeBytes, slots);
+  assert.equal(r.ok, false);
+});
+
+test("non-integer or negative values in integer manifest fields are rejected", async () => {
+  const { slots, signManifest, base } = runtimeSetup();
+  for (const patch of [
+    { releaseSequence: 1.5 },
+    { releaseSequence: -1 },
+    { schemaVersion: 0 },
+    { schemaVersion: 2.5 },
+  ]) {
+    const m = { ...base(), releaseType: "ordinary", ...patch };
+    const { manifestBytes, envelopeBytes } = signManifest(m);
+    const r = await verifySignedCatalogManifest(manifestBytes, envelopeBytes, slots);
+    assert.equal(r.ok, false, JSON.stringify(patch));
+  }
+  const badArtifact = {
+    ...base(),
+    releaseType: "ordinary",
+    artifacts: { desktop: { sizeBytes: -5, schemaVersion: 1 } },
+  };
+  const s2 = signManifest(badArtifact);
+  const r2 = await verifySignedCatalogManifest(s2.manifestBytes, s2.envelopeBytes, slots);
+  assert.equal(r2.ok, false);
+  if (!r2.ok) assert.match(r2.error, /sizeBytes/);
 });
 
 test("rotation: a populated slot 2 verifies and reports slot 2; the empty slot never verifies", async () => {
@@ -395,4 +433,136 @@ test("rotation: a populated slot 2 verifies and reports slot 2; the empty slot n
   const notYet = await verifySignedCatalogManifest(enc(canonical), enc(JSON.stringify(envelope)), testSlots);
   assert.equal(notYet.ok, false);
   if (!notYet.ok) assert.match(notYet.error, /untrusted catalog key id/);
+});
+
+/* ---- Correction round 2 (GPT code-level review, 2026-12-02) ---- */
+
+test("__proto__ is an ordinary own property: no prototype pollution, no silent loss", () => {
+  const parsed = parseStrictJson('{"__proto__":{"polluted":1},"a":2}');
+  assert.equal(({} as any).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, "__proto__"), true);
+  assert.equal(canonicalizeJson(parsed), '{"__proto__":{"polluted":1},"a":2}');
+  assert.throws(() => parseStrictJson('{"__proto__":1,"__proto__":2}'), /duplicate key/);
+});
+
+test("unpaired surrogates are rejected; valid pairs are preserved end to end", async () => {
+  assert.throws(() => parseStrictJson('{"a":"\\ud800"}'), /unpaired high surrogate/);
+  assert.throws(() => parseStrictJson('{"a":"\\udc00"}'), /unpaired low surrogate/);
+  assert.throws(() => parseStrictJson('{"a":"\\ud800\\u0041"}'), /unpaired high surrogate/);
+  assert.equal(parseStrictJson('{"a":"\\ud83d\\ude00"}').a, "\u{1f600}");
+  assert.throws(() => canonicalizeJson({ a: "\ud800" }), /unpaired surrogate/);
+  const { slots, signManifest, base } = runtimeSetup();
+  const m = { ...base(), releaseType: "ordinary", catalogReleaseId: "2026.12.15.9-\u{1f600}" };
+  const { manifestBytes, envelopeBytes } = signManifest(m);
+  const r = await verifySignedCatalogManifest(manifestBytes, envelopeBytes, slots);
+  assert.equal(r.ok, true, r.ok ? "" : r.error);
+});
+
+test("the x = 0, sign = 1 encoding is rejected as non-canonical", async () => {
+  const badEncoding = hex("01" + "00".repeat(30) + "80");
+  assert.equal(await verifyEd25519PureTs(badEncoding, new Uint8Array(0), hex(RFC8032[0].sig)), false);
+  assert.equal(await verifyEd25519Signature(badEncoding, new Uint8Array(0), hex(RFC8032[0].sig)), false);
+});
+
+test("a non-canonical base64 signature (non-zero trailing bits) is rejected", async () => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const env = { ...fixtures.ordinary.envelope };
+  const i = env.signature.length - 3; // final data character, before "=="
+  const v = alphabet.indexOf(env.signature[i]);
+  assert.equal(v % 16, 0, "golden signature's final character must be canonical");
+  env.signature = env.signature.slice(0, i) + alphabet[v + 1] + env.signature.slice(i + 1);
+  const r = await verifySignedCatalogManifest(
+    enc(fixtures.ordinary.manifestCanonical),
+    enc(JSON.stringify(env)),
+    testSlots,
+  );
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.match(r.error, /not a 64-byte base64/);
+});
+
+/* Prime-subgroup discrimination test. The contaminated key A = [3]B + T
+ * (T = the order-2 point) is built with independent affine arithmetic
+ * written here from the curve equations. A genuine signature is then
+ * constructed that satisfies the plain verification equation against A
+ * (possible when H(R,A,M) is even, because [H]T then vanishes): the
+ * small-order check alone passes A ([8]A != identity), so only the
+ * [L]P subgroup check can reject it. The control case — the same
+ * construction against the clean key [3]B — must verify, proving the
+ * construction is a real signature and the rejection is the subgroup
+ * check's doing. */
+test("prime-subgroup validation: a torsion-contaminated public key is rejected", async () => {
+  const P = (1n << 255n) - 19n;
+  const D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+  const BX = 15112221349535400772501151409588531511454012693041857206046113283949847762202n;
+  const BY = 46316835694926478169428394003475163141307993866256225615783033603165251855960n;
+  const L = (1n << 252n) + 27742317777372353535851937790883648493n;
+  const inv = (a: bigint): bigint => {
+    let b = ((a % P) + P) % P, e = P - 2n, r = 1n;
+    while (e > 0n) { if (e & 1n) r = r * b % P; b = b * b % P; e >>= 1n; }
+    return r;
+  };
+  type Pt = { x: bigint; y: bigint };
+  const add = (p: Pt, q: Pt): Pt => {
+    const t = D * (p.x * q.x % P) % P * (p.y * q.y % P) % P;
+    return {
+      x: (p.x * q.y + q.x * p.y) % P * inv((1n + t) % P) % P,
+      y: (p.y * q.y + p.x * q.x) % P * inv((1n - t + P) % P) % P,
+    };
+  };
+  const mul = (p: Pt, n: bigint): Pt => {
+    let acc: Pt = { x: 0n, y: 1n };
+    let cur = p;
+    while (n > 0n) { if (n & 1n) acc = add(acc, cur); cur = add(cur, cur); n >>= 1n; }
+    return acc;
+  };
+  const encodePt = (p: Pt): Uint8Array => {
+    const out = new Uint8Array(32);
+    let y = p.y;
+    for (let i = 0; i < 32; i++) { out[i] = Number(y & 255n); y >>= 8n; }
+    if (p.x & 1n) out[31] |= 0x80;
+    return out;
+  };
+  const B: Pt = { x: BX, y: BY };
+  const T: Pt = { x: 0n, y: P - 1n };
+  const aClean = mul(B, 3n);
+  const aMixed = add(aClean, T);
+  // Test-side facts about the contaminated key:
+  assert.notEqual(mul(aMixed, 8n).y, 1n, "[8]A must not be the identity (small-order check passes it)");
+  assert.notEqual(mul(aMixed, L).y, 1n, "[L]A must not be the identity (it is outside the subgroup)");
+  assert.equal(mul(aClean, L).y, 1n, "the clean key is in the subgroup");
+
+  const { createHash } = await import("node:crypto");
+  const R = mul(B, 5n);
+  const rEnc = encodePt(R);
+  const buildSig = (aEnc: Uint8Array, msg: Uint8Array, secret: bigint): Uint8Array => {
+    const hBytes = createHash("sha512").update(Buffer.concat([rEnc, aEnc, msg])).digest();
+    let h = 0n;
+    for (let i = 63; i >= 0; i--) h = (h << 8n) | BigInt(hBytes[i]);
+    h %= L;
+    const s = (5n + h * secret) % L;
+    const sig = new Uint8Array(64);
+    sig.set(rEnc, 0);
+    let sv = s;
+    for (let i = 0; i < 32; i++) { sig[32 + i] = Number(sv & 255n); sv >>= 8n; }
+    return sig;
+  };
+  // Control: clean key verifies with the constructed signature.
+  const msg = new TextEncoder().encode("subgroup-probe");
+  assert.equal(await verifyEd25519PureTs(encodePt(aClean), msg, buildSig(encodePt(aClean), msg, 3n)), true);
+  // Contaminated key: find a message whose H is even ([H]T vanishes), so
+  // the plain equation would accept; the subgroup check must refuse.
+  const aMixedEnc = encodePt(aMixed);
+  let rejected = false;
+  for (let i = 0; i < 64 && !rejected; i++) {
+    const m = new TextEncoder().encode(`subgroup-probe-${i}`);
+    const hBytes = createHash("sha512").update(Buffer.concat([rEnc, aMixedEnc, m])).digest();
+    let h = 0n;
+    for (let j = 63; j >= 0; j--) h = (h << 8n) | BigInt(hBytes[j]);
+    if ((h % L) % 2n !== 0n) continue;
+    const sig = buildSig(aMixedEnc, m, 3n);
+    assert.equal(await verifyEd25519PureTs(aMixedEnc, m, sig), false);
+    assert.equal(await verifyEd25519Signature(aMixedEnc, m, sig), false);
+    rejected = true;
+  }
+  assert.equal(rejected, true, "an even-H probe message must be found within 64 tries");
 });

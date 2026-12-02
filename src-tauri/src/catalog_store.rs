@@ -170,7 +170,7 @@ async fn download_with_policy(
     name: &str,
     start: &str,
     max_bytes: u64,
-    validate: &dyn Fn(&str) -> Result<url::Url, String>,
+    validate: &(dyn Fn(&str) -> Result<url::Url, String> + Send + Sync),
 ) -> Result<u64, String> {
     if !valid_file_name(name) {
         return err("catalog store: unknown file name");

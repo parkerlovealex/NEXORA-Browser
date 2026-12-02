@@ -17,7 +17,7 @@ import { parseStrictJson } from "./catalogVerify.ts";
 export const CATALOG_RELEASES_ENDPOINT =
   "https://api.github.com/repos/parkerlovealex/NEXORA/releases/latest";
 
-const MAX_METADATA_BYTES = 256 * 1024;
+export const MAX_METADATA_BYTES = 256 * 1024;
 
 /** The exact asset set of a catalog release, with size caps in bytes. */
 export const CATALOG_ASSET_CAPS = {
@@ -50,11 +50,47 @@ export type CatalogDiscoveryResult =
 
 /** The minimal response shape discovery needs. The real fetch Response
  *  satisfies it structurally; tests inject stubs, so the suite never
- *  touches the network. */
+ *  touches the network. The body is consumed as a byte stream so the
+ *  size cap can be enforced on bytes actually received, before any
+ *  decoding happens. */
 export interface DiscoveryResponse {
   readonly status: number;
   readonly url?: string;
-  text(): Promise<string>;
+  readonly body: ReadableStream<Uint8Array> | null;
+}
+
+/** Reads a response body incrementally, enforcing the byte cap on
+ *  actual received bytes. The moment the cap is exceeded the stream
+ *  is cancelled and null is returned — an oversized body is never
+ *  fully buffered. */
+async function readBoundedBody(response: DiscoveryResponse): Promise<Uint8Array | null> {
+  if (response.body === null) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value !== undefined && value.byteLength > 0) {
+      total += value.byteLength;
+      if (total > MAX_METADATA_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          // A failed cancel changes nothing: the body is rejected.
+        }
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 export interface DiscoveryRequestInit {
@@ -85,6 +121,17 @@ const ASSET_HOSTS = new Set(["github.com", "objects.githubusercontent.com"]);
 
 function isValidAssetUrl(raw: unknown): raw is string {
   if (typeof raw !== "string" || raw === "") return false;
+  // The WHATWG parser normalizes the default port away — an explicitly
+  // written ":443" comes back as port "" — so the raw authority is
+  // checked as well as the parsed properties: any colon in the
+  // authority means a port (or userinfo, rejected below too) was
+  // written explicitly, and every explicit port is refused.
+  const schemeEnd = raw.indexOf("://");
+  if (schemeEnd === -1) return false;
+  const afterScheme = raw.slice(schemeEnd + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (authority.includes(":")) return false;
   let url: URL;
   try {
     url = new URL(raw);
@@ -127,13 +174,19 @@ export async function discoverCatalogRelease(
     }
   }
 
-  let bodyText: string;
+  let bodyBytes: Uint8Array | null;
   try {
-    bodyText = await response.text();
+    bodyBytes = await readBoundedBody(response);
   } catch {
     return none("discovery response body could not be read");
   }
-  if (bodyText.length > MAX_METADATA_BYTES) return none("discovery metadata is oversized");
+  if (bodyBytes === null) return none("discovery metadata is oversized");
+  let bodyText: string;
+  try {
+    bodyText = new TextDecoder("utf-8", { fatal: true }).decode(bodyBytes);
+  } catch {
+    return none("discovery metadata is not valid UTF-8");
+  }
 
   let release: any;
   try {

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   CATALOG_RELEASES_ENDPOINT,
+  MAX_METADATA_BYTES,
   discoverCatalogRelease,
   type DiscoveryFetcher,
   type DiscoveryResponse,
@@ -31,8 +32,18 @@ function goodRelease(): any {
   };
 }
 
+function streamOf(text: string): ReadableStream<Uint8Array> {
+  const bytes = new TextEncoder().encode(text);
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
 function stubFetcher(
-  body: string | (() => string),
+  body: string | ReadableStream<Uint8Array>,
   opts: { status?: number; url?: string; throwError?: boolean } = {},
 ): { fetcher: DiscoveryFetcher; calls: { url: string; init: any }[] } {
   const calls: { url: string; init: any }[] = [];
@@ -42,7 +53,7 @@ function stubFetcher(
     const response: DiscoveryResponse = {
       status: opts.status ?? 200,
       url: opts.url ?? CATALOG_RELEASES_ENDPOINT,
-      text: async () => (typeof body === "function" ? body() : body),
+      body: typeof body === "string" ? streamOf(body) : body,
     };
     return response;
   };
@@ -186,6 +197,80 @@ test("a malformed digest is 'none'; a well-formed one is retained as metadata", 
 });
 
 test("an oversized metadata body is 'none'", async () => {
-  const { fetcher } = stubFetcher(" ".repeat(256 * 1024 + 1) + "{}");
+  const { fetcher } = stubFetcher(" ".repeat(MAX_METADATA_BYTES + 1) + "{}");
   assert.equal((await discoverCatalogRelease(fetcher)).status, "none");
+});
+
+test("explicit ports are rejected on both hosts, including the normalized-away :443", async () => {
+  const rejected = [
+    "https://github.com:443/parkerlovealex/NEXORA/releases/download/x/devices.json",
+    "https://github.com:444/parkerlovealex/NEXORA/releases/download/x/devices.json",
+    "https://objects.githubusercontent.com:443/github-production-release-asset/123",
+    "https://objects.githubusercontent.com:444/github-production-release-asset/123",
+  ];
+  for (const url of rejected) {
+    const release = goodRelease();
+    release.assets[3].browser_download_url = url;
+    const { fetcher } = stubJson(release);
+    assert.equal((await discoverCatalogRelease(fetcher)).status, "none", url);
+  }
+  // No port at all stays acceptable on both hosts (covered elsewhere
+  // for github.com; here for objects.githubusercontent.com).
+  const ok = goodRelease();
+  ok.assets[3].browser_download_url =
+    "https://objects.githubusercontent.com/github-production-release-asset/123";
+  const { fetcher } = stubJson(ok);
+  assert.equal((await discoverCatalogRelease(fetcher)).status, "offer");
+});
+
+function paddedReleaseBody(padChar: string, targetBytes: number): string {
+  const skeleton = JSON.stringify({ ...goodRelease(), pad: "" });
+  const skeletonBytes = new TextEncoder().encode(skeleton).length;
+  const padUnits = Math.floor((targetBytes - skeletonBytes) / new TextEncoder().encode(padChar).length);
+  const body = JSON.stringify({ ...goodRelease(), pad: padChar.repeat(padUnits) });
+  return body;
+}
+
+test("a metadata body exactly at the byte limit is accepted; one byte over is 'none'", async () => {
+  const atLimit = paddedReleaseBody("x", MAX_METADATA_BYTES);
+  assert.equal(new TextEncoder().encode(atLimit).length, MAX_METADATA_BYTES);
+  const okStub = stubFetcher(atLimit);
+  assert.equal((await discoverCatalogRelease(okStub.fetcher)).status, "offer");
+  const over = paddedReleaseBody("x", MAX_METADATA_BYTES + 1);
+  assert.equal(new TextEncoder().encode(over).length, MAX_METADATA_BYTES + 1);
+  const overStub = stubFetcher(over);
+  assert.equal((await discoverCatalogRelease(overStub.fetcher)).status, "none");
+});
+
+test("a multibyte body under the character limit but over the byte limit is 'none'", async () => {
+  // "é" is one UTF-16 code unit but two UTF-8 bytes: the old
+  // string-length check would have accepted this body.
+  const body = paddedReleaseBody("é", MAX_METADATA_BYTES + 2000);
+  assert.ok(body.length < MAX_METADATA_BYTES, `char length ${body.length}`);
+  assert.ok(new TextEncoder().encode(body).length > MAX_METADATA_BYTES);
+  const { fetcher } = stubFetcher(body);
+  assert.equal((await discoverCatalogRelease(fetcher)).status, "none");
+});
+
+test("a streamed oversized body stops being read when the cap is crossed", async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(64 * 1024);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      if (pulls <= 16) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { fetcher } = stubFetcher(stream);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "none");
+  assert.equal(cancelled, true);
+  // 16 chunks were available; reading stopped shortly after the fifth
+  // (4 × 64 KiB = the cap exactly, the fifth crosses it).
+  assert.ok(pulls < 16, `pulls ${pulls}`);
 });

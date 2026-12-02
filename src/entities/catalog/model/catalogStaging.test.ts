@@ -1,0 +1,364 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { canonicalizeJson } from "./catalogVerify.ts";
+import type { CatalogPublicKeySlot } from "./catalogKeys.ts";
+import type { CatalogDiscoveryResult } from "./catalogDiscovery.ts";
+import type { CatalogStore, CatalogStoreArea } from "./catalogRemoteStore.ts";
+import {
+  expectedCandidateSequence,
+  resolveCatalog,
+  stageCatalogUpdate,
+  type CatalogBaseline,
+} from "./catalogStaging.ts";
+
+/** Phase 5.4.8.3 suite. The pipeline and resolver run against an
+ *  in-memory CatalogStore whose "network" is a URL→bytes map, so the
+ *  whole suite is offline. Candidate snapshots are REAL: the bundled
+ *  catalog's data files with their release IDs rewritten, re-hashed
+ *  into a fresh manifest and signed with a throwaway key injected as
+ *  the trusted slot — so the accepted verifier and the loader's
+ *  validation core judge them exactly as production judges a remote
+ *  release. Acceptance rule: only a perfectly formed ordinary
+ *  next-sequence release activates; everything else leaves the
+ *  pointer and the previously active snapshot untouched. */
+
+const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
+const bundledFile = (name: string): Uint8Array =>
+  new Uint8Array(readFileSync(new URL(`../../../../public/catalog/${name}`, import.meta.url)));
+
+const pair = generateKeyPairSync("ed25519");
+const spki = pair.publicKey.export({ type: "spki", format: "der" });
+const testSlots: CatalogPublicKeySlot[] = [
+  {
+    slot: 1,
+    keyId: "rt-key",
+    publicKeyBase64: Buffer.from(spki).subarray(spki.length - 32).toString("base64"),
+  },
+];
+
+type Offer = Extract<CatalogDiscoveryResult, { status: "offer" }>;
+
+interface CandidateSpec {
+  releaseId: string;
+  releaseSequence: number;
+  releaseType: "ordinary" | "removal-bearing";
+  breakingChanges?: Record<string, string[]>;
+  signWith?: ReturnType<typeof generateKeyPairSync>;
+  tamperDevices?: boolean;
+}
+
+function buildCandidate(spec: CandidateSpec) {
+  const rewrite = (name: string, apply: (json: any) => void): Uint8Array => {
+    const json = JSON.parse(new TextDecoder().decode(bundledFile(name)));
+    apply(json);
+    return enc(JSON.stringify(json));
+  };
+  const desktop = rewrite("desktop-catalog.json", (j) => (j.catalogReleaseId = spec.releaseId));
+  let devices = rewrite("devices.json", (j) => (j.meta.catalogReleaseId = spec.releaseId));
+  const uaTemplates = rewrite("ua_templates.json", (j) => (j.catalogReleaseId = spec.releaseId));
+  if (spec.tamperDevices) {
+    devices = new Uint8Array(devices);
+    devices[100] = devices[100] ^ 0xff;
+  }
+  const bundledManifest = JSON.parse(new TextDecoder().decode(bundledFile("catalog-manifest.json")));
+  const artifact = (file: string, bytes: Uint8Array, from: any) => ({
+    file,
+    dataVersion: from.dataVersion,
+    schemaVersion: from.schemaVersion,
+    sha256: sha256(bytes),
+    sizeBytes: bytes.length,
+  });
+  const manifest: any = {
+    schemaVersion: 1,
+    catalogReleaseId: spec.releaseId,
+    releaseSequence: spec.releaseSequence,
+    releaseType: spec.releaseType,
+    signing: {
+      status: "signed",
+      algorithm: "ed25519",
+      keyId: "rt-key",
+      signature: null,
+      note: "Signed test candidate (Phase 5.4.8.3 suite); the signature travels in the envelope.",
+    },
+    artifacts: {
+      desktop: artifact("desktop-catalog.json", desktop, bundledManifest.artifacts.desktop),
+      devices: artifact("devices.json", devices, bundledManifest.artifacts.devices),
+      uaTemplates: artifact("ua_templates.json", uaTemplates, bundledManifest.artifacts.uaTemplates),
+    },
+  };
+  if (spec.breakingChanges) manifest.breakingChanges = spec.breakingChanges;
+  const canonical = canonicalizeJson(manifest);
+  const msg = Buffer.concat([
+    Buffer.from("nexora-catalog-manifest-v1", "ascii"),
+    Buffer.from([0]),
+    Buffer.from(canonical, "utf8"),
+  ]);
+  const key = spec.signWith ?? pair;
+  const envelope = enc(
+    JSON.stringify({
+      key_id: "rt-key",
+      algorithm: "ed25519",
+      signature: sign(null, msg, key.privateKey).toString("base64"),
+    }),
+  );
+  const files: Record<string, Uint8Array> = {
+    "catalog-manifest.json": enc(canonical),
+    "catalog-manifest.sig": envelope,
+    "desktop-catalog.json": desktop,
+    "devices.json": devices,
+    "ua_templates.json": uaTemplates,
+  };
+  const url = (name: string) =>
+    `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-${spec.releaseId}/${name}`;
+  const offer: Offer = {
+    status: "offer",
+    releaseTag: `catalog-${spec.releaseId}`,
+    catalogReleaseId: spec.releaseId,
+    assets: {
+      manifest: { name: "catalog-manifest.json", sizeBytes: files["catalog-manifest.json"].length, downloadUrl: url("catalog-manifest.json"), digest: null },
+      signature: { name: "catalog-manifest.sig", sizeBytes: files["catalog-manifest.sig"].length, downloadUrl: url("catalog-manifest.sig"), digest: null },
+      desktop: { name: "desktop-catalog.json", sizeBytes: desktop.length, downloadUrl: url("desktop-catalog.json"), digest: null },
+      devices: { name: "devices.json", sizeBytes: devices.length, downloadUrl: url("devices.json"), digest: null },
+      uaTemplates: { name: "ua_templates.json", sizeBytes: uaTemplates.length, downloadUrl: url("ua_templates.json"), digest: null },
+    },
+  };
+  const network = new Map<string, Uint8Array>(
+    Object.entries(files).map(([name, bytes]) => [url(name), bytes]),
+  );
+  return { offer, files, network };
+}
+
+class MemoryStore implements CatalogStore {
+  staging = new Map<string, Map<string, Uint8Array>>();
+  snapshots = new Map<string, Map<string, Uint8Array>>();
+  pointerCurrent: Uint8Array | null = null;
+  pointerPrevious: Uint8Array | null = null;
+  downloads = 0;
+  failAt: "promote" | "commitPointer" | null = null;
+  private network: Map<string, Uint8Array>;
+  constructor(network: Map<string, Uint8Array>) {
+    this.network = network;
+  }
+  async download(releaseId: string, fileName: string, url: string, maxBytes: number): Promise<number> {
+    this.downloads += 1;
+    const bytes = this.network.get(url);
+    if (bytes === undefined) throw new Error("network 404");
+    if (bytes.length > maxBytes) throw new Error("over cap");
+    if (!this.staging.has(releaseId)) this.staging.set(releaseId, new Map());
+    this.staging.get(releaseId)!.set(fileName, bytes);
+    return bytes.length;
+  }
+  async readFile(area: CatalogStoreArea, releaseId: string, fileName: string): Promise<Uint8Array> {
+    const dir = (area === "staging" ? this.staging : this.snapshots).get(releaseId);
+    const bytes = dir?.get(fileName);
+    if (bytes === undefined) throw new Error("missing file");
+    return bytes;
+  }
+  async promote(releaseId: string): Promise<void> {
+    if (this.failAt === "promote") throw new Error("injected promote failure");
+    const dir = this.staging.get(releaseId);
+    if (dir === undefined) throw new Error("no staging");
+    if (this.snapshots.has(releaseId)) throw new Error("snapshot exists");
+    this.snapshots.set(releaseId, dir);
+    this.staging.delete(releaseId);
+  }
+  async commitPointer(pointerBytes: Uint8Array): Promise<void> {
+    if (this.failAt === "commitPointer") throw new Error("injected pointer failure");
+    this.pointerPrevious = this.pointerCurrent;
+    this.pointerCurrent = pointerBytes;
+  }
+  async readPointer(which: "current" | "previous"): Promise<Uint8Array | null> {
+    return which === "current" ? this.pointerCurrent : this.pointerPrevious;
+  }
+  async discard(area: CatalogStoreArea, releaseId: string): Promise<void> {
+    (area === "staging" ? this.staging : this.snapshots).delete(releaseId);
+  }
+  async listSnapshots(): Promise<string[]> {
+    return [...this.snapshots.keys()].sort();
+  }
+}
+
+const BUNDLED_BASELINE: CatalogBaseline = {
+  releaseId: "2026.11.28.3",
+  releaseSequence: 3,
+  source: "bundled",
+};
+const bundledStub = async () =>
+  ({ ok: true, snapshot: { releaseId: "2026.11.28.3", releaseSequence: 3 } }) as any;
+
+test("expectedCandidateSequence encodes the release rules", () => {
+  assert.equal(expectedCandidateSequence("ordinary", 3), 4);
+  assert.equal(expectedCandidateSequence("removal-bearing", 3), 100);
+  assert.equal(expectedCandidateSequence("removal-bearing", 100), 200);
+  assert.equal(expectedCandidateSequence("removal-bearing", 250), 300);
+});
+
+test("a perfectly formed ordinary next release activates for the next launch", async () => {
+  const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.deepEqual(r, { status: "activated", releaseId: "2026.12.15.1", releaseSequence: 4 });
+  assert.deepEqual(await store.listSnapshots(), ["2026.12.15.1"]);
+  assert.equal(store.staging.size, 0);
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "remote");
+  assert.equal(resolved.result.ok, true);
+  assert.deepEqual(resolved.baseline, { releaseId: "2026.12.15.1", releaseSequence: 4, source: "remote" });
+});
+
+test("a second activation chains the pointer and garbage-collects older snapshots", async () => {
+  const first = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const network = new Map(first.network);
+  const store = new MemoryStore(network);
+  await stageCatalogUpdate(first.offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  // An unrelated old snapshot that GC must remove after the next commit.
+  store.snapshots.set("2026.12.01.1", new Map());
+  const second = buildCandidate({ releaseId: "2026.12.16.1", releaseSequence: 5, releaseType: "ordinary" });
+  for (const [k, v] of second.network) network.set(k, v);
+  const r = await stageCatalogUpdate(
+    second.offer,
+    { releaseId: "2026.12.15.1", releaseSequence: 4, source: "remote" },
+    { store, slots: testSlots },
+  );
+  assert.equal(r.status, "activated", JSON.stringify(r));
+  assert.deepEqual(await store.listSnapshots(), ["2026.12.15.1", "2026.12.16.1"]);
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.baseline?.releaseId, "2026.12.16.1");
+});
+
+test("gap, equal and lower sequences are rejected with the pointer untouched", async () => {
+  for (const seq of [3, 5, 2]) {
+    const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: seq, releaseType: "ordinary" });
+    const store = new MemoryStore(network);
+    const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+    assert.equal(r.status, "rejected", `seq ${seq}`);
+    if (r.status === "rejected") assert.match(r.reason, /release sequence/);
+    assert.equal(store.pointerCurrent, null);
+    assert.deepEqual(await store.listSnapshots(), []);
+  }
+});
+
+test("removal-bearing releases fail closed until user confirmation exists", async () => {
+  const bc = { removedDevices: ["galaxy-a52"], removedBrowserVersions: [], removedTemplates: [] };
+  const proper = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 100, releaseType: "removal-bearing", breakingChanges: bc });
+  const store = new MemoryStore(proper.network);
+  const r = await stageCatalogUpdate(proper.offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "rejected");
+  if (r.status === "rejected") assert.match(r.reason, /explicit user confirmation/);
+  assert.equal(store.pointerCurrent, null);
+  // Wrong sequence form for a removal-bearing release: sequence rule bites first.
+  const wrongSeq = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "removal-bearing", breakingChanges: bc });
+  const store2 = new MemoryStore(wrongSeq.network);
+  const r2 = await stageCatalogUpdate(wrongSeq.offer, BUNDLED_BASELINE, { store: store2, slots: testSlots });
+  assert.equal(r2.status, "rejected");
+  if (r2.status === "rejected") assert.match(r2.reason, /release sequence/);
+});
+
+test("tampered data, wrong signer and tag mismatch are all rejected", async () => {
+  const tampered = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary", tamperDevices: true });
+  const s1 = new MemoryStore(tampered.network);
+  const r1 = await stageCatalogUpdate(tampered.offer, BUNDLED_BASELINE, { store: s1, slots: testSlots });
+  assert.equal(r1.status, "rejected", JSON.stringify(r1));
+  assert.equal(s1.pointerCurrent, null);
+
+  const wrongKey = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    signWith: generateKeyPairSync("ed25519"),
+  });
+  const s2 = new MemoryStore(wrongKey.network);
+  const r2 = await stageCatalogUpdate(wrongKey.offer, BUNDLED_BASELINE, { store: s2, slots: testSlots });
+  assert.equal(r2.status, "rejected");
+  if (r2.status === "rejected") assert.match(r2.reason, /signature verification failed/);
+
+  const mismatch = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const badOffer: Offer = { ...mismatch.offer, catalogReleaseId: "2026.12.15.2", releaseTag: "catalog-2026.12.15.2" };
+  const s3 = new MemoryStore(mismatch.network);
+  const r3 = await stageCatalogUpdate(badOffer, BUNDLED_BASELINE, { store: s3, slots: testSlots });
+  assert.equal(r3.status, "rejected");
+  if (r3.status === "rejected") assert.match(r3.reason, /does not match the discovery tag/);
+});
+
+test("an unacceptable asset URL is rejected before any download happens", async () => {
+  const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const evil: Offer = {
+    ...offer,
+    assets: {
+      ...offer.assets,
+      devices: { ...offer.assets.devices, downloadUrl: "https://evil.example.com/devices.json" },
+    },
+  };
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(evil, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "rejected");
+  assert.equal(store.downloads, 0);
+});
+
+test("an oversized manifest download is rejected", async () => {
+  const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  network.set(offer.assets.manifest.downloadUrl, new Uint8Array(64 * 1024 + 1));
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "rejected");
+  if (r.status === "rejected") assert.match(r.reason, /manifest download failed/);
+});
+
+test("fault injection: promote and pointer failures never displace the active catalog", async () => {
+  for (const failAt of ["promote", "commitPointer"] as const) {
+    const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+    const store = new MemoryStore(network);
+    store.failAt = failAt;
+    const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+    assert.equal(r.status, "rejected", failAt);
+    assert.equal(store.pointerCurrent, null, failAt);
+    const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+    assert.equal(resolved.source, "bundled", failAt);
+  }
+});
+
+test("resolver recovery: corrupt current pointer falls back to the last-known-good, then bundled", async () => {
+  const first = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const network = new Map(first.network);
+  const store = new MemoryStore(network);
+  await stageCatalogUpdate(first.offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  const second = buildCandidate({ releaseId: "2026.12.16.1", releaseSequence: 5, releaseType: "ordinary" });
+  for (const [k, v] of second.network) network.set(k, v);
+  await stageCatalogUpdate(
+    second.offer,
+    { releaseId: "2026.12.15.1", releaseSequence: 4, source: "remote" },
+    { store, slots: testSlots },
+  );
+  // Corrupt the current pointer: the backup (first activation) resolves.
+  store.pointerCurrent = enc('{"activeReleaseId":"2026.12.16.1","releaseSequ');
+  const recovered = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(recovered.source, "remote");
+  assert.equal(recovered.baseline?.releaseId, "2026.12.15.1");
+  // Corrupt the backup too: bundled is the final fallback.
+  store.pointerPrevious = enc("garbage");
+  const bundled = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(bundled.source, "bundled");
+  assert.equal(bundled.baseline?.releaseSequence, 3);
+});
+
+test("a snapshot corrupted after activation fails re-verification and falls back", async () => {
+  const { offer, network, files } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const store = new MemoryStore(network);
+  await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  const corrupted = new Uint8Array(files["devices.json"]);
+  corrupted[50] = corrupted[50] ^ 0xff;
+  store.snapshots.get("2026.12.15.1")!.set("devices.json", corrupted);
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
+});
+
+test("an orphan snapshot without a pointer is never activated by existing", async () => {
+  const { network, files } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  const store = new MemoryStore(network);
+  store.snapshots.set("2026.12.15.1", new Map(Object.entries(files)));
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
+});

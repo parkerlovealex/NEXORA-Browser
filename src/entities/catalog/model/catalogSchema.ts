@@ -98,6 +98,11 @@ function majorsEqual(majors: any, major: number | null): boolean {
 /* ------------------------------ manifest ------------------------------ */
 
 const MANIFEST_KEYS = ["schemaVersion", "catalogReleaseId", "releaseSequence", "artifacts", "signing"] as const;
+/** Phase 5.4.8 signed-release metadata: optional top-level fields the
+ *  signing contract adds (the legacy bundled manifest carries neither
+ *  and stays valid byte-for-byte). No other top-level fields exist. */
+const MANIFEST_OPTIONAL_KEYS = ["releaseType", "breakingChanges"] as const;
+const BREAKING_CHANGE_KEYS = ["removedDevices", "removedBrowserVersions", "removedTemplates"] as const;
 const ARTIFACT_KEYS = ["desktop", "devices", "uaTemplates"] as const;
 const ARTIFACT_ENTRY_KEYS = ["dataVersion", "schemaVersion", "file", "sha256", "sizeBytes"] as const;
 const SIGNING_KEYS = ["status", "algorithm", "keyId", "signature", "note"] as const;
@@ -106,7 +111,9 @@ export function validateManifestSchema(raw: any): string | null {
   const bad = (d: string) => schemaError("catalog-manifest.json", d);
   if (!isObj(raw)) return bad("root must be an object");
   if (!hasKeys(raw, MANIFEST_KEYS)) return bad("a required top-level field is missing");
-  if (!hasOnlyKeys(raw, MANIFEST_KEYS)) return bad("an unexpected top-level field is present");
+  if (!hasOnlyKeys(raw, [...MANIFEST_KEYS, ...MANIFEST_OPTIONAL_KEYS])) {
+    return bad("an unexpected top-level field is present");
+  }
   if (raw.schemaVersion !== 1) return bad("schemaVersion must be 1");
   if (!isVersionValue(raw.catalogReleaseId)) return bad("catalogReleaseId must be a YYYY.MM.DD.N version value");
   if (!Number.isInteger(raw.releaseSequence) || raw.releaseSequence < 1) {
@@ -137,6 +144,36 @@ export function validateManifestSchema(raw: any): string | null {
     if (s[k] !== null && typeof s[k] !== "string") return bad(`signing.${k} must be a string or null`);
   }
   if (typeof s.note !== "string") return bad("signing.note must be a string");
+  // Signed-release metadata, held to the same semantic rules the
+  // 5.4.8.1 verifier enforces — the schema and the verifier must
+  // agree, and neither may weaken the other.
+  const isStrArr = (v: any): boolean =>
+    Array.isArray(v) && v.every((x) => typeof x === "string");
+  const rt = raw.releaseType;
+  if (rt !== undefined && rt !== "ordinary" && rt !== "removal-bearing") {
+    return bad('releaseType must be "ordinary" or "removal-bearing"');
+  }
+  const bc = raw.breakingChanges;
+  let removals = 0;
+  if (bc !== undefined) {
+    if (!isObj(bc)) return bad("breakingChanges must be an object");
+    if (!hasOnlyKeys(bc, BREAKING_CHANGE_KEYS)) return bad("breakingChanges has an unexpected field");
+    for (const k of BREAKING_CHANGE_KEYS) {
+      if (bc[k] !== undefined && !isStrArr(bc[k])) {
+        return bad(`breakingChanges.${k} must be an array of strings`);
+      }
+      if (Array.isArray(bc[k])) removals += bc[k].length;
+    }
+  }
+  if (rt === "removal-bearing") {
+    if (!isObj(bc)) return bad("a removal-bearing manifest must carry breakingChanges");
+    for (const k of BREAKING_CHANGE_KEYS) {
+      if (!isStrArr(bc[k])) return bad(`breakingChanges.${k} must be an array of strings`);
+    }
+    if (removals === 0) return bad("a removal-bearing manifest must list at least one removal");
+  } else if (removals > 0) {
+    return bad("an ordinary manifest must not list removals");
+  }
   return null;
 }
 

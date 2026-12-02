@@ -1,0 +1,63 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+/** The TypeScript side of the Rust catalog store (Phase 5.4.8.3).
+ *  The store is a narrow, catalog-only surface: callers name a
+ *  release, a fixed catalog file and an area — never a path — and
+ *  the Rust side confines everything to the app's catalog-store
+ *  directory, validates release IDs itself, and performs the durable
+ *  operations (per-hop validated downloads, promotion, the ordered
+ *  pointer swap). This interface exists so the staging pipeline can
+ *  run against an in-memory store in tests. */
+
+export type CatalogStoreArea = "staging" | "snapshots";
+
+export interface CatalogStore {
+  /** Download one asset into staging under a streamed byte cap;
+   *  resolves with the received byte count. */
+  download(releaseId: string, fileName: string, url: string, maxBytes: number): Promise<number>;
+  readFile(area: CatalogStoreArea, releaseId: string, fileName: string): Promise<Uint8Array>;
+  /** Move a fully verified staging directory into snapshots.
+   *  Refuses when the snapshot already exists. */
+  promote(releaseId: string): Promise<void>;
+  /** Atomically replace the active pointer, preserving the current
+   *  one as the last-known-good backup first. */
+  commitPointer(pointerBytes: Uint8Array): Promise<void>;
+  readPointer(which: "current" | "previous"): Promise<Uint8Array | null>;
+  discard(area: CatalogStoreArea, releaseId: string): Promise<void>;
+  listSnapshots(): Promise<string[]>;
+}
+
+const toBytes = (v: number[] | Uint8Array): Uint8Array =>
+  v instanceof Uint8Array ? v : Uint8Array.from(v);
+
+/** The production store, backed by the Rust catalog-store commands.
+ *  Returns null outside the Tauri app (browser dev, unit tests),
+ *  where remote catalogs simply do not exist and the bundled catalog
+ *  is the only source. */
+export function tauriCatalogStore(): CatalogStore | null {
+  if (!isTauri()) return null;
+  return {
+    async download(releaseId, fileName, url, maxBytes) {
+      return invoke<number>("catalog_store_download", { releaseId, fileName, url, maxBytes });
+    },
+    async readFile(area, releaseId, fileName) {
+      return toBytes(await invoke<number[]>("catalog_store_read_file", { area, releaseId, fileName }));
+    },
+    async promote(releaseId) {
+      await invoke("catalog_store_promote", { releaseId });
+    },
+    async commitPointer(pointerBytes) {
+      await invoke("catalog_store_commit_pointer", { pointer: Array.from(pointerBytes) });
+    },
+    async readPointer(which) {
+      const v = await invoke<number[] | null>("catalog_store_read_pointer", { which });
+      return v === null ? null : toBytes(v);
+    },
+    async discard(area, releaseId) {
+      await invoke("catalog_store_discard", { area, releaseId });
+    },
+    async listSnapshots() {
+      return invoke<string[]>("catalog_store_list_snapshots");
+    },
+  };
+}

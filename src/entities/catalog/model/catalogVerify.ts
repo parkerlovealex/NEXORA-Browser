@@ -350,19 +350,40 @@ async function sha512(bytes: Uint8Array): Promise<Uint8Array | null> {
   }
 }
 
-/** RFC 8032 verification: [S]B == R + [H(R,A,M)]A, with S < L and both
- *  encoded points required to decompress. */
-async function ed25519Verify(
-  signature: Uint8Array,
-  message: Uint8Array,
+/** True when the point has small order (1, 2, 4 or 8): eight times the
+ *  point is the identity. Prime-order points never satisfy this. */
+function isSmallOrder(point: ExtPoint): boolean {
+  const p8 = scalarMult(point, 8n);
+  return p8.x === 0n && p8.y === p8.z;
+}
+
+/** Decode a point for verification duty: the encoding must be canonical
+ *  (pointDecode already rejects y >= p), the point must be on the curve,
+ *  and it must not be a small-order point. Small-order public keys or R
+ *  values would otherwise admit forgeries against the plain verification
+ *  equation, so both are refused before any arithmetic is trusted. */
+function decodeCheckedPoint(bytes: Uint8Array): ExtPoint | null {
+  const point = pointDecode(bytes);
+  if (point === null || isSmallOrder(point)) return null;
+  return point;
+}
+
+/** RFC 8032 verification: [S]B == R + [H(R,A,M)]A, with S < L, canonical
+ *  point encodings, and small-order points rejected. This pure
+ *  TypeScript path is the fallback for runtimes without WebCrypto
+ *  Ed25519 and the reference the platform path is cross-checked
+ *  against in the test suite. */
+export async function verifyEd25519PureTs(
   publicKey: Uint8Array,
+  message: Uint8Array,
+  signature: Uint8Array,
 ): Promise<boolean> {
   if (signature.length !== 64 || publicKey.length !== 32) return false;
   const rBytes = signature.subarray(0, 32);
   const s = leInt(signature.subarray(32, 64));
   if (s >= GROUP_L) return false;
-  const aPoint = pointDecode(publicKey);
-  const rPoint = pointDecode(rBytes);
+  const aPoint = decodeCheckedPoint(publicKey);
+  const rPoint = decodeCheckedPoint(rBytes);
   if (aPoint === null || rPoint === null) return false;
   const digestInput = new Uint8Array(32 + 32 + message.length);
   digestInput.set(rBytes, 0);
@@ -377,6 +398,62 @@ async function ed25519Verify(
     (left.x * right.z) % FIELD_P === (right.x * left.z) % FIELD_P &&
     (left.y * right.z) % FIELD_P === (right.y * left.z) % FIELD_P
   );
+}
+
+let webCryptoProbe: Promise<boolean> | null = null;
+
+/** Whether this runtime's WebCrypto implements Ed25519 (probed once,
+ *  with the canonical base-point encoding as a known-valid key). */
+function webCryptoEd25519Available(): Promise<boolean> {
+  webCryptoProbe ??= (async () => {
+    try {
+      if (typeof crypto === "undefined" || !crypto.subtle?.importKey) return false;
+      const probe = new Uint8Array(32).fill(0x66);
+      probe[0] = 0x58;
+      await crypto.subtle.importKey("raw", probe as BufferSource, "Ed25519", false, ["verify"]);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  return webCryptoProbe;
+}
+
+/** The Ed25519 verification entry point. The canonical-encoding and
+ *  small-order checks always run locally first, so strictness is
+ *  identical on every runtime; the verification equation itself is
+ *  delegated to the platform's WebCrypto Ed25519 where the runtime
+ *  provides it (an established, maintained implementation), and falls
+ *  back to verifyEd25519PureTs where it does not. Any platform error
+ *  fails closed. */
+export async function verifyEd25519Signature(
+  publicKey: Uint8Array,
+  message: Uint8Array,
+  signature: Uint8Array,
+): Promise<boolean> {
+  if (publicKey.length !== 32 || signature.length !== 64) return false;
+  if (decodeCheckedPoint(publicKey) === null) return false;
+  if (decodeCheckedPoint(signature.subarray(0, 32)) === null) return false;
+  if (await webCryptoEd25519Available()) {
+    try {
+      const key = await crypto.subtle.importKey(
+        "raw",
+        publicKey as BufferSource,
+        "Ed25519",
+        false,
+        ["verify"],
+      );
+      return await crypto.subtle.verify(
+        "Ed25519",
+        key,
+        signature as BufferSource,
+        message as BufferSource,
+      );
+    } catch {
+      return false;
+    }
+  }
+  return verifyEd25519PureTs(publicKey, message, signature);
 }
 
 /* --------------------------- the verifier ------------------------------ */
@@ -482,7 +559,7 @@ export async function verifySignedCatalogManifest(
   message.set(new TextEncoder().encode(DOMAIN_SEPARATOR), 0);
   message[DOMAIN_SEPARATOR.length] = 0;
   message.set(canonicalBytes, DOMAIN_SEPARATOR.length + 1);
-  if (!(await ed25519Verify(signature, message, publicKey))) {
+  if (!(await verifyEd25519Signature(publicKey, message, signature))) {
     return fail("Ed25519 signature does not verify");
   }
 

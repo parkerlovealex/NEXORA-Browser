@@ -45,9 +45,9 @@ test("WN-02/WN-04 upgrade: the dialog opens on the current release, with its rea
   await expect(dialog).toBeVisible();
   // The newest release in the log is the one shown first.
   await expect(dialog.getByRole("combobox")).toHaveText(expectedPickerLabels[0]);
-  await expect(dialog.getByText("Release integrity")).toBeVisible();
+  await expect(dialog.getByText("Remote Catalog Updates")).toBeVisible();
   await expect(
-    dialog.getByText("Every version declaration has to agree before a release can be published."),
+    dialog.getByText("The catalog can now be updated between app releases — every update is signed, verified, and activated only when you choose."),
   ).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("wn-upgrade-1280x800.png") });
 });
@@ -108,10 +108,10 @@ test("WN-09 release history: the picker lists every release newest-first, and ol
   await dialog.getByRole("combobox").click();
   await expect(page.getByRole("option")).toHaveText(expectedPickerLabels);
   await page.getByRole("option", { name: expectedPickerLabels[1] }).click();
-  await expect(dialog.getByText("A new name")).toBeVisible();
+  await expect(dialog.getByText("Release integrity")).toBeVisible();
   await dialog.getByRole("combobox").click();
   await page.getByRole("option", { name: expectedPickerLabels[2] }).click();
-  await expect(dialog.getByText("Chrome 158", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("A new name")).toBeVisible();
 });
 
 test("the dialog chrome is localized (Russian)", async ({ page }) => {

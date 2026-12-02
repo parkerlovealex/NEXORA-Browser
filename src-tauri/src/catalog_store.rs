@@ -28,6 +28,15 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+/// Process-wide serialization for the pointer commit (Phase 5.4.8.3,
+/// final correction): the optimistic hash check alone cannot stop
+/// two SIMULTANEOUS commits from both passing the comparison before
+/// either writes. The commit's whole critical section — read current
+/// → compare hash → preserve backup → replace pointer → sync — runs
+/// under this lock, which makes the store's single-writer property
+/// enforceable rather than an assumption about callers.
+static POINTER_COMMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -313,6 +322,13 @@ fn commit_pointer_impl(
     if bytes.is_empty() || bytes.len() > MAX_POINTER_BYTES {
         return err("catalog store: pointer has an invalid size");
     }
+    // Held for the entire critical section below (see
+    // POINTER_COMMIT_LOCK). Poison-tolerant: a panicked earlier
+    // commit must not brick every later one — the on-disk write
+    // order, not the lock, is what protects the data.
+    let _commit_guard = POINTER_COMMIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     ensure_root(root)?;
     let current = root.join("pointer.json");
     let previous = root.join("pointer.previous.json");
@@ -590,6 +606,38 @@ mod tests {
         commit_pointer_impl(&root, br#"{"v":3}"#, true, Some(&sha256_hex(br#"{"v":2}"#))).unwrap();
         assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":3}"#);
         assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":2}"#);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_store_simultaneous_commits_cannot_both_pass() {
+        // Two threads commit different pointers, both assessed
+        // against the same current pointer (v1). Serialization plus
+        // the hash check guarantee exactly one wins: the loser
+        // re-reads under the lock, sees the winner's bytes, and is
+        // refused — and the backup ends up as v1 exactly once,
+        // never overwritten by the loser's stale judgment.
+        let root = temp_root("pointer-race");
+        commit_pointer_impl(&root, br#"{"v":1}"#, true, None).unwrap();
+        let expected = sha256_hex(br#"{"v":1}"#);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for v in [br#"{"v":2}"#.to_vec(), br#"{"v":3}"#.to_vec()] {
+            let r = root.clone();
+            let e = expected.clone();
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait(); // release both racers together
+                commit_pointer_impl(&r, &v, true, Some(&e))
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let wins = results.iter().filter(|r| r.is_ok()).count();
+        let losses = results.iter().filter(|r| r.is_err()).count();
+        assert_eq!((wins, losses), (1, 1), "exactly one commit may pass: {results:?}");
+        assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
+        let current = read_pointer_impl(&root, "current").unwrap().unwrap();
+        assert!(current == br#"{"v":2}"# || current == br#"{"v":3}"#, "winner's pointer stands");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -9,6 +9,8 @@ import type { CatalogStore, CatalogStoreArea } from "./catalogRemoteStore.ts";
 import {
   expectedCandidateSequence,
   resolveCatalog,
+  restoreBundledCatalog,
+  rollBackCatalog,
   stageCatalogUpdate,
   type CatalogBaseline,
 } from "./catalogStaging.ts";
@@ -185,6 +187,12 @@ class MemoryStore implements CatalogStore {
   async readPointer(which: "current" | "previous"): Promise<Uint8Array | null> {
     return which === "current" ? this.pointerCurrent : this.pointerPrevious;
   }
+  async restoreBundled(): Promise<void> {
+    // Mirrors the Rust operation: the marker becomes the current
+    // pointer atomically; the backup pointer is removed.
+    this.pointerCurrent = enc('{"source":"bundled"}');
+    this.pointerPrevious = null;
+  }
   async discard(area: CatalogStoreArea, releaseId: string): Promise<void> {
     (area === "staging" ? this.staging : this.snapshots).delete(releaseId);
   }
@@ -253,14 +261,19 @@ test("gap, equal and lower sequences are rejected with the pointer untouched", a
   }
 });
 
-test("removal-bearing releases fail closed until user confirmation exists", async () => {
+test("removal-bearing releases require confirmation, carrying the authenticated removal lists", async () => {
   const bc = { removedDevices: ["galaxy-a52"], removedBrowserVersions: [], removedTemplates: [] };
   const proper = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 100, releaseType: "removal-bearing", breakingChanges: bc });
   const store = new MemoryStore(proper.network);
   const r = await stageCatalogUpdate(proper.offer, BUNDLED_BASELINE, { store, slots: testSlots });
-  assert.equal(r.status, "rejected");
-  if (r.status === "rejected") assert.match(r.reason, /explicit user confirmation/);
+  assert.equal(r.status, "confirmation-required", JSON.stringify(r));
+  if (r.status === "confirmation-required") {
+    assert.equal(r.releaseId, "2026.12.15.1");
+    assert.equal(r.releaseSequence, 100);
+    assert.deepEqual(r.breakingChanges, bc);
+  }
   assert.equal(store.pointerCurrent, null);
+  assert.equal(store.staging.size, 0);
   // Wrong sequence form for a removal-bearing release: sequence rule bites first.
   const wrongSeq = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "removal-bearing", breakingChanges: bc });
   const store2 = new MemoryStore(wrongSeq.network);
@@ -498,4 +511,80 @@ test("Finding B concurrency: a pointer changed after assessment refuses the comm
   // stale judgment, and the candidate was never activated.
   assert.equal(parsePtr(racing.pointerCurrent)?.activeReleaseId, "2026.12.20.1");
   assert.deepEqual(racing.pointerPrevious, previousBefore);
+});
+
+/* ---- Phase 5.4.8.4: confirmation flow, rollback, restore ---- */
+
+test("a confirmed removal-bearing release activates; a changed removal set is refused", async () => {
+  const bc = { removedDevices: ["galaxy-a52"], removedBrowserVersions: [], removedTemplates: ["messenger-android-candidate-1"] };
+  // Confirmed exactly as authenticated (order-insensitive as sets).
+  const ok = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 100, releaseType: "removal-bearing", breakingChanges: bc });
+  const s1 = new MemoryStore(ok.network);
+  const r1 = await stageCatalogUpdate(ok.offer, BUNDLED_BASELINE, {
+    store: s1,
+    slots: testSlots,
+    confirmedBreakingChanges: { removedDevices: ["galaxy-a52"], removedBrowserVersions: [], removedTemplates: ["messenger-android-candidate-1"] },
+  });
+  assert.equal(r1.status, "activated", JSON.stringify(r1));
+  // One substituted entry versus what was confirmed → refusal.
+  const changed = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 100, releaseType: "removal-bearing", breakingChanges: bc });
+  const s2 = new MemoryStore(changed.network);
+  const r2 = await stageCatalogUpdate(changed.offer, BUNDLED_BASELINE, {
+    store: s2,
+    slots: testSlots,
+    confirmedBreakingChanges: { removedDevices: ["galaxy-a52", "pixel-8"], removedBrowserVersions: [], removedTemplates: ["messenger-android-candidate-1"] },
+  });
+  assert.equal(r2.status, "rejected", JSON.stringify(r2));
+  if (r2.status === "rejected") assert.match(r2.reason, /changed since confirmation/);
+  assert.equal(s2.pointerCurrent, null);
+});
+
+test("rollback swaps to the previous verified catalog, and a second rollback swaps back", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  const rb = await rollBackCatalog({ store, slots: testSlots });
+  assert.equal(rb.status, "rolled-back", JSON.stringify(rb));
+  if (rb.status === "rolled-back") assert.equal(rb.releaseId, "2026.12.15.1");
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.baseline?.releaseId, "2026.12.15.1");
+  const rb2 = await rollBackCatalog({ store, slots: testSlots });
+  assert.equal(rb2.status, "rolled-back", JSON.stringify(rb2));
+  if (rb2.status === "rolled-back") assert.equal(rb2.releaseId, "2026.12.16.1");
+});
+
+test("rollback is unavailable without a verified previous catalog", async () => {
+  const store = new MemoryStore(new Map());
+  const rb = await rollBackCatalog({ store, slots: testSlots });
+  assert.equal(rb.status, "unavailable");
+});
+
+test("restore bundled writes the authoritative marker, sweeps snapshots, and later updates still chain", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  const rr = await restoreBundledCatalog({ store });
+  assert.equal(rr.status, "restored", JSON.stringify(rr));
+  assert.deepEqual(await store.listSnapshots(), []);
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
+  // A later ordinary update activates from the bundled baseline,
+  // replacing the marker through the normal assessed commit.
+  const c = buildCandidate({ releaseId: "2026.12.17.1", releaseSequence: 4, releaseType: "ordinary" });
+  for (const [k, v] of c.network) network.set(k, v);
+  const rc = await stageCatalogUpdate(c.offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(rc.status, "activated", JSON.stringify(rc));
+  const after = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(after.baseline?.releaseId, "2026.12.17.1");
+});
+
+test("an authoritative bundled marker makes the resolver ignore a leftover remote backup", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateTwo(store, network);
+  // Simulate interrupted restore cleanup: marker written, backup
+  // pointer and snapshots still on disk.
+  store.pointerCurrent = enc('{"source":"bundled"}');
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
 });

@@ -4,7 +4,11 @@ import {
   type CatalogAssetRole,
   type CatalogDiscoveryResult,
 } from "./catalogDiscovery.ts";
-import { parseStrictJson, verifySignedCatalogManifest } from "./catalogVerify.ts";
+import {
+  parseStrictJson,
+  verifySignedCatalogManifest,
+  type CatalogBreakingChanges,
+} from "./catalogVerify.ts";
 import { CATALOG_PUBLIC_KEY_SLOTS, type CatalogPublicKeySlot } from "./catalogKeys.ts";
 import {
   fetchBundledCatalog,
@@ -39,11 +43,24 @@ export interface CatalogBaseline {
 
 export type StageResult =
   | { status: "activated"; releaseId: string; releaseSequence: number }
+  | {
+      status: "confirmation-required";
+      releaseId: string;
+      releaseSequence: number;
+      breakingChanges: CatalogBreakingChanges;
+    }
   | { status: "rejected"; reason: string };
 
 export interface StageDeps {
   store: CatalogStore;
   slots?: readonly CatalogPublicKeySlot[];
+  /** Phase 5.4.8.4: the removal lists the user explicitly confirmed
+   *  for a removal-bearing release, taken from a prior
+   *  confirmation-required outcome. The pipeline re-verifies the
+   *  manifest on the confirmed run and refuses if the authenticated
+   *  removal sets differ from these in any entry. Absent/null means
+   *  no confirmation has been given. */
+  confirmedBreakingChanges?: CatalogBreakingChanges | null;
 }
 
 /** The shipped slot table is readonly; the verifier only reads it.
@@ -65,16 +82,26 @@ function pointerBytes(pointer: CatalogPointer): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(pointer));
 }
 
-function parsePointer(bytes: Uint8Array): CatalogPointer | null {
+/** What a pointer file can declare: a remote activation (the
+ *  5.4.8.3 shape, unchanged) or the authoritative bundled-state
+ *  marker written by the 5.4.8.4 restore operation (Amendment A:
+ *  {"source":"bundled"} and nothing else). */
+type ParsedPointer =
+  | { kind: "remote"; activeReleaseId: string; releaseSequence: number; previousReleaseId: string | null }
+  | { kind: "bundled" };
+
+function parsePointer(bytes: Uint8Array): ParsedPointer | null {
   try {
     const value = parseStrictJson(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const p = value as Record<string, unknown>;
+    if (p.source === "bundled" && Object.keys(p).length === 1) return { kind: "bundled" };
     if (typeof p.activeReleaseId !== "string" || !RELEASE_ID_PATTERN.test(p.activeReleaseId)) return null;
     if (typeof p.releaseSequence !== "number" || !Number.isSafeInteger(p.releaseSequence) || p.releaseSequence < 0) return null;
     if (p.previousReleaseId !== null && typeof p.previousReleaseId !== "string") return null;
     if (typeof p.previousReleaseId === "string" && !RELEASE_ID_PATTERN.test(p.previousReleaseId)) return null;
     return {
+      kind: "remote",
       activeReleaseId: p.activeReleaseId,
       releaseSequence: p.releaseSequence,
       previousReleaseId: p.previousReleaseId as string | null,
@@ -82,6 +109,24 @@ function parsePointer(bytes: Uint8Array): CatalogPointer | null {
   } catch {
     return null;
   }
+}
+
+/** Removal sets compare as SETS (Phase 5.4.8.4): ordering may be
+ *  normalized, but no entry may be added, removed or substituted. */
+function breakingChangesEqual(
+  a: CatalogBreakingChanges,
+  b: CatalogBreakingChanges,
+): boolean {
+  const sameSet = (x: string[], y: string[]): boolean => {
+    const sx = [...x].sort();
+    const sy = [...y].sort();
+    return sx.length === sy.length && sx.every((v, i) => v === sy[i]);
+  };
+  return (
+    sameSet(a.removedDevices, b.removedDevices) &&
+    sameSet(a.removedBrowserVersions, b.removedBrowserVersions) &&
+    sameSet(a.removedTemplates, b.removedTemplates)
+  );
 }
 
 /** The sequence a candidate must carry, per the established release
@@ -158,11 +203,31 @@ export async function stageCatalogUpdate(
       `release sequence ${manifest.releaseSequence} does not follow ${baseline.releaseSequence} for a ${verified.releaseType} release (expected ${expected})`,
     );
   }
-  // Removal-bearing releases never activate silently: explicit user
-  // confirmation arrives with the 5.4.8.4 UI, so this milestone fails
-  // closed even for a perfectly signed, correctly sequenced one.
+  // Removal-bearing releases never activate silently (5.4.8.4): with
+  // no confirmation on this run, the outcome is confirmation-required
+  // carrying the AUTHENTICATED removal lists, and staging is
+  // discarded — the confirmed run re-downloads and re-verifies
+  // everything. With confirmation, the re-verified removal sets must
+  // equal the confirmed sets exactly; any difference means the
+  // manifest changed and fresh confirmation is required.
   if (verified.releaseType === "removal-bearing") {
-    return reject("removal-bearing release requires explicit user confirmation");
+    const confirmed = deps.confirmedBreakingChanges ?? null;
+    if (confirmed === null) {
+      try {
+        await store.discard("staging", offer.catalogReleaseId);
+      } catch {
+        // Cleanup is best-effort; leftover staging is never read.
+      }
+      return {
+        status: "confirmation-required",
+        releaseId: manifest.catalogReleaseId,
+        releaseSequence: manifest.releaseSequence,
+        breakingChanges: verified.breakingChanges!,
+      };
+    }
+    if (!verified.breakingChanges || !breakingChangesEqual(verified.breakingChanges, confirmed)) {
+      return reject("the removal lists changed since confirmation; fresh confirmation is required");
+    }
   }
 
   // Step 4 — the data files, then the whole-snapshot validation core
@@ -262,7 +327,7 @@ async function assessPointerState(
   const verifiedId = async (raw: Uint8Array | null): Promise<string | null> => {
     if (!raw) return null;
     const pointer = parsePointer(raw);
-    if (!pointer) return null;
+    if (!pointer || pointer.kind !== "remote") return null;
     const snapshot = await loadRemoteSnapshot(store, pointer, slots);
     return snapshot ? pointer.activeReleaseId : null;
   };
@@ -273,6 +338,16 @@ async function assessPointerState(
     /* unreadable — treated as no certifiable current pointer */
   }
   const expectedCurrentSha256 = rawCurrent ? await sha256Hex(rawCurrent) : null;
+  // An authoritative bundled marker as the current pointer settles
+  // the assessment on its own (Amendment A): the user declared the
+  // bundled state, so no remote snapshot is a last-known-good for
+  // this commit, and any leftover backup is not consulted.
+  if (rawCurrent) {
+    const current = parsePointer(rawCurrent);
+    if (current?.kind === "bundled") {
+      return { preserveCurrent: false, previousReleaseId: null, expectedCurrentSha256 };
+    }
+  }
   try {
     const currentId = await verifiedId(rawCurrent);
     if (currentId) {
@@ -293,7 +368,7 @@ async function assessPointerState(
  *  disagreement with the pointer — returns null. */
 async function loadRemoteSnapshot(
   store: CatalogStore,
-  pointer: CatalogPointer,
+  pointer: Extract<ParsedPointer, { kind: "remote" }>,
   slots: readonly CatalogPublicKeySlot[],
 ): Promise<CatalogLoadResult | null> {
   try {
@@ -344,6 +419,15 @@ export async function resolveCatalog(deps: {
         if (raw === null) continue;
         const pointer = parsePointer(raw);
         if (pointer === null) continue;
+        // The bundled-state marker is authoritative (Amendment A):
+        // as the current pointer it ends resolution immediately —
+        // a leftover remote backup is never consulted. (As the
+        // backup it simply means the fallback below, the bundled
+        // catalog, which the loop reaches on its own.)
+        if (pointer.kind === "bundled") {
+          if (which === "current") break;
+          continue;
+        }
         const remote = await loadRemoteSnapshot(deps.store, pointer, slots);
         if (remote !== null && remote.ok) {
           return {
@@ -373,4 +457,83 @@ export async function resolveCatalog(deps: {
       : null,
     source: bundled.ok ? "bundled" : "none",
   };
+}
+
+/* ---- Phase 5.4.8.4: recovery operations (Settings → About Catalog) ---- */
+
+export type RollbackResult =
+  | { status: "rolled-back"; releaseId: string; releaseSequence: number }
+  | { status: "unavailable"; reason: string };
+
+/** Explicit rollback to the previous verified catalog. The backup
+ *  pointer's snapshot is fully re-verified first; the swap itself
+ *  goes through the same assessed, hash-guarded commit as an
+ *  activation, with the currently active release preserved as the
+ *  new backup — so a second rollback undoes the first. Takes effect
+ *  at the next launch (Amendment B); the running session's resolved
+ *  snapshot is never touched. */
+export async function rollBackCatalog(deps: StageDeps): Promise<RollbackResult> {
+  const { store } = deps;
+  const slots = deps.slots ?? CATALOG_PUBLIC_KEY_SLOTS;
+  let rawPrevious: Uint8Array | null = null;
+  try {
+    rawPrevious = await store.readPointer("previous");
+  } catch {
+    /* unreadable */
+  }
+  if (!rawPrevious) return { status: "unavailable", reason: "no previous catalog is recorded" };
+  const previous = parsePointer(rawPrevious);
+  if (!previous || previous.kind !== "remote") {
+    return { status: "unavailable", reason: "no previous catalog is recorded" };
+  }
+  const snapshot = await loadRemoteSnapshot(store, previous, slots);
+  if (!snapshot || !snapshot.ok) {
+    return { status: "unavailable", reason: "the previous catalog failed verification" };
+  }
+  const assessed = await assessPointerState(store, slots);
+  if (!assessed.preserveCurrent) {
+    // Rolling back only makes sense from a verified active remote
+    // catalog; when the current pointer is not verified-good, the
+    // launch resolver already falls back on its own.
+    return { status: "unavailable", reason: "the active catalog is not in a state that can roll back" };
+  }
+  const pointer: CatalogPointer = {
+    activeReleaseId: previous.activeReleaseId,
+    releaseSequence: previous.releaseSequence,
+    previousReleaseId: assessed.previousReleaseId,
+  };
+  try {
+    await store.commitPointer(pointerBytes(pointer), true, assessed.expectedCurrentSha256);
+  } catch {
+    return { status: "unavailable", reason: "the rollback could not be committed" };
+  }
+  return {
+    status: "rolled-back",
+    releaseId: previous.activeReleaseId,
+    releaseSequence: previous.releaseSequence,
+  };
+}
+
+export type RestoreResult = { status: "restored" } | { status: "failed"; reason: string };
+
+/** Restore the bundled catalog (Amendment A): the Rust store writes
+ *  the authoritative bundled-state marker atomically; afterwards the
+ *  stored snapshots are swept (best-effort — leftovers are inert
+ *  orphans the resolver never activates). Takes effect at the next
+ *  launch (Amendment B). */
+export async function restoreBundledCatalog(deps: { store: CatalogStore }): Promise<RestoreResult> {
+  const { store } = deps;
+  try {
+    await store.restoreBundled();
+  } catch {
+    return { status: "failed", reason: "the bundled state could not be written" };
+  }
+  try {
+    for (const id of await store.listSnapshots()) {
+      await store.discard("snapshots", id);
+    }
+  } catch {
+    // Orphans are inert; the marker already governs resolution.
+  }
+  return { status: "restored" };
 }

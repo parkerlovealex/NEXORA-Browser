@@ -21,6 +21,10 @@ export interface CatalogStore {
   promote(releaseId: string): Promise<void>;
   /** Atomically replace the active pointer, preserving the current
    *  one as the last-known-good backup first. */
+  /** Phase 5.4.8.4 (Amendment A): atomically write the authoritative
+   *  bundled-state marker as the current pointer and remove the
+   *  backup pointer, under the store's commit lock. */
+  restoreBundled(): Promise<void>;
   /** preserveCurrent is the pipeline's verified judgment (Finding B):
    *  true only when the current pointer parses and its snapshot fully
    *  re-verifies — otherwise the store leaves the existing backup
@@ -74,6 +78,9 @@ export function tauriCatalogStore(): CatalogStore | null {
     },
     async listSnapshots() {
       return invoke<string[]>("catalog_store_list_snapshots");
+    },
+    async restoreBundled() {
+      await invoke("catalog_store_restore_bundled");
     },
   };
 }

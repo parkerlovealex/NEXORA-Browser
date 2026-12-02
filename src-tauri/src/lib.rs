@@ -16,6 +16,7 @@ mod settings;
 mod store;
 mod sync_bus;
 mod cdp;
+mod catalog_store;
 mod requests;
 mod db;
 mod modguard;
@@ -2985,6 +2986,13 @@ pub fn run() {
             app_quit_confirmed,
             app_quit_cancelled,
             team_sessions,
+            catalog_store::catalog_store_download,
+            catalog_store::catalog_store_read_file,
+            catalog_store::catalog_store_promote,
+            catalog_store::catalog_store_commit_pointer,
+            catalog_store::catalog_store_read_pointer,
+            catalog_store::catalog_store_discard,
+            catalog_store::catalog_store_list_snapshots,
         ])
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());

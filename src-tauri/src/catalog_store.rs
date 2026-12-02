@@ -1,0 +1,582 @@
+//! `catalog_store`: durable storage for remotely delivered catalog
+//! snapshots (Phase 5.4.8.3). A dedicated, narrow command surface —
+//! NOT a generic filesystem API:
+//!
+//!   * Callers never supply paths. Every path is built here from the
+//!     app's config root plus a release ID validated in Rust
+//!     (`NNNN.NN.NN.N`, digits and dots only) and one of five fixed
+//!     catalog file names, so traversal is impossible by construction.
+//!   * All operations stay inside `<config root>/catalog-store/`.
+//!   * Symbolic links and unexpected filesystem objects are rejected
+//!     wherever the store reads, writes or promotes.
+//!   * A verified snapshot directory is never overwritten.
+//!   * Downloads validate every redirect hop against the catalog
+//!     asset URL policy before following it (the webview's fetch
+//!     cannot enforce per-hop policy, so the transport lives here).
+//!   * The pointer swap preserves the last-known-good pointer and
+//!     orders its writes temp-file → sync → rename → directory sync,
+//!     so a crash leaves either the old or the new pointer, never a
+//!     torn one, and recovery information is never destroyed.
+//!
+//! The profile write boundary (`crate::ua_check` in profile saves) is
+//! a separate authority and is not touched by this module.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const FILE_NAMES: [&str; 5] = [
+    "catalog-manifest.json",
+    "catalog-manifest.sig",
+    "desktop-catalog.json",
+    "devices.json",
+    "ua_templates.json",
+];
+const ASSET_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
+const MAX_POINTER_BYTES: usize = 16 * 1024;
+const MAX_REDIRECT_HOPS: usize = 5;
+
+fn err<T>(msg: impl Into<String>) -> Result<T, String> {
+    Err(msg.into())
+}
+
+/// Release IDs are `NNNN.NN.NN.N` (the catalog release ID format):
+/// four dot-separated numeric parts, year exactly four digits, month
+/// and day exactly two, sequence one or more. Anything else — path
+/// separators, dots-only tricks, empty parts — is rejected.
+pub fn valid_release_id(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let lens = [4, 2, 2, 0];
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if lens[i] > 0 && part.len() != lens[i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_file_name(name: &str) -> bool {
+    FILE_NAMES.contains(&name)
+}
+
+/// The catalog asset URL policy, enforced on the initial URL and on
+/// every redirect hop: HTTPS only, an exact host allowlist, no
+/// userinfo, and no explicit port. The port rule inspects the raw
+/// authority because URL parsers normalize the default port away —
+/// an explicitly written ":443" must still be rejected (the same
+/// rule the TypeScript validator applies in catalogDiscovery.ts).
+pub fn validate_asset_url(raw: &str) -> Result<url::Url, String> {
+    let scheme_end = raw.find("://").ok_or("asset URL has no scheme")?;
+    let after_scheme = &raw[scheme_end + 3..];
+    let authority_end = after_scheme
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.contains(':') || authority.contains('@') {
+        return err("asset URL authority must not carry a port or userinfo");
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| "asset URL is not parseable".to_string())?;
+    if parsed.scheme() != "https" {
+        return err("asset URL must be https");
+    }
+    match parsed.host_str() {
+        Some(host) if ASSET_HOSTS.contains(&host) => {}
+        _ => return err("asset URL host is not allowlisted"),
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return err("asset URL must not carry userinfo");
+    }
+    if parsed.port().is_some() {
+        return err("asset URL must not carry an explicit port");
+    }
+    Ok(parsed)
+}
+
+fn store_root() -> Result<PathBuf, String> {
+    Ok(crate::store::config_root()
+        .map_err(|e| e.to_string())?
+        .join("catalog-store"))
+}
+
+/// Reject when `path` exists as a symbolic link; missing is fine.
+fn reject_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(md) if md.file_type().is_symlink() => {
+            err(format!("catalog store: {} is a symbolic link", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Create (when missing) and validate the store's directory skeleton.
+fn ensure_root(root: &Path) -> Result<(), String> {
+    for dir in [root.to_path_buf(), root.join("staging"), root.join("snapshots")] {
+        reject_symlink(&dir)?;
+        fs::create_dir_all(&dir).map_err(|e| format!("catalog store: cannot create {}: {e}", dir.display()))?;
+        reject_symlink(&dir)?;
+        if !dir.is_dir() {
+            return err(format!("catalog store: {} is not a directory", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+fn sync_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(f) = fs::File::open(path) {
+            let _ = f.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn write_file_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut f = fs::File::create(path)
+        .map_err(|e| format!("catalog store: cannot create {}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("catalog store: cannot write {}: {e}", path.display()))?;
+    f.sync_all()
+        .map_err(|e| format!("catalog store: cannot sync {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn area_dir(root: &Path, area: &str, id: &str) -> Result<PathBuf, String> {
+    if area != "staging" && area != "snapshots" {
+        return err("catalog store: unknown area");
+    }
+    if !valid_release_id(id) {
+        return err("catalog store: invalid release id");
+    }
+    Ok(root.join(area).join(id))
+}
+
+/// Download one asset into staging, following redirects manually so
+/// every hop is validated before it is followed. The body is counted
+/// as it arrives and aborted the moment it exceeds `max_bytes`.
+async fn download_with_policy(
+    root: &Path,
+    id: &str,
+    name: &str,
+    start: &str,
+    max_bytes: u64,
+    validate: &dyn Fn(&str) -> Result<url::Url, String>,
+) -> Result<u64, String> {
+    if !valid_file_name(name) {
+        return err("catalog store: unknown file name");
+    }
+    let dir = area_dir(root, "staging", id)?;
+    reject_symlink(&root.join("staging"))?;
+    reject_symlink(&dir)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("catalog store: cannot create staging: {e}"))?;
+    reject_symlink(&dir)?;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("catalog store: cannot build download client: {e}"))?;
+
+    let mut current = validate(start)?;
+    let mut response = None;
+    for _ in 0..=MAX_REDIRECT_HOPS {
+        let resp = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|e| format!("catalog store: download failed: {e}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            response = Some(resp);
+            break;
+        }
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("catalog store: redirect without a Location header")?;
+            let next = current
+                .join(location)
+                .map_err(|_| "catalog store: redirect Location is not a valid URL".to_string())?;
+            current = validate(next.as_str())?;
+            continue;
+        }
+        return err(format!("catalog store: download returned HTTP {status}"));
+    }
+    let mut resp = response.ok_or("catalog store: too many redirects")?;
+
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("catalog store: download read failed: {e}"))?
+    {
+        if buf.len() as u64 + chunk.len() as u64 > max_bytes {
+            return err("catalog store: downloaded asset exceeds its size cap");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    let target = dir.join(name);
+    reject_symlink(&target)?;
+    write_file_sync(&target, &buf)?;
+    Ok(buf.len() as u64)
+}
+
+async fn download_command(
+    root: &Path,
+    id: &str,
+    name: &str,
+    url: &str,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    ensure_root(root)?;
+    download_with_policy(root, id, name, url, max_bytes, &validate_asset_url).await
+}
+
+fn read_file_impl(root: &Path, area: &str, id: &str, name: &str) -> Result<Vec<u8>, String> {
+    if !valid_file_name(name) {
+        return err("catalog store: unknown file name");
+    }
+    let dir = area_dir(root, area, id)?;
+    reject_symlink(&root.join(area))?;
+    reject_symlink(&dir)?;
+    let path = dir.join(name);
+    reject_symlink(&path)?;
+    let md = fs::metadata(&path).map_err(|e| format!("catalog store: cannot stat {}: {e}", path.display()))?;
+    if !md.is_file() {
+        return err("catalog store: expected a regular file");
+    }
+    fs::read(&path).map_err(|e| format!("catalog store: cannot read {}: {e}", path.display()))
+}
+
+fn promote_impl(root: &Path, id: &str) -> Result<(), String> {
+    let staging = area_dir(root, "staging", id)?;
+    let snapshot = area_dir(root, "snapshots", id)?;
+    reject_symlink(&root.join("staging"))?;
+    reject_symlink(&root.join("snapshots"))?;
+    reject_symlink(&staging)?;
+    if !staging.is_dir() {
+        return err("catalog store: no staging directory for this release");
+    }
+    // A verified snapshot is never overwritten: any existing object
+    // at the destination (file, directory or link) refuses promotion.
+    if fs::symlink_metadata(&snapshot).is_ok() {
+        return err("catalog store: snapshot already exists for this release");
+    }
+    fs::rename(&staging, &snapshot)
+        .map_err(|e| format!("catalog store: promotion failed: {e}"))?;
+    sync_dir(&root.join("snapshots"));
+    sync_dir(&root.join("staging"));
+    Ok(())
+}
+
+/// The pointer swap, ordered so recovery information survives a crash
+/// at any point (Phase 5.4.8.3 Amendment B): preserve the current
+/// pointer into pointer.previous.json (temp + sync + rename + dir
+/// sync), then write the new pointer the same way. A crash leaves the
+/// old or the new pointer — never a torn one, and never neither.
+fn commit_pointer_impl(root: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() || bytes.len() > MAX_POINTER_BYTES {
+        return err("catalog store: pointer has an invalid size");
+    }
+    ensure_root(root)?;
+    let current = root.join("pointer.json");
+    let previous = root.join("pointer.previous.json");
+    reject_symlink(&current)?;
+    reject_symlink(&previous)?;
+
+    if let Ok(md) = fs::metadata(&current) {
+        if !md.is_file() {
+            return err("catalog store: pointer.json is not a regular file");
+        }
+        let old = fs::read(&current)
+            .map_err(|e| format!("catalog store: cannot read current pointer: {e}"))?;
+        let tmp = root.join("pointer.previous.json.tmp");
+        write_file_sync(&tmp, &old)?;
+        fs::rename(&tmp, &previous)
+            .map_err(|e| format!("catalog store: cannot preserve previous pointer: {e}"))?;
+        sync_dir(root);
+    }
+
+    let tmp = root.join("pointer.json.tmp");
+    write_file_sync(&tmp, bytes)?;
+    fs::rename(&tmp, &current)
+        .map_err(|e| format!("catalog store: cannot replace pointer: {e}"))?;
+    sync_dir(root);
+    Ok(())
+}
+
+fn read_pointer_impl(root: &Path, which: &str) -> Result<Option<Vec<u8>>, String> {
+    let name = match which {
+        "current" => "pointer.json",
+        "previous" => "pointer.previous.json",
+        _ => return err("catalog store: unknown pointer selector"),
+    };
+    let path = root.join(name);
+    reject_symlink(&path)?;
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => err(format!("catalog store: cannot read pointer: {e}")),
+    }
+}
+
+fn discard_impl(root: &Path, area: &str, id: &str) -> Result<(), String> {
+    let dir = area_dir(root, area, id)?;
+    match fs::symlink_metadata(&dir) {
+        Ok(md) if md.file_type().is_symlink() => {
+            // Remove the link itself, never its target.
+            fs::remove_file(&dir).map_err(|e| format!("catalog store: cannot discard: {e}"))?;
+        }
+        Ok(md) if md.is_dir() => {
+            fs::remove_dir_all(&dir).map_err(|e| format!("catalog store: cannot discard: {e}"))?;
+        }
+        Ok(_) => return err("catalog store: unexpected object in the store"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return err(format!("catalog store: cannot discard: {e}")),
+    }
+    Ok(())
+}
+
+fn list_snapshots_impl(root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join("snapshots");
+    reject_symlink(&dir)?;
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return err(format!("catalog store: cannot list snapshots: {e}")),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("catalog store: cannot list snapshots: {e}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ft = entry.file_type().map_err(|e| format!("catalog store: cannot list: {e}"))?;
+        if ft.is_dir() && !ft.is_symlink() && valid_release_id(&name) {
+            out.push(name);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+// ---- Tauri commands (thin wrappers: resolve the root, delegate) ----
+
+#[tauri::command]
+pub async fn catalog_store_download(
+    release_id: String,
+    file_name: String,
+    url: String,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    let root = store_root()?;
+    download_command(&root, &release_id, &file_name, &url, max_bytes).await
+}
+
+#[tauri::command]
+pub fn catalog_store_read_file(
+    area: String,
+    release_id: String,
+    file_name: String,
+) -> Result<Vec<u8>, String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    read_file_impl(&root, &area, &release_id, &file_name)
+}
+
+#[tauri::command]
+pub fn catalog_store_promote(release_id: String) -> Result<(), String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    promote_impl(&root, &release_id)
+}
+
+#[tauri::command]
+pub fn catalog_store_commit_pointer(pointer: Vec<u8>) -> Result<(), String> {
+    let root = store_root()?;
+    commit_pointer_impl(&root, &pointer)
+}
+
+#[tauri::command]
+pub fn catalog_store_read_pointer(which: String) -> Result<Option<Vec<u8>>, String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    read_pointer_impl(&root, &which)
+}
+
+#[tauri::command]
+pub fn catalog_store_discard(area: String, release_id: String) -> Result<(), String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    discard_impl(&root, &area, &release_id)
+}
+
+#[tauri::command]
+pub fn catalog_store_list_snapshots() -> Result<Vec<String>, String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    list_snapshots_impl(&root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::net::TcpListener;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-catalog-store-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn catalog_store_release_id_validation() {
+        assert!(valid_release_id("2026.12.15.1"));
+        assert!(valid_release_id("2026.11.28.3"));
+        assert!(!valid_release_id("2026.12.15"));
+        assert!(!valid_release_id("2026.12.15.1.2"));
+        assert!(!valid_release_id("../2026.12.15.1"));
+        assert!(!valid_release_id("2026.12.15.1/.."));
+        assert!(!valid_release_id("2026.1.15.1"));
+        assert!(!valid_release_id("abcd.12.15.1"));
+        assert!(!valid_release_id(""));
+        assert!(!valid_release_id("2026.12.15."));
+    }
+
+    #[test]
+    fn catalog_store_url_policy() {
+        assert!(validate_asset_url("https://github.com/parkerlovealex/NEXORA/releases/download/x/devices.json").is_ok());
+        assert!(validate_asset_url("https://objects.githubusercontent.com/asset/123").is_ok());
+        // The default port written explicitly must be rejected even
+        // though URL parsers normalize it away.
+        assert!(validate_asset_url("https://github.com:443/x").is_err());
+        assert!(validate_asset_url("https://github.com:444/x").is_err());
+        assert!(validate_asset_url("https://objects.githubusercontent.com:443/x").is_err());
+        assert!(validate_asset_url("https://user:pass@github.com/x").is_err());
+        assert!(validate_asset_url("http://github.com/x").is_err());
+        assert!(validate_asset_url("https://evil.example.com/x").is_err());
+        assert!(validate_asset_url("https://github.com.evil.example.com/x").is_err());
+    }
+
+    #[test]
+    fn catalog_store_pointer_commit_preserves_previous() {
+        let root = temp_root("pointer");
+        commit_pointer_impl(&root, br#"{"v":1}"#).unwrap();
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":1}"#);
+        assert!(read_pointer_impl(&root, "previous").unwrap().is_none());
+        commit_pointer_impl(&root, br#"{"v":2}"#).unwrap();
+        assert_eq!(read_pointer_impl(&root, "current").unwrap().unwrap(), br#"{"v":2}"#);
+        assert_eq!(read_pointer_impl(&root, "previous").unwrap().unwrap(), br#"{"v":1}"#);
+        assert!(commit_pointer_impl(&root, &vec![0u8; MAX_POINTER_BYTES + 1]).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_store_promote_never_overwrites() {
+        let root = temp_root("promote");
+        ensure_root(&root).unwrap();
+        let staging = root.join("staging").join("2026.12.15.1");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("devices.json"), b"{}").unwrap();
+        promote_impl(&root, "2026.12.15.1").unwrap();
+        assert!(root.join("snapshots").join("2026.12.15.1").join("devices.json").exists());
+        assert_eq!(list_snapshots_impl(&root).unwrap(), vec!["2026.12.15.1".to_string()]);
+        // Second promotion of the same release must refuse.
+        let staging2 = root.join("staging").join("2026.12.15.1");
+        fs::create_dir_all(&staging2).unwrap();
+        assert!(promote_impl(&root, "2026.12.15.1").is_err());
+        discard_impl(&root, "snapshots", "2026.12.15.1").unwrap();
+        assert!(list_snapshots_impl(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_store_symlink_rejected() {
+        let root = temp_root("symlink");
+        ensure_root(&root).unwrap();
+        let outside = temp_root("outside");
+        std::os::unix::fs::symlink(&outside, root.join("snapshots").join("2026.12.15.1")).unwrap();
+        assert!(read_file_impl(&root, "snapshots", "2026.12.15.1", "devices.json").is_err());
+        // Discarding a link removes the link, never its target.
+        discard_impl(&root, "snapshots", "2026.12.15.1").unwrap();
+        assert!(outside.exists());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    /// One-shot loopback HTTP server: serves `/redir` as a 302 to
+    /// `/file` and `/file` as a fixed body. Exercises the redirect
+    /// loop and byte cap with a permissive test policy — the real
+    /// host policy is unit-tested above (loopback cannot be HTTPS).
+    fn serve_once() -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if req.contains("/redir") {
+                    write!(stream, "HTTP/1.1 302 Found\r\nLocation: /file\r\nContent-Length: 0\r\n\r\n").unwrap();
+                } else {
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").unwrap();
+                }
+            }
+        });
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn catalog_store_download_follows_validated_redirect_and_caps() {
+        let (port, server) = serve_once();
+        let root = temp_root("download");
+        ensure_root(&root).unwrap();
+        let permissive = |raw: &str| url::Url::parse(raw).map_err(|_| "bad url".to_string());
+        let url = format!("http://127.0.0.1:{port}/redir");
+        let n = download_with_policy(&root, "2026.12.15.1", "devices.json", &url, 16, &permissive)
+            .await
+            .unwrap();
+        assert_eq!(n, 5);
+        let bytes = read_file_impl(&root, "staging", "2026.12.15.1", "devices.json").unwrap();
+        assert_eq!(bytes, b"hello");
+        drop(server);
+        // A cap below the body size refuses the download (fresh
+        // one-shot server: the first has exited after two requests).
+        let (port2, _server2) = serve_once_caps();
+        let url3 = format!("http://127.0.0.1:{port2}/file");
+        assert!(download_with_policy(&root, "2026.12.15.1", "devices.json", &url3, 4, &permissive)
+            .await
+            .is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn serve_once_caps() -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").unwrap();
+        });
+        (port, handle)
+    }
+}

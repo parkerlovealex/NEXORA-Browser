@@ -66,6 +66,7 @@ export const SETTINGS_TABS: Record<SettingsTab, () => string> = {
   storage: () => t("settings.tabStorage"),
   sync: () => t("settings.tabSync"),
   about: () => t("settings.tabAbout"),
+  catalog: () => t("settings.tabCatalog"),
 };
 export const SETTINGS_TAB_IDS = Object.keys(SETTINGS_TABS) as SettingsTab[];
 

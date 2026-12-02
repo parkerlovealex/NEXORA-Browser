@@ -1,0 +1,161 @@
+import { AlertModal, Button } from "@proxyshard/shardx-ui-kit";
+import { appLocale, useT } from "../../../shared/i18n";
+import { DetailRow, DetailsCard } from "../../../shared/ui/DetailsCard";
+import { useCatalogStore } from "../../../entities/catalog/model/catalogStore";
+
+/** Settings → About Catalog (Phase 5.4.8.4). A pure consumer of the
+ *  catalog store: it displays the resolved state and calls the
+ *  store's actions — no verification, no filesystem work, no second
+ *  activation path lives here. Activation-class actions take effect
+ *  at the next launch (Amendment B): once one succeeds, the section
+ *  reports the pending change and asks for a restart instead of
+ *  pretending the running session changed catalogs. */
+export function CatalogSection() {
+  const t = useT();
+  const baseline = useCatalogStore((s) => s.baseline);
+  const source = useCatalogStore((s) => s.source);
+  const loaded = useCatalogStore((s) => s.loaded);
+  const checkState = useCatalogStore((s) => s.checkState);
+  const checkReason = useCatalogStore((s) => s.checkReason);
+  const offerReleaseId = useCatalogStore((s) => s.offerReleaseId);
+  const lastSuccessfulCheckAt = useCatalogStore((s) => s.lastSuccessfulCheckAt);
+  const confirmation = useCatalogStore((s) => s.confirmation);
+  const pendingChange = useCatalogStore((s) => s.pendingChange);
+  const actionError = useCatalogStore((s) => s.actionError);
+  const checkNow = useCatalogStore((s) => s.checkNow);
+  const activateUpdate = useCatalogStore((s) => s.activateUpdate);
+  const confirmUpdate = useCatalogStore((s) => s.confirmUpdate);
+  const cancelConfirmation = useCatalogStore((s) => s.cancelConfirmation);
+  const rollBack = useCatalogStore((s) => s.rollBack);
+  const restoreBundled = useCatalogStore((s) => s.restoreBundled);
+
+  const busy = checkState === "checking";
+  const locked = pendingChange !== null;
+
+  const statusText =
+    checkState === "checking"
+      ? t("settings.catalog.statusChecking")
+      : checkState === "available"
+        ? t("settings.catalog.statusAvailable", { id: offerReleaseId ?? "" })
+        : checkState === "no-update"
+          ? t("settings.catalog.statusNoUpdate")
+          : checkState === "failed"
+            ? t("settings.catalog.statusFailed")
+            : t("settings.catalog.statusNever");
+
+  const lastCheckText =
+    lastSuccessfulCheckAt === null
+      ? t("settings.catalog.lastCheckNever")
+      : new Intl.DateTimeFormat(appLocale(), { dateStyle: "medium", timeStyle: "short" }).format(
+          new Date(lastSuccessfulCheckAt),
+        );
+
+  const pendingText =
+    pendingChange === null
+      ? null
+      : pendingChange.kind === "activated"
+        ? t("settings.catalog.pendingActivated", { id: pendingChange.releaseId ?? "" })
+        : pendingChange.kind === "rolled-back"
+          ? t("settings.catalog.pendingRolledBack", { id: pendingChange.releaseId ?? "" })
+          : t("settings.catalog.pendingRestored");
+
+  const bc = confirmation?.breakingChanges;
+  const removalSections = bc
+    ? [
+        { label: t("settings.catalog.confirmDevices"), items: bc.removedDevices },
+        { label: t("settings.catalog.confirmBrowsers"), items: bc.removedBrowserVersions },
+        { label: t("settings.catalog.confirmTemplates"), items: bc.removedTemplates },
+      ].filter((s) => s.items.length > 0)
+    : [];
+  const removalLists = bc ? (
+    <span className="flex flex-col gap-2">
+      {removalSections.map((s) => (
+        <span key={s.label} className="flex flex-col gap-0.5">
+          <strong>{s.label}</strong>
+          {s.items.map((item) => (
+            <span key={item}>{item}</span>
+          ))}
+        </span>
+      ))}
+    </span>
+  ) : null;
+
+  return (
+    <div className="flex flex-col gap-[10px]">
+      <DetailsCard id="catalog" title={t("settings.catalog.cardTitle")}>
+        <DetailRow id="catalog-active" label={t("settings.catalog.activeLabel")} copy={baseline ? { value: baseline.releaseId } : undefined}>
+          {loaded && baseline ? baseline.releaseId : "…"}
+        </DetailRow>
+        <DetailRow id="catalog-source" label={t("settings.catalog.sourceLabel")}>
+          {source === "remote"
+            ? t("settings.catalog.sourceRemote")
+            : source === "bundled"
+              ? t("settings.catalog.sourceBundled")
+              : "…"}
+        </DetailRow>
+        <DetailRow id="catalog-sequence" label={t("settings.catalog.sequenceLabel")}>
+          {loaded && baseline ? baseline.releaseSequence : "…"}
+        </DetailRow>
+        <DetailRow id="catalog-status" label={t("settings.catalog.statusLabel")}>
+          <span className={checkState === "available" ? "text-warning-text" : undefined}>{statusText}</span>
+        </DetailRow>
+        <DetailRow id="catalog-last-check" label={t("settings.catalog.lastCheckLabel")}>
+          {lastCheckText}
+        </DetailRow>
+      </DetailsCard>
+
+      {checkReason !== null && <p className="m-0">{checkReason}</p>}
+      {actionError !== null && <p className="m-0 text-warning-text">{actionError}</p>}
+
+      {pendingText !== null ? (
+        <div className="flex flex-col gap-1">
+          <p className="m-0">{pendingText}</p>
+          <p className="m-0">{t("settings.catalog.restartRequired")}</p>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={busy || locked} onClick={() => void checkNow()}>
+            {t("settings.catalog.checkNow")}
+          </Button>
+          {checkState === "available" && offerReleaseId !== null && (
+            <Button variant="primary" disabled={busy || locked} onClick={() => void activateUpdate()}>
+              {t("settings.catalog.activate")}
+            </Button>
+          )}
+          {source === "remote" && (
+            <Button disabled={busy || locked} onClick={() => void rollBack()}>
+              {t("settings.catalog.rollback")}
+            </Button>
+          )}
+          {source === "remote" && (
+            <Button disabled={busy || locked} onClick={() => void restoreBundled()}>
+              {t("settings.catalog.restore")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      <AlertModal
+        open={confirmation !== null}
+        status="warning"
+        title={t("settings.catalog.confirmTitle")}
+        description={
+          <span className="flex flex-col gap-2">
+            <span>
+              {t("settings.catalog.confirmBody", {
+                id: confirmation?.releaseId ?? "",
+                seq: confirmation?.releaseSequence ?? 0,
+              })}
+            </span>
+            {removalLists}
+          </span>
+        }
+        confirmLabel={t("settings.catalog.confirmActivate")}
+        cancelLabel={t("settings.catalog.cancel")}
+        onConfirm={() => void confirmUpdate()}
+        onCancel={cancelConfirmation}
+        onClose={cancelConfirmation}
+      />
+    </div>
+  );
+}

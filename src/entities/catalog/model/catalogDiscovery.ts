@@ -119,7 +119,7 @@ const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
  *  repeat this validation independently before downloading. */
 const ASSET_HOSTS = new Set(["github.com", "objects.githubusercontent.com"]);
 
-function isValidAssetUrl(raw: unknown): raw is string {
+export function isValidCatalogAssetUrl(raw: unknown): raw is string {
   if (typeof raw !== "string" || raw === "") return false;
   // The WHATWG parser normalizes the default port away — an explicitly
   // written ":443" comes back as port "" — so the raw authority is
@@ -236,7 +236,7 @@ export async function discoverCatalogRelease(
     ) {
       return none(`asset ${spec.name} reports an invalid or oversized size`);
     }
-    if (!isValidAssetUrl(asset.browser_download_url)) {
+    if (!isValidCatalogAssetUrl(asset.browser_download_url)) {
       return none(`asset ${spec.name} reports an unacceptable download URL`);
     }
     let digest: string | null = null;

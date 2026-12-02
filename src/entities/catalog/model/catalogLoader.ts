@@ -198,7 +198,14 @@ function declaredSchemaVersion(key: "desktop" | "devices" | "uaTemplates", value
   return Number.isInteger(value.schemaVersion) ? value.schemaVersion : null;
 }
 
-export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise<CatalogLoadResult> {
+/** The validation core (Phase 5.4.8.3 extraction): steps 1–2 of the
+ *  header contract — internal consistency against the manifest's own
+ *  artifact table, cross-file agreement, and canonical schemas. It
+ *  deliberately does NOT apply the build pins (step 3): the bundled
+ *  path adds them in loadCatalogSnapshot, while a remote snapshot's
+ *  authority is its verified signature (Phase 5.4.8.1), whose manifest
+ *  carries the same artifact table this core checks against. */
+export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Promise<CatalogLoadResult> {
   const keys = ["manifest", "desktop", "devices", "uaTemplates"] as const;
   for (const key of keys) {
     if (!files[key] || files[key].length === 0) return fail(`catalog: missing artifact "${key}"`);
@@ -241,22 +248,6 @@ export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise
     if (structureError) return fail(structureError);
   }
 
-  // 3. Build pins: a coherent snapshot of any other release is rejected.
-  if (manifest.releaseId !== CATALOG_RELEASE_ID) {
-    return fail(`catalog: bundled release is "${manifest.releaseId}", expected "${CATALOG_RELEASE_ID}"`);
-  }
-  for (const key of keys) {
-    const pin = PINNED_CATALOG_FILES[key];
-    if (bytes[key].length !== pin.sizeBytes) {
-      return fail(`catalog: ${key} does not match the values pinned in this build`);
-    }
-    const digest = await sha256Hex(bytes[key]);
-    if (digest === null) return fail(`catalog: could not calculate the SHA-256 of ${key}`);
-    if (digest !== pin.sha256) {
-      return fail(`catalog: ${key} does not match the values pinned in this build`);
-    }
-  }
-
   const records = parsed.uaTemplates.records as any[];
   return {
     ok: true,
@@ -290,6 +281,34 @@ export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise
       uaTemplates: parsed.uaTemplates,
     },
   };
+}
+
+/** The bundled path: the validation core plus step 3 of the header
+ *  contract — the build pins. Behavior is exactly what it was before
+ *  the extraction: a coherent snapshot of any other release, or any
+ *  file differing from the pinned values, is rejected whole. */
+export async function loadCatalogSnapshot(files: Partial<CatalogFiles>): Promise<CatalogLoadResult> {
+  const validated = await validateCatalogSnapshot(files);
+  if (!validated.ok) return validated;
+  const bytes = files as CatalogFiles;
+  const keys = ["manifest", "desktop", "devices", "uaTemplates"] as const;
+  if (validated.snapshot.releaseId !== CATALOG_RELEASE_ID) {
+    return fail(
+      `catalog: bundled release is "${validated.snapshot.releaseId}", expected "${CATALOG_RELEASE_ID}"`,
+    );
+  }
+  for (const key of keys) {
+    const pin = PINNED_CATALOG_FILES[key];
+    if (bytes[key].length !== pin.sizeBytes) {
+      return fail(`catalog: ${key} does not match the values pinned in this build`);
+    }
+    const digest = await sha256Hex(bytes[key]);
+    if (digest === null) return fail(`catalog: could not calculate the SHA-256 of ${key}`);
+    if (digest !== pin.sha256) {
+      return fail(`catalog: ${key} does not match the values pinned in this build`);
+    }
+  }
+  return validated;
 }
 
 /** Fetch the bundled snapshot from the app's own packaged files (same-origin,

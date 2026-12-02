@@ -1,0 +1,90 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  AUTO_CHECK_INTERVAL_MS,
+  mapDiscoveryToCheck,
+  readCheckPrefs,
+  shouldAutoCheck,
+  writeCheckPrefs,
+} from "./catalogStore.ts";
+import type { CatalogDiscoveryResult } from "./catalogDiscovery.ts";
+
+/** Phase 5.4.8.4 store-slice logic: check bookkeeping (Amendment D),
+ *  the startup throttle, and the discovery-outcome mapping
+ *  (Amendments C + E). Pure functions only — the store actions
+ *  themselves delegate to the pipeline, which has its own suite. */
+
+class MemStorage {
+  map = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.map.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.map.set(k, v);
+  }
+}
+
+test("check prefs round-trip, and corrupt stored values read as never-checked", () => {
+  const s = new MemStorage();
+  assert.deepEqual(readCheckPrefs(s), { lastAttemptAt: null, lastSuccessfulCheckAt: null });
+  writeCheckPrefs({ lastAttemptAt: 1000, lastSuccessfulCheckAt: 900 }, s);
+  assert.deepEqual(readCheckPrefs(s), { lastAttemptAt: 1000, lastSuccessfulCheckAt: 900 });
+  s.map.set("nexora-catalog-check", "{not json");
+  assert.deepEqual(readCheckPrefs(s), { lastAttemptAt: null, lastSuccessfulCheckAt: null });
+  s.map.set("nexora-catalog-check", JSON.stringify({ lastAttemptAt: "soon", lastSuccessfulCheckAt: -5 }));
+  assert.deepEqual(readCheckPrefs(s), { lastAttemptAt: null, lastSuccessfulCheckAt: null });
+  assert.deepEqual(readCheckPrefs(null), { lastAttemptAt: null, lastSuccessfulCheckAt: null });
+});
+
+test("the startup throttle is driven by the last ATTEMPT, success or failure (Amendment D)", () => {
+  const now = 10 * AUTO_CHECK_INTERVAL_MS;
+  assert.equal(shouldAutoCheck(now, { lastAttemptAt: null, lastSuccessfulCheckAt: null }), true);
+  assert.equal(shouldAutoCheck(now, { lastAttemptAt: now - 1000, lastSuccessfulCheckAt: null }), false);
+  assert.equal(
+    shouldAutoCheck(now, { lastAttemptAt: now - AUTO_CHECK_INTERVAL_MS, lastSuccessfulCheckAt: null }),
+    true,
+  );
+  assert.equal(
+    shouldAutoCheck(now, { lastAttemptAt: now - AUTO_CHECK_INTERVAL_MS - 1, lastSuccessfulCheckAt: now }),
+    true,
+  );
+});
+
+const offer = (id: string): CatalogDiscoveryResult =>
+  ({ status: "offer", releaseTag: `catalog-${id}`, catalogReleaseId: id, assets: {} }) as unknown as CatalogDiscoveryResult;
+
+test("discovery mapping: a different candidate ID is 'available' — ID only, no inferred sequence (Amendment C)", () => {
+  const m = mapDiscoveryToCheck(offer("2026.12.15.1"), "2026.11.28.3");
+  assert.equal(m.state, "available");
+  assert.equal(m.offer?.catalogReleaseId, "2026.12.15.1");
+});
+
+test("discovery mapping: the active release itself is 'no-update'", () => {
+  const m = mapDiscoveryToCheck(offer("2026.11.28.3"), "2026.11.28.3");
+  assert.equal(m.state, "no-update");
+  assert.equal(m.offer, null);
+});
+
+test("discovery mapping: 'none' splits into no-update vs failed by reason (Amendment E)", () => {
+  const noRelease = mapDiscoveryToCheck(
+    { status: "none", reason: "latest release is not a catalog release" },
+    "2026.11.28.3",
+  );
+  assert.equal(noRelease.state, "no-update");
+  const draft = mapDiscoveryToCheck(
+    { status: "none", reason: "latest release is a draft or prerelease" },
+    "2026.11.28.3",
+  );
+  assert.equal(draft.state, "no-update");
+  const failed = mapDiscoveryToCheck(
+    { status: "none", reason: "discovery request failed" },
+    "2026.11.28.3",
+  );
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.reason, "discovery request failed");
+  const malformed = mapDiscoveryToCheck(
+    { status: "none", reason: "catalog release does not carry exactly the expected assets" },
+    "2026.11.28.3",
+  );
+  assert.equal(malformed.state, "failed");
+});

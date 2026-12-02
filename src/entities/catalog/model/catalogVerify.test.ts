@@ -333,11 +333,13 @@ test("a non-canonical point encoding (y = p) is rejected as a public key", async
   assert.equal(await verifyEd25519Signature(yEqualsP, new Uint8Array(0), hex(RFC8032[0].sig)), false);
 });
 
-test("S equal to the group order L is rejected (non-canonical scalar)", async () => {
+test("S equal to the group order L is rejected before either engine (shared pre-dispatch check)", async () => {
   const sig = new Uint8Array(hex(RFC8032[0].sig));
   // L = 2^252 + 27742317777372353535851937790883648493, little-endian:
   sig.set(hex("edd3f55c1a631258d69cf7a2def9de14" + "00000000000000000000000000000010"), 32);
   assert.equal(await verifyEd25519PureTs(hex(RFC8032[0].pk), new Uint8Array(0), sig), false);
+  // The dispatcher enforces S < L itself before choosing an engine, so
+  // this rejection does not rely on the platform's own S handling.
   assert.equal(await verifyEd25519Signature(hex(RFC8032[0].pk), new Uint8Array(0), sig), false);
 });
 
@@ -354,27 +356,39 @@ test("strict parser rejects duplicate keys at deeper nesting levels", () => {
   assert.throws(() => parseStrictJson('{"a":[{"x":1,"x":2}]}'), /duplicate key/);
 });
 
-test("a manifest with an unsafe integer (2^53 + 1) is rejected, not silently rounded", async () => {
-  const { slots, signManifest, base } = runtimeSetup();
-  const m = { ...base(), releaseType: "ordinary" };
-  const { envelopeBytes } = signManifest(m);
-  const raw = canonicalizeJson(m).replace('"releaseSequence":9', '"releaseSequence":9007199254740993');
-  assert.notEqual(raw, canonicalizeJson(m));
-  const r = await verifySignedCatalogManifest(enc(raw), envelopeBytes, slots);
-  assert.equal(r.ok, false);
-  if (!r.ok) assert.match(r.error, /integer outside the safe range/);
+test("the generic parser stays RFC 8785-compatible: large finite numbers parse and canonicalize", () => {
+  // Separation of responsibilities (GPT correction): the parser/JCS
+  // layer accepts every finite IEEE-754 number; safe-integer rules
+  // live only in the manifest schema layer (next tests).
+  assert.equal(canonicalizeJson(parseStrictJson('{"n":1e21}')), '{"n":1e+21}');
+  assert.equal(canonicalizeJson(parseStrictJson('{"n":9007199254740992}')), '{"n":9007199254740992}');
+  assert.equal(parseStrictJson('{"n":9007199254740991}').n, 9007199254740991);
 });
 
-test("an integer at exactly 2^53 is rejected too (it reserializes identically but is unsafe)", async () => {
-  assert.throws(() => parseStrictJson('{"n":9007199254740992}'), /integer outside the safe range/);
-  assert.throws(() => parseStrictJson('{"n":-9007199254740992}'), /integer outside the safe range/);
-  assert.equal(parseStrictJson('{"n":9007199254740991}').n, 9007199254740991);
+test("unsafe integers in semantic manifest fields are rejected regardless of notation", async () => {
   const { slots, signManifest, base } = runtimeSetup();
   const m = { ...base(), releaseType: "ordinary" };
   const { envelopeBytes } = signManifest(m);
-  const raw = canonicalizeJson(m).replace('"releaseSequence":9', '"releaseSequence":9007199254740992');
-  const r = await verifySignedCatalogManifest(enc(raw), envelopeBytes, slots);
-  assert.equal(r.ok, false);
+  const canon = canonicalizeJson(m);
+  // 2^53 + 1: parsing rounds it, so the canonical byte comparison refuses it.
+  const rounded = canon.replace('"releaseSequence":9', '"releaseSequence":9007199254740993');
+  const r1 = await verifySignedCatalogManifest(enc(rounded), envelopeBytes, slots);
+  assert.equal(r1.ok, false);
+  if (!r1.ok) assert.match(r1.error, /not the canonical form/);
+  // Exactly 2^53, properly signed: reserializes identically and passes
+  // the byte comparison AND the signature, and is refused by the
+  // schema layer's safe-integer validation.
+  const signed = signManifest({ ...base(), releaseType: "ordinary", releaseSequence: 9007199254740992 });
+  const r2 = await verifySignedCatalogManifest(signed.manifestBytes, signed.envelopeBytes, slots);
+  assert.equal(r2.ok, false);
+  if (!r2.ok) assert.match(r2.error, /releaseSequence is not a non-negative safe integer/);
+  // Exponent notation for the same unsafe value: refused as well (the
+  // exponent form is not the canonical serialization of that value,
+  // so the byte comparison refuses it before the schema layer).
+  const expo = canon.replace('"releaseSequence":9', '"releaseSequence":9.007199254740992e15');
+  const r3 = await verifySignedCatalogManifest(enc(expo), envelopeBytes, slots);
+  assert.equal(r3.ok, false);
+  if (!r3.ok) assert.match(r3.error, /not the canonical form|safe integer/);
 });
 
 test("non-integer or negative values in integer manifest fields are rejected", async () => {

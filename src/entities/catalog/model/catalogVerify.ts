@@ -221,13 +221,12 @@ export function parseStrictJson(text: string): any {
     }
     const value = Number(text.slice(start, pos));
     if (!Number.isFinite(value)) throw err("number out of range");
-    // An integer the double cannot hold exactly must never enter a
-    // manifest: 9007199254740992 parses and reserializes identically
-    // while already being outside the safe-integer range, so the
-    // canonical byte comparison alone would not catch it.
-    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw err("integer outside the safe range");
-    }
+    // Deliberately no safe-integer rejection here: this parser is the
+    // generic RFC 8785 layer and must accept every finite IEEE-754
+    // number (1e21 included). Exactness for the manifest's semantic
+    // integer fields is enforced at the schema layer of
+    // verifySignedCatalogManifest, which rejects unsafe values in
+    // those fields regardless of their numeric notation.
     return value;
   }
 
@@ -483,6 +482,10 @@ export async function verifyEd25519Signature(
   if (publicKey.length !== 32 || signature.length !== 64) return false;
   if (decodeCheckedPoint(publicKey) === null) return false;
   if (decodeCheckedPoint(signature.subarray(0, 32)) === null) return false;
+  // Canonical S, enforced here — before either engine is chosen — so
+  // the platform path never has to be trusted to reject S >= L itself.
+  // (The pure-TS path repeats the check as defense in depth.)
+  if (leInt(signature.subarray(32, 64)) >= GROUP_L) return false;
   if (await webCryptoEd25519Available()) {
     try {
       const key = await crypto.subtle.importKey(
@@ -620,9 +623,13 @@ export async function verifySignedCatalogManifest(
   if (signing.algorithm !== "ed25519") return fail("manifest signing.algorithm is not ed25519");
 
   // Integer-field schema: the fields the update logic will compare and
-  // order by must be exact integers. (The strict parser already refuses
-  // integers outside the safe range; these checks refuse non-integers,
-  // negatives and missing values in the fields that carry semantics.)
+  // order by must be exact integers. The generic parser accepts any
+  // finite number (RFC 8785), so exactness is enforced here, at the
+  // schema layer: unsafe integers (in any notation — a value written
+  // as 9007199254740993 rounds to the unsafe 9007199254740992 and is
+  // refused here; written exactly, it already failed the canonical
+  // byte comparison), non-integers, negatives and missing values are
+  // all rejected in the fields that carry semantics.
   const isSafeInt = (v: any): v is number =>
     typeof v === "number" && Number.isSafeInteger(v);
   if (typeof manifest.catalogReleaseId !== "string" || manifest.catalogReleaseId === "") {

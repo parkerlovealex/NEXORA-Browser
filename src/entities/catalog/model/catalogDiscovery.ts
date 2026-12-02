@@ -1,0 +1,212 @@
+import { parseStrictJson } from "./catalogVerify.ts";
+
+/** Phase 5.4.8.2 — remote catalog discovery.
+ *
+ *  Discovery answers one question: does the data repository currently
+ *  offer a catalog release, and where are its files? Discovery is NOT
+ *  trust. An "offer" from this module is an untrusted pointer: nothing
+ *  here downloads a catalog asset, verifies a signature, compares
+ *  versions, writes storage, or changes application state. Phase
+ *  5.4.8.3 must re-validate everything (including the asset URLs this
+ *  module already validated) before any byte is downloaded, and the
+ *  5.4.8.1 verifier alone decides authenticity.
+ *
+ *  Every failure — network, HTTP, malformed metadata, wrong shape —
+ *  returns { status: "none" }. There is no third outcome. */
+
+export const CATALOG_RELEASES_ENDPOINT =
+  "https://api.github.com/repos/parkerlovealex/NEXORA/releases/latest";
+
+const MAX_METADATA_BYTES = 256 * 1024;
+
+/** The exact asset set of a catalog release, with size caps in bytes. */
+export const CATALOG_ASSET_CAPS = {
+  manifest: { name: "catalog-manifest.json", maxBytes: 64 * 1024 },
+  signature: { name: "catalog-manifest.sig", maxBytes: 1024 },
+  desktop: { name: "desktop-catalog.json", maxBytes: 1024 * 1024 },
+  devices: { name: "devices.json", maxBytes: 2 * 1024 * 1024 },
+  uaTemplates: { name: "ua_templates.json", maxBytes: 1024 * 1024 },
+} as const;
+
+export type CatalogAssetRole = keyof typeof CATALOG_ASSET_CAPS;
+
+export interface CatalogAssetOffer {
+  name: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  /** GitHub-reported digest ("sha256:<hex>") when supplied. Metadata
+   *  only — never a substitute for the signed manifest's own hashes. */
+  digest: string | null;
+}
+
+export type CatalogDiscoveryResult =
+  | {
+      status: "offer";
+      releaseTag: string;
+      catalogReleaseId: string;
+      assets: Record<CatalogAssetRole, CatalogAssetOffer>;
+    }
+  | { status: "none"; reason: string };
+
+/** The minimal response shape discovery needs. The real fetch Response
+ *  satisfies it structurally; tests inject stubs, so the suite never
+ *  touches the network. */
+export interface DiscoveryResponse {
+  readonly status: number;
+  readonly url?: string;
+  text(): Promise<string>;
+}
+
+export interface DiscoveryRequestInit {
+  redirect: "error";
+  credentials: "omit";
+  referrerPolicy: "no-referrer";
+  headers: Record<string, string>;
+}
+
+export type DiscoveryFetcher = (
+  url: string,
+  init: DiscoveryRequestInit,
+) => Promise<DiscoveryResponse>;
+
+const defaultFetcher: DiscoveryFetcher = (url, init) =>
+  globalThis.fetch(url, init) as Promise<DiscoveryResponse>;
+
+const none = (reason: string): CatalogDiscoveryResult => ({ status: "none", reason });
+
+const TAG_PATTERN = /^catalog-(\d{4}\.\d{2}\.\d{2}\.\d+)$/;
+const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+/** Hosts an asset download URL may point at. The API normally returns
+ *  github.com URLs (which redirect to objects.githubusercontent.com at
+ *  download time); both are permitted, nothing else is. 5.4.8.3 must
+ *  repeat this validation independently before downloading. */
+const ASSET_HOSTS = new Set(["github.com", "objects.githubusercontent.com"]);
+
+function isValidAssetUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string" || raw === "") return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.username !== "" || url.password !== "") return false;
+  if (url.port !== "") return false;
+  return ASSET_HOSTS.has(url.hostname);
+}
+
+export async function discoverCatalogRelease(
+  fetcher: DiscoveryFetcher = defaultFetcher,
+): Promise<CatalogDiscoveryResult> {
+  let response: DiscoveryResponse;
+  try {
+    response = await fetcher(CATALOG_RELEASES_ENDPOINT, {
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers: { Accept: "application/vnd.github+json" },
+    });
+  } catch {
+    return none("discovery request failed");
+  }
+  if (response.status !== 200) return none(`unexpected HTTP status ${response.status}`);
+  // Amendment A: with redirect:"error" a real fetch never lands on a
+  // different origin; if a response nevertheless reports a final URL,
+  // it must be the endpoint's own origin.
+  if (typeof response.url === "string" && response.url !== "") {
+    let finalOrigin: string | null = null;
+    try {
+      finalOrigin = new URL(response.url).origin;
+    } catch {
+      finalOrigin = null;
+    }
+    if (finalOrigin !== "https://api.github.com") {
+      return none("discovery response arrived from an unexpected origin");
+    }
+  }
+
+  let bodyText: string;
+  try {
+    bodyText = await response.text();
+  } catch {
+    return none("discovery response body could not be read");
+  }
+  if (bodyText.length > MAX_METADATA_BYTES) return none("discovery metadata is oversized");
+
+  let release: any;
+  try {
+    release = parseStrictJson(bodyText);
+  } catch {
+    return none("discovery metadata is not valid strict JSON");
+  }
+  if (!release || typeof release !== "object" || Array.isArray(release)) {
+    return none("discovery metadata is not an object");
+  }
+  // Amendment D: unknown extra fields are ignored throughout; the
+  // fields discovery depends on must be present and well-formed.
+  if (release.draft !== false || release.prerelease !== false) {
+    return none("latest release is a draft or prerelease");
+  }
+  if (typeof release.tag_name !== "string") return none("release tag is missing");
+  const tagMatch = TAG_PATTERN.exec(release.tag_name);
+  if (tagMatch === null) return none("latest release is not a catalog release");
+  if (!Array.isArray(release.assets)) return none("release assets are missing");
+
+  const roles = Object.keys(CATALOG_ASSET_CAPS) as CatalogAssetRole[];
+  if (release.assets.length !== roles.length) {
+    return none("catalog release does not carry exactly the expected assets");
+  }
+  const byName = new Map<string, any>();
+  for (const asset of release.assets) {
+    if (!asset || typeof asset !== "object" || Array.isArray(asset)) {
+      return none("release asset entry is malformed");
+    }
+    if (typeof asset.name !== "string" || asset.name === "") {
+      return none("release asset entry is malformed");
+    }
+    if (byName.has(asset.name)) return none("catalog release carries a duplicate asset");
+    byName.set(asset.name, asset);
+  }
+
+  const assets = {} as Record<CatalogAssetRole, CatalogAssetOffer>;
+  for (const role of roles) {
+    const spec = CATALOG_ASSET_CAPS[role];
+    const asset = byName.get(spec.name);
+    if (asset === undefined) return none(`catalog release is missing ${spec.name}`);
+    if (
+      typeof asset.size !== "number" ||
+      !Number.isSafeInteger(asset.size) ||
+      asset.size < 0 ||
+      asset.size > spec.maxBytes
+    ) {
+      return none(`asset ${spec.name} reports an invalid or oversized size`);
+    }
+    if (!isValidAssetUrl(asset.browser_download_url)) {
+      return none(`asset ${spec.name} reports an unacceptable download URL`);
+    }
+    let digest: string | null = null;
+    if (asset.digest !== undefined && asset.digest !== null) {
+      if (typeof asset.digest !== "string" || !DIGEST_PATTERN.test(asset.digest)) {
+        return none(`asset ${spec.name} reports a malformed digest`);
+      }
+      digest = asset.digest;
+    }
+    assets[role] = {
+      name: spec.name,
+      sizeBytes: asset.size,
+      downloadUrl: asset.browser_download_url,
+      digest,
+    };
+  }
+  // Any asset whose name is not one of the five is an extra asset.
+  if (byName.size !== roles.length) return none("catalog release carries unexpected assets");
+
+  return {
+    status: "offer",
+    releaseTag: release.tag_name,
+    catalogReleaseId: tagMatch[1],
+    assets,
+  };
+}

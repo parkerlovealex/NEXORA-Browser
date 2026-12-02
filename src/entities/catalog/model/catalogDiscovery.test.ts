@@ -1,0 +1,191 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  CATALOG_RELEASES_ENDPOINT,
+  discoverCatalogRelease,
+  type DiscoveryFetcher,
+  type DiscoveryResponse,
+} from "./catalogDiscovery.ts";
+
+/** Phase 5.4.8.2 suite. Every case runs against a stubbed fetcher —
+ *  no network access occurs in this file. Acceptance rule: the one
+ *  well-formed release (and its tolerated variations) produce an
+ *  offer; everything malformed produces status "none". */
+
+const ASSET_URL = (name: string) =>
+  `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-2026.12.15.1/${name}`;
+
+function goodRelease(): any {
+  return {
+    tag_name: "catalog-2026.12.15.1",
+    name: "Catalog 2026.12.15.1",
+    draft: false,
+    prerelease: false,
+    assets: [
+      { name: "catalog-manifest.json", size: 1120, browser_download_url: ASSET_URL("catalog-manifest.json"), digest: "sha256:" + "a".repeat(64) },
+      { name: "catalog-manifest.sig", size: 119, browser_download_url: ASSET_URL("catalog-manifest.sig") },
+      { name: "desktop-catalog.json", size: 37975, browser_download_url: ASSET_URL("desktop-catalog.json") },
+      { name: "devices.json", size: 140758, browser_download_url: ASSET_URL("devices.json") },
+      { name: "ua_templates.json", size: 24956, browser_download_url: ASSET_URL("ua_templates.json") },
+    ],
+  };
+}
+
+function stubFetcher(
+  body: string | (() => string),
+  opts: { status?: number; url?: string; throwError?: boolean } = {},
+): { fetcher: DiscoveryFetcher; calls: { url: string; init: any }[] } {
+  const calls: { url: string; init: any }[] = [];
+  const fetcher: DiscoveryFetcher = async (url, init) => {
+    calls.push({ url, init });
+    if (opts.throwError) throw new Error("network down");
+    const response: DiscoveryResponse = {
+      status: opts.status ?? 200,
+      url: opts.url ?? CATALOG_RELEASES_ENDPOINT,
+      text: async () => (typeof body === "function" ? body() : body),
+    };
+    return response;
+  };
+  return { fetcher, calls };
+}
+
+const stubJson = (release: any, opts?: { status?: number; url?: string }) =>
+  stubFetcher(JSON.stringify(release), opts);
+
+async function expectNone(release: any, opts?: { status?: number; url?: string }) {
+  const { fetcher } = stubJson(release, opts);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "none", JSON.stringify(r));
+}
+
+test("a well-formed catalog release produces an offer with parsed identity and assets", async () => {
+  const { fetcher, calls } = stubJson(goodRelease());
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+  if (r.status === "offer") {
+    assert.equal(r.releaseTag, "catalog-2026.12.15.1");
+    assert.equal(r.catalogReleaseId, "2026.12.15.1");
+    assert.equal(r.assets.manifest.sizeBytes, 1120);
+    assert.equal(r.assets.manifest.digest, "sha256:" + "a".repeat(64));
+    assert.equal(r.assets.signature.digest, null);
+    assert.equal(r.assets.devices.sizeBytes, 140758);
+  }
+  // Amendment A: the request itself is shaped as specified.
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, CATALOG_RELEASES_ENDPOINT);
+  assert.equal(calls[0].init.redirect, "error");
+  assert.equal(calls[0].init.credentials, "omit");
+  assert.equal(calls[0].init.referrerPolicy, "no-referrer");
+  assert.deepEqual(Object.keys(calls[0].init.headers), ["Accept"]);
+});
+
+test("harmless extra GitHub API fields are tolerated (Amendment D)", async () => {
+  const release = goodRelease();
+  release.future_field = { anything: true };
+  release.assets[0].uploader = { login: "someone", extra: [1, 2, 3] };
+  const { fetcher } = stubJson(release);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+});
+
+test("an objects.githubusercontent.com asset URL is accepted", async () => {
+  const release = goodRelease();
+  release.assets[3].browser_download_url =
+    "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123";
+  const { fetcher } = stubJson(release);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+});
+
+test("non-200 responses, network failures and unreadable bodies are 'none'", async () => {
+  await expectNone(goodRelease(), { status: 404 });
+  await expectNone(goodRelease(), { status: 500 });
+  const { fetcher } = stubFetcher("", { throwError: true });
+  assert.equal((await discoverCatalogRelease(fetcher)).status, "none");
+  const bad = stubFetcher("{not json");
+  assert.equal((await discoverCatalogRelease(bad.fetcher)).status, "none");
+  const dup = stubFetcher('{"tag_name":"catalog-2026.12.15.1","tag_name":"catalog-2026.12.15.1"}');
+  assert.equal((await discoverCatalogRelease(dup.fetcher)).status, "none");
+});
+
+test("a response from an unexpected origin is 'none' (redirect defense)", async () => {
+  await expectNone(goodRelease(), { url: "https://evil.example.com/repos/x/releases/latest" });
+  await expectNone(goodRelease(), { url: "https://api.github.com.evil.example/latest" });
+});
+
+test("drafts, prereleases and non-catalog tags are 'none'", async () => {
+  const draft = goodRelease(); draft.draft = true;
+  await expectNone(draft);
+  const pre = goodRelease(); pre.prerelease = true;
+  await expectNone(pre);
+  const appRelease = goodRelease(); appRelease.tag_name = "v2.1.9";
+  await expectNone(appRelease);
+  const noSeq = goodRelease(); noSeq.tag_name = "catalog-2026.12.15";
+  await expectNone(noSeq);
+  const dashes = goodRelease(); dashes.tag_name = "catalog-2026-12-15-1";
+  await expectNone(dashes);
+});
+
+test("missing, extra, duplicate and renamed assets are 'none'", async () => {
+  const missing = goodRelease(); missing.assets.splice(1, 1);
+  await expectNone(missing);
+  const extra = goodRelease();
+  extra.assets.push({ name: "notes.txt", size: 10, browser_download_url: ASSET_URL("notes.txt") });
+  await expectNone(extra);
+  const dup = goodRelease();
+  dup.assets[1] = { ...dup.assets[0] };
+  await expectNone(dup);
+  const renamed = goodRelease();
+  renamed.assets[0].name = "catalog-manifest.json.bak";
+  await expectNone(renamed);
+  const offByOne = goodRelease();
+  offByOne.assets[4].name = "ua_template.json";
+  await expectNone(offByOne);
+});
+
+test("oversized, negative and non-integer asset sizes are 'none'; exactly-at-cap is an offer", async () => {
+  const over = goodRelease(); over.assets[0].size = 64 * 1024 + 1;
+  await expectNone(over);
+  const overDevices = goodRelease(); overDevices.assets[3].size = 2 * 1024 * 1024 + 1;
+  await expectNone(overDevices);
+  const negative = goodRelease(); negative.assets[2].size = -1;
+  await expectNone(negative);
+  const fractional = goodRelease(); fractional.assets[2].size = 37975.5;
+  await expectNone(fractional);
+  const atCap = goodRelease(); atCap.assets[0].size = 64 * 1024;
+  const { fetcher } = stubJson(atCap);
+  assert.equal((await discoverCatalogRelease(fetcher)).status, "offer");
+});
+
+test("unacceptable asset URLs are 'none'", async () => {
+  const cases: [string, string][] = [
+    ["http scheme", "http://github.com/parkerlovealex/NEXORA/releases/download/x/devices.json"],
+    ["embedded credentials", "https://user:pass@github.com/x/devices.json"],
+    ["unexpected port", "https://github.com:8443/x/devices.json"],
+    ["foreign host", "https://evil.example.com/x/devices.json"],
+    ["lookalike host", "https://github.com.evil.example.com/x/devices.json"],
+    ["non-URL", "not a url"],
+    ["empty", ""],
+  ];
+  for (const [label, url] of cases) {
+    const release = goodRelease();
+    release.assets[3].browser_download_url = url;
+    const { fetcher } = stubJson(release);
+    const r = await discoverCatalogRelease(fetcher);
+    assert.equal(r.status, "none", label);
+  }
+});
+
+test("a malformed digest is 'none'; a well-formed one is retained as metadata", async () => {
+  const bad = goodRelease(); bad.assets[0].digest = "md5:abc";
+  await expectNone(bad);
+  const short = goodRelease(); short.assets[0].digest = "sha256:abcd";
+  await expectNone(short);
+  const upper = goodRelease(); upper.assets[0].digest = "sha256:" + "A".repeat(64);
+  await expectNone(upper);
+});
+
+test("an oversized metadata body is 'none'", async () => {
+  const { fetcher } = stubFetcher(" ".repeat(256 * 1024 + 1) + "{}");
+  assert.equal((await discoverCatalogRelease(fetcher)).status, "none");
+});

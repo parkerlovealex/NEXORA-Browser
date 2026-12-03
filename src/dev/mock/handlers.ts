@@ -442,6 +442,16 @@ export const handlers: Record<string, Handler> = {
   // `window.__shardxMockLauncherOffer = { current, version, installable, release_url }` stands in for a newer
   // launcher; the download counts up, and Apply leaves `window.__shardxMockLauncherApplied` set.
   launcher_update_offer: () => (window as { __shardxMockLauncherOffer?: unknown }).__shardxMockLauncherOffer ?? null,
+  // Catalog discovery (Phase 5.4.8.6): the real command is a fixed-endpoint
+  // native request with no caller input; the mock performs that same single
+  // request from the browser (where fetch can reach the API) and returns the
+  // same { status, body } shape, so Check Now behaves end to end.
+  catalog_discover_latest: async () => {
+    const res = await fetch("https://api.github.com/repos/parkerlovealex/NEXORA/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    return { status: res.status, body: Array.from(new Uint8Array(await res.arrayBuffer())) };
+  },
   launcher_update_download: async (_a, ctx) => {
     const total = 4e7;
     for (let received = 1e7; received <= total; received += 1e7) {

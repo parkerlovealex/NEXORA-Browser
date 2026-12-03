@@ -26,6 +26,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// Process-wide serialization for the pointer commit (Phase 5.4.8.3,
@@ -62,6 +63,20 @@ const ASSET_HOSTS: [&str; 3] = [
 ];
 const MAX_POINTER_BYTES: usize = 16 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
+/// Catalog discovery (Phase 5.4.8.6 fix): the releases-latest
+/// endpoint of the catalog repository. Fixed here — the command
+/// takes no URL, headers or any other caller input, so discovery
+/// can only ever ask this one HTTPS question. The native transport
+/// replaces the webview fetch, which the production CSP
+/// (`connect-src 'self' ipc: http://ipc.localhost`) blocks from
+/// reaching api.github.com at all.
+const DISCOVERY_ENDPOINT: &str =
+    "https://api.github.com/repos/parkerlovealex/NEXORA/releases/latest";
+/// The discovery metadata cap, matching the TypeScript pipeline's
+/// MAX_METADATA_BYTES: the body is counted as it arrives and the
+/// request aborted the moment it exceeds this.
+const MAX_DISCOVERY_BYTES: u64 = 256 * 1024;
+const DISCOVERY_USER_AGENT: &str = "NEXORA-Browser";
 
 fn err<T>(msg: impl Into<String>) -> Result<T, String> {
     Err(msg.into())
@@ -481,6 +496,63 @@ fn list_snapshots_impl(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// A completed discovery response: the HTTP status and the raw
+/// body bytes. What the status means — and whether the body is a
+/// well-formed catalog offer — is the TypeScript validation
+/// pipeline's judgment, exactly as it was over the webview fetch;
+/// this transport only moves bytes and reports transport failures.
+#[derive(Serialize)]
+pub struct CatalogDiscoveryReply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// One discovery request to `endpoint`, redirects refused (any 3xx
+/// is a transport error — the native mirror of the fetch
+/// `redirect: "error"` semantics, since the endpoint answers 200
+/// directly and a redirect would mean the question changed). The
+/// body is counted as it arrives and aborted the moment it exceeds
+/// `max_bytes`. Any completed non-redirect response — including an
+/// HTTP error status — is returned for the caller to judge.
+async fn discover_latest_impl(
+    endpoint: &str,
+    max_bytes: u64,
+) -> Result<CatalogDiscoveryReply, String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("catalog discovery: cannot build client: {e}"))?;
+    let mut resp = client
+        .get(endpoint)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .header(reqwest::header::USER_AGENT, DISCOVERY_USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| format!("catalog discovery: request failed: {e}"))?;
+    let status = resp.status();
+    if status.is_redirection() {
+        return err(format!(
+            "catalog discovery: unexpected redirect (HTTP {status})"
+        ));
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("catalog discovery: response read failed: {e}"))?
+    {
+        if buf.len() as u64 + chunk.len() as u64 > max_bytes {
+            return err("catalog discovery: response exceeds the size cap");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(CatalogDiscoveryReply {
+        status: status.as_u16(),
+        body: buf,
+    })
+}
+
 // ---- Tauri commands (thin wrappers: resolve the root, delegate) ----
 
 #[tauri::command]
@@ -547,6 +619,14 @@ pub fn catalog_store_list_snapshots() -> Result<Vec<String>, String> {
     let root = store_root()?;
     ensure_root(&root)?;
     list_snapshots_impl(&root)
+}
+
+/// Discovery transport (Phase 5.4.8.6 fix): asks the one fixed
+/// releases-latest question over the native HTTP stack and returns
+/// the raw reply. No store access, no filesystem, no caller input.
+#[tauri::command]
+pub async fn catalog_discover_latest() -> Result<CatalogDiscoveryReply, String> {
+    discover_latest_impl(DISCOVERY_ENDPOINT, MAX_DISCOVERY_BYTES).await
 }
 
 #[cfg(test)]
@@ -803,5 +883,71 @@ mod tests {
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").unwrap();
         });
         (port, handle)
+    }
+
+    /// One-shot loopback server answering a single request with a
+    /// canned raw HTTP response — the discovery transport's test
+    /// double (the production endpoint is a fixed HTTPS constant
+    /// the tests never touch).
+    fn serve_canned(response: Vec<u8>) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(&response).unwrap();
+        });
+        port
+    }
+
+    fn canned(status_line: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[tokio::test]
+    async fn catalog_discovery_returns_status_and_body() {
+        let port = serve_canned(canned("200 OK", b"{\"tag_name\":\"catalog-x\"}"));
+        let reply = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 1024)
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, b"{\"tag_name\":\"catalog-x\"}");
+    }
+
+    #[tokio::test]
+    async fn catalog_discovery_redirect_is_a_transport_error() {
+        // Policy::none plus the explicit 3xx refusal: a redirect is
+        // never followed and never reaches the validation pipeline.
+        let port = serve_canned(
+            b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        );
+        let result = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 1024).await;
+        assert!(result.is_err(), "a redirect must be refused");
+    }
+
+    #[tokio::test]
+    async fn catalog_discovery_oversize_body_is_a_transport_error() {
+        let port = serve_canned(canned("200 OK", &vec![b'x'; 300]));
+        let result = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 64).await;
+        assert!(result.is_err(), "a body over the cap must be refused");
+    }
+
+    #[tokio::test]
+    async fn catalog_discovery_http_error_status_is_returned_not_raised() {
+        // A completed 404 is a reply, not a transport failure: the
+        // TypeScript pipeline decides what the status means.
+        let port = serve_canned(canned("404 Not Found", b"not found"));
+        let reply = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 1024)
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 404);
+        assert_eq!(reply.body, b"not found");
     }
 }

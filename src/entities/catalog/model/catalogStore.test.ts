@@ -5,9 +5,12 @@ import {
   mapDiscoveryToCheck,
   readCheckPrefs,
   shouldAutoCheck,
+  useCatalogStore,
   writeCheckPrefs,
 } from "./catalogStore.ts";
 import type { CatalogDiscoveryResult } from "./catalogDiscovery.ts";
+import type { CatalogLoadResult } from "./catalogLoader.ts";
+import type { CatalogStore } from "./catalogRemoteStore.ts";
 
 /** Phase 5.4.8.4 store-slice logic: check bookkeeping (Amendment D),
  *  the startup throttle, and the discovery-outcome mapping
@@ -87,4 +90,78 @@ test("discovery mapping: 'none' splits into no-update vs failed by reason (Amend
     "2026.11.28.3",
   );
   assert.equal(malformed.state, "failed");
+});
+
+/* ------- load(): baseline establishment and error surfacing -------
+ * Phase 5.4.8.6: the two ways the Catalog section used to sit on
+ * silent ellipses forever — resolution never surfacing WHY it
+ * produced no catalog, and a broken remote store taking the
+ * bundled baseline down with it. load() takes its resolver inputs
+ * as injectable deps precisely so these run offline. */
+
+const resetLoadSlice = () =>
+  useCatalogStore.setState({
+    snapshot: null,
+    baseline: null,
+    source: null,
+    loaded: false,
+    loading: false,
+    loadError: null,
+  });
+
+const throwingStore = (): CatalogStore => {
+  const fail = async (): Promise<never> => {
+    throw new Error("catalog store unavailable");
+  };
+  return {
+    download: fail,
+    readFile: fail,
+    promote: fail,
+    commitPointer: fail,
+    readPointer: fail,
+    discard: fail,
+    listSnapshots: fail,
+    restoreBundled: fail,
+  };
+};
+
+const okBundled = async (): Promise<CatalogLoadResult> =>
+  // The resolver reads only the identity fields for the baseline;
+  // the full snapshot shape is the loader suite's concern.
+  ({ ok: true, snapshot: { releaseId: "2026.11.28.3", releaseSequence: 3 } }) as unknown as CatalogLoadResult;
+
+test("load: a failing remote store still yields the bundled baseline (Phase 5.4.8.6)", async () => {
+  resetLoadSlice();
+  await useCatalogStore.getState().load({ store: throwingStore(), loadBundled: okBundled });
+  const s = useCatalogStore.getState();
+  assert.equal(s.loaded, true);
+  assert.equal(s.source, "bundled");
+  assert.deepEqual(s.baseline, { releaseId: "2026.11.28.3", releaseSequence: 3, source: "bundled" });
+  assert.equal(s.loadError, null);
+});
+
+test("load: a hard resolution failure surfaces its error instead of silent ellipses (Phase 5.4.8.6)", async () => {
+  resetLoadSlice();
+  const failed = async (): Promise<CatalogLoadResult> => ({
+    ok: false,
+    error: 'catalog: bundled file "catalog/devices.json" could not be read',
+  });
+  await useCatalogStore.getState().load({ store: null, loadBundled: failed });
+  const s = useCatalogStore.getState();
+  assert.equal(s.loaded, true);
+  assert.equal(s.baseline, null);
+  assert.equal(s.source, "none");
+  assert.equal(s.loadError, 'catalog: bundled file "catalog/devices.json" could not be read');
+});
+
+test("load: a resolver exception is captured as the load error (Phase 5.4.8.6)", async () => {
+  resetLoadSlice();
+  const exploding = async (): Promise<CatalogLoadResult> => {
+    throw new Error("resolver exploded");
+  };
+  await useCatalogStore.getState().load({ store: null, loadBundled: exploding });
+  const s = useCatalogStore.getState();
+  assert.equal(s.loaded, true);
+  assert.equal(s.baseline, null);
+  assert.equal(s.loadError, "resolver exploded");
 });

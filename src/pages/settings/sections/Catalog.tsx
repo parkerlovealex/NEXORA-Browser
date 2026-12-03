@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { AlertModal, Button } from "@proxyshard/shardx-ui-kit";
 import { appLocale, useT } from "../../../shared/i18n";
 import { DetailRow, DetailsCard } from "../../../shared/ui/DetailsCard";
@@ -28,6 +29,18 @@ export function CatalogSection() {
   const cancelConfirmation = useCatalogStore((s) => s.cancelConfirmation);
   const rollBack = useCatalogStore((s) => s.rollBack);
   const restoreBundled = useCatalogStore((s) => s.restoreBundled);
+  const loadError = useCatalogStore((s) => s.loadError);
+  const load = useCatalogStore((s) => s.load);
+
+  // The section is a resolution consumer in its own right (Phase
+  // 5.4.8.6 fix): opening it must establish the baseline it exists
+  // to display. Resolution otherwise ran only when a profile-form
+  // field mounted, so a fresh install that came straight here
+  // showed ellipses forever. load() is idempotent — the profile
+  // fields' trigger and this one race harmlessly.
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const busy = checkState === "checking";
   const locked = pendingChange !== null;
@@ -104,6 +117,7 @@ export function CatalogSection() {
         </DetailRow>
       </DetailsCard>
 
+      {loadError !== null && <p className="m-0">{loadError}</p>}
       {checkReason !== null && <p className="m-0">{checkReason}</p>}
       {actionError !== null && <p className="m-0 text-warning-text">{actionError}</p>}
 

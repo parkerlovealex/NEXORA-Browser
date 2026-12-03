@@ -108,6 +108,47 @@ export type DiscoveryFetcher = (
 const defaultFetcher: DiscoveryFetcher = (url, init) =>
   globalThis.fetch(url, init) as Promise<DiscoveryResponse>;
 
+/** The native discovery transport's reply (Rust
+ *  `catalog_discover_latest`): an HTTP status and the raw body
+ *  bytes. Tauri serializes the byte vector as a number array. */
+export interface DiscoveryInvokeReply {
+  status: number;
+  body: number[] | Uint8Array;
+}
+
+export type DiscoveryInvoke = (command: string) => Promise<DiscoveryInvokeReply>;
+
+/** Production discovery transport (Phase 5.4.8.6 fix). The HTTP
+ *  request itself runs in the Rust catalog store — the production
+ *  CSP (`connect-src 'self' ipc: http://ipc.localhost`) forbids
+ *  the webview from reaching api.github.com, so the fetch-based
+ *  transport could never complete in the installed app. The Rust
+ *  command takes no input: the endpoint is fixed there, redirects
+ *  are refused there, and the byte cap is enforced there. This
+ *  adapter only reshapes its reply into the DiscoveryResponse the
+ *  unchanged validation pipeline consumes; the reported URL is
+ *  the endpoint itself, which is necessarily where a
+ *  redirect-refusing transport's answer came from. A transport
+ *  failure rejects, and discoverCatalogRelease maps that to
+ *  { status: "none", reason: "discovery request failed" } exactly
+ *  as it did for a failed fetch. */
+export function nativeDiscoveryFetcher(invokeNative: DiscoveryInvoke): DiscoveryFetcher {
+  return async () => {
+    const reply = await invokeNative("catalog_discover_latest");
+    const bytes = reply.body instanceof Uint8Array ? reply.body : Uint8Array.from(reply.body);
+    return {
+      status: reply.status,
+      url: CATALOG_RELEASES_ENDPOINT,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (bytes.byteLength > 0) controller.enqueue(bytes);
+          controller.close();
+        },
+      }),
+    };
+  };
+}
+
 const none = (reason: string): CatalogDiscoveryResult => ({ status: "none", reason });
 
 const TAG_PATTERN = /^catalog-(\d{4}\.\d{2}\.\d{2}\.\d+)$/;

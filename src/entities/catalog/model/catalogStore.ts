@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { create } from "zustand";
-import type { CatalogSnapshot } from "./catalogLoader.ts";
+import type { CatalogLoadResult, CatalogSnapshot } from "./catalogLoader.ts";
 import {
   resolveCatalog,
   rollBackCatalog,
@@ -8,7 +8,11 @@ import {
   stageCatalogUpdate,
   type CatalogBaseline,
 } from "./catalogStaging.ts";
-import { tauriCatalogStore, type CatalogStore } from "./catalogRemoteStore.ts";
+import {
+  tauriCatalogStore,
+  tauriDiscoveryFetcher,
+  type CatalogStore,
+} from "./catalogRemoteStore.ts";
 import {
   discoverCatalogRelease,
   type CatalogDiscoveryResult,
@@ -137,13 +141,26 @@ export interface CatalogConfirmation {
   breakingChanges: CatalogBreakingChanges;
 }
 
+/** Resolution inputs for load(), injectable for tests. Production
+ *  passes nothing: the Tauri store (null outside the app) and the
+ *  resolver's own bundled loader. */
+export interface CatalogLoadDeps {
+  store?: CatalogStore | null;
+  loadBundled?: () => Promise<CatalogLoadResult>;
+}
+
 type State = {
   snapshot: CatalogSnapshot | null;
   baseline: CatalogBaseline | null;
   source: "remote" | "bundled" | "none" | null;
   loaded: boolean;
   loading: boolean;
-  load: () => Promise<void>;
+  /** Why resolution produced no catalog, when it did (Phase
+   *  5.4.8.6 fix): the resolver's own error, kept so the Catalog
+   *  section can show it instead of silent ellipses. Null when a
+   *  catalog resolved — and before the first load. */
+  loadError: string | null;
+  load: (deps?: CatalogLoadDeps) => Promise<void>;
 
   checkState: CatalogCheckState;
   checkReason: string | null;
@@ -170,20 +187,31 @@ export const useCatalogStore = create<State>((set, get) => ({
   source: null,
   loaded: false,
   loading: false,
+  loadError: null,
 
-  load: async () => {
+  load: async (deps?: CatalogLoadDeps) => {
     if (get().loading || get().loaded) return;
     set({ loading: true });
     try {
-      const resolved = await resolveCatalog({ store: tauriCatalogStore() });
+      const resolved = await resolveCatalog({
+        store: deps?.store !== undefined ? deps.store : tauriCatalogStore(),
+        loadBundled: deps?.loadBundled,
+      });
       set({
         snapshot: resolved.result.ok ? resolved.result.snapshot : null,
         baseline: resolved.baseline,
         source: resolved.source,
+        loadError: resolved.result.ok ? null : resolved.result.error,
         loaded: true,
       });
-    } catch {
-      set({ snapshot: null, baseline: null, source: "none", loaded: true });
+    } catch (e) {
+      set({
+        snapshot: null,
+        baseline: null,
+        source: "none",
+        loadError: e instanceof Error ? e.message : String(e),
+        loaded: true,
+      });
     } finally {
       set({ loading: false });
     }
@@ -212,7 +240,19 @@ export const useCatalogStore = create<State>((set, get) => ({
     const attemptAt = Date.now();
     writeCheckPrefs({ ...prefs, lastAttemptAt: attemptAt });
     set({ checkState: "checking", checkReason: null, actionError: null });
-    const result = await discoverCatalogRelease();
+    // Production discovery always takes the native transport
+    // (Phase 5.4.8.6 fix): the webview fetch is CSP-blocked in the
+    // installed app. The store check above already returned when
+    // no Tauri store exists, so the native fetcher is present on
+    // every path that reaches here; the throwing stand-in keeps
+    // that guarantee structural rather than assumed — discovery
+    // has no webview-fetch fallback.
+    const fetcher =
+      tauriDiscoveryFetcher() ??
+      (async () => {
+        throw new Error("catalog discovery requires the native transport");
+      });
+    const result = await discoverCatalogRelease(fetcher);
     const mapped = mapDiscoveryToCheck(result, baseline?.releaseId ?? null);
     if (mapped.state === "failed") {
       set({ checkState: "failed", checkReason: mapped.reason, offerReleaseId: null });

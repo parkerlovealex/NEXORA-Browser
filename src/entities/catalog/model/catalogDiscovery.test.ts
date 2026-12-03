@@ -4,7 +4,9 @@ import {
   CATALOG_RELEASES_ENDPOINT,
   MAX_METADATA_BYTES,
   discoverCatalogRelease,
+  nativeDiscoveryFetcher,
   type DiscoveryFetcher,
+  type DiscoveryInvokeReply,
   type DiscoveryResponse,
 } from "./catalogDiscovery.ts";
 
@@ -277,6 +279,41 @@ test("a multibyte body under the character limit but over the byte limit is 'non
   assert.ok(new TextEncoder().encode(body).length > MAX_METADATA_BYTES);
   const { fetcher } = stubFetcher(body);
   assert.equal((await discoverCatalogRelease(fetcher)).status, "none");
+});
+
+test("the native transport's bytes round-trip into the existing validation (Phase 5.4.8.6)", async () => {
+  const body = new TextEncoder().encode(JSON.stringify(goodRelease()));
+  const commands: string[] = [];
+  const invoke = async (command: string): Promise<DiscoveryInvokeReply> => {
+    commands.push(command);
+    return { status: 200, body: Array.from(body) };
+  };
+  const r = await discoverCatalogRelease(nativeDiscoveryFetcher(invoke));
+  assert.equal(r.status, "offer", JSON.stringify(r));
+  if (r.status === "offer") {
+    assert.equal(r.catalogReleaseId, "2026.12.15.1");
+    assert.equal(r.assets.devices.sizeBytes, 140758);
+  }
+  // The adapter asks the native layer for exactly the one command;
+  // the endpoint itself is fixed on the Rust side.
+  assert.deepEqual(commands, ["catalog_discover_latest"]);
+});
+
+test("a native transport failure is 'none' with the request-failed reason (Phase 5.4.8.6)", async () => {
+  const invoke = async (): Promise<DiscoveryInvokeReply> => {
+    throw new Error("catalog discovery: request failed: dns error");
+  };
+  const r = await discoverCatalogRelease(nativeDiscoveryFetcher(invoke));
+  assert.deepEqual(r, { status: "none", reason: "discovery request failed" });
+});
+
+test("a native non-200 reply yields the existing status reason (Phase 5.4.8.6)", async () => {
+  const invoke = async (): Promise<DiscoveryInvokeReply> => ({
+    status: 404,
+    body: Array.from(new TextEncoder().encode("not found")),
+  });
+  const r = await discoverCatalogRelease(nativeDiscoveryFetcher(invoke));
+  assert.deepEqual(r, { status: "none", reason: "unexpected HTTP status 404" });
 });
 
 test("a streamed oversized body stops being read when the cap is crossed", async () => {

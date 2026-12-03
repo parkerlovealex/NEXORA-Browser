@@ -1,4 +1,9 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  nativeDiscoveryFetcher,
+  type DiscoveryFetcher,
+  type DiscoveryInvokeReply,
+} from "./catalogDiscovery.ts";
 
 /** The TypeScript side of the Rust catalog store (Phase 5.4.8.3).
  *  The store is a narrow, catalog-only surface: callers name a
@@ -83,4 +88,17 @@ export function tauriCatalogStore(): CatalogStore | null {
       await invoke("catalog_store_restore_bundled");
     },
   };
+}
+
+/** The production discovery fetcher, backed by the Rust
+ *  `catalog_discover_latest` command (Phase 5.4.8.6 fix): the
+ *  webview fetch it replaces is blocked by the production CSP
+ *  before it can leave the app. Returns null outside the Tauri
+ *  app, mirroring tauriCatalogStore — and the one production
+ *  caller (the catalog store's checkNow) only runs when a Tauri
+ *  store exists, so discovery in the installed app always takes
+ *  this native path. */
+export function tauriDiscoveryFetcher(): DiscoveryFetcher | null {
+  if (!isTauri()) return null;
+  return nativeDiscoveryFetcher(async (command) => invoke<DiscoveryInvokeReply>(command));
 }

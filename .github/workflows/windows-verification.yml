@@ -1,0 +1,92 @@
+# NEXORA — Windows Verification Build (Phase 5.4.8.6)
+#
+# Manual-only verification build of the catalog-fix commit. Builds the
+# Windows x64 installer from the exact approved commit and uploads it as
+# a workflow artifact for integration testing. This workflow never
+# creates a tag, never creates a GitHub Release, never publishes, and
+# never touches the production release workflow.
+#
+# The build runs with createUpdaterArtifacts disabled via a CLI config
+# override, so no updater signing secret is needed or exposed and no
+# latest.json or update package is produced. Application source code is
+# not modified by this workflow.
+
+name: NEXORA — Windows Verification Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-verification:
+    name: build windows verification installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout the approved fix commit
+        uses: actions/checkout@v4
+        with:
+          ref: 5264c3cd7824d33a09e003b01d240087f98914ed
+
+      - name: Verify checked-out commit
+        shell: bash
+        run: |
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "5264c3cd7824d33a09e003b01d240087f98914ed" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+
+      - name: Build Tauri bundle (no updater artifacts, no signing secrets)
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Hash the installer
+        shell: bash
+        run: |
+          exe=$(find src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -name '*-setup.exe' -print -quit)
+          [ -n "$exe" ] || { echo "::error::no NSIS setup exe produced"; exit 1; }
+          echo "installer: $exe"
+          sha256sum "$exe"
+          sha256sum "$exe" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verification installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXORA-Windows-Verification-5264c3cd
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

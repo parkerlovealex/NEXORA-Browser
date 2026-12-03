@@ -1,0 +1,2 @@
+# Preserve exact bytes of integrity-pinned catalog assets.
+public/catalog/** -text

@@ -150,6 +150,15 @@ jobs:
       - name: npm install
         run: npm ci
 
+      # Catalog packaging integrity guard (Phase 5.4.8.6 correction):
+      # the bundled catalog files are byte-pinned, so any checkout or
+      # copy step that rewrites their bytes (e.g. CRLF conversion on
+      # Windows runners) must fail the build here instead of shipping
+      # an app whose bundled catalog fails its own validation.
+      - name: Verify catalog integrity (source)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs public/catalog
+
       # Secrets cannot be read in an `if:` directly, so the answer is turned
       # into a step output first.
       - name: Signing available?
@@ -193,6 +202,16 @@ jobs:
       # included: after a rename, last build's bundles sit beside the new ones
       # and "Collect bundles" would ship both sets. Start the bundle directory
       # empty so a build collects exactly what it produced.
+      # Build the frontend once here so the packaged catalog bytes in
+      # dist/ can be verified before bundling; the Tauri build below
+      # rebuilds it via beforeBuildCommand and produces the same output.
+      - name: Build frontend (catalog guard)
+        run: npm run build
+
+      - name: Verify catalog integrity (dist)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs dist/catalog
+
       - name: Clean stale bundles
         shell: bash
         run: rm -rf "src-tauri/target/${{ matrix.target }}/release/bundle"

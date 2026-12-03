@@ -5652,7 +5652,7 @@ dependencies = [
 
 [[package]]
 name = "shardbrowser-launcher"
-version = "2.1.9"
+version = "2.1.10"
 dependencies = [
  "ab_glyph",
  "aes",

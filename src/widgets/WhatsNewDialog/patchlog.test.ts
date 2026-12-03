@@ -111,7 +111,7 @@ test("the historical record is unchanged", () => {
   const historical = releases.slice(2);
   assert.deepEqual(
     historical.map((r) => r.version),
-    ["2.1.7", "2.1.6", "2.1.5", "2.1.4", "2.1.3", "2.1.2", "2.1.1", "2.1.0", "2.0.3", "2.0.2", "2.0.1"],
+    ["2.1.8", "2.1.7", "2.1.6", "2.1.5", "2.1.4", "2.1.3", "2.1.2", "2.1.1", "2.1.0", "2.0.3", "2.0.2", "2.0.1"],
   );
   // Canonical form: JSON with object keys sorted, compact separators —
   // the same construction used to pin this hash.
@@ -124,5 +124,5 @@ test("the historical record is unchanged", () => {
     return JSON.stringify(value);
   };
   const hash = createHash("sha256").update(canonicalJson(historical), "utf8").digest("hex");
-  assert.equal(hash, "0990c7ce14a25c6d2d60f10fc70caa164a0fe7bd98bb15d80aaff53dfa0f3a82");
+  assert.equal(hash, "b96172efef8a08020f89843cc0bc96f1248f626634a5bf2d6e67907c7cca81e3");
 });

@@ -3,6 +3,34 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.10",
+      "date": "2026-12-03",
+      "entries": [
+        {
+          "id": "windows-catalog-reliability",
+          "title": "Catalog Reliability on Windows",
+          "lead": "Catalog discovery and the bundled catalog now load reliably on Windows \u2014 and a new build-time integrity guard protects every future release against the packaging fault behind it.",
+          "tag": "fix",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "list",
+              "items": [
+                "Fixed catalog update discovery failing inside the app on Windows; discovery now runs through a native transport.",
+                "Fixed the bundled catalog failing to load in Windows builds, where a line-ending conversion corrupted the packaged catalog files.",
+                "Added a build-time integrity guard that verifies the catalog files byte-for-byte before packaging and again in the built output.",
+                "Catalog load failures now show a clear error in Settings \u2192 Catalog instead of an empty state."
+              ]
+            },
+            {
+              "type": "p",
+              "text": "If you installed 2.1.9 on Windows, please install this update with the standard setup installer."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.9",
       "date": "2026-12-02",
       "entries": [

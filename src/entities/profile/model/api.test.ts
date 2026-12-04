@@ -74,6 +74,9 @@ const stored = (over: Record<string, any> = {}): any => ({
 const NORMAL = { schema_version: 1, mode: "browser", custom_override: false, selected: null };
 const MANUAL = { schema_version: 1, mode: "browser", custom_override: true, selected: null };
 
+/** Verbatim from src-tauri/src/ua_check.rs (the INVALID finding's message). */
+const INVALID_MESSAGE = "The stored ua_config is malformed; the write is rejected and the original data is preserved.";
+
 /** `ua_check::enforce`, mirrored (see the header for the one no-op layer). */
 function fakeEnforce(profile: any): void {
   const cls = classifyUa(profile?.ua_config);
@@ -82,7 +85,7 @@ function fakeEnforce(profile: any): void {
       error: "ua_validation_failed",
       class: "invalid",
       legacy: false,
-      findings: [{ code: "INVALID", severity: "error", message: "The stored ua_config is malformed; the write is rejected and the original data is preserved." }],
+      findings: [{ code: "INVALID", severity: "error", message: INVALID_MESSAGE }],
     })}`;
   }
   const cfg = profile?.ua_config ?? null;

@@ -1,0 +1,538 @@
+{
+  "cases": [
+    {
+      "os": "windows",
+      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "hints": {
+        "platform": "Windows",
+        "brand_version": "158"
+      },
+      "reported": {
+        "_meta": {
+          "id": "",
+          "rev": 0,
+          "proxy_id": null,
+          "last_launched_at": null,
+          "gpu_preset_id": "",
+          "extensions": []
+        },
+        "ua_config": {
+          "schema_version": 1,
+          "mode": "browser",
+          "selected": null,
+          "custom_override": false,
+          "origin": "engine-default"
+        },
+        "name": "untitled",
+        "notes": "",
+        "timezone": "auto",
+        "icu_locale": null,
+        "webrtc": "auto",
+        "navigator": {
+          "language": "auto",
+          "accept_language": null,
+          "languages": null,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+          "hardware_concurrency": 8,
+          "device_memory": 16,
+          "do_not_track": null
+        },
+        "client_hints": {
+          "platform": "Windows",
+          "brand_version": "158"
+        },
+        "screen": {
+          "refresh_rate": 60
+        },
+        "media_devices": {
+          "audio_input_count": 1,
+          "audio_output_count": 1,
+          "video_input_count": 1
+        },
+        "geolocation": {
+          "mode": "auto"
+        },
+        "noise": {
+          "canvas": {
+            "enabled": false,
+            "seed": 0
+          },
+          "webgl": {
+            "enabled": false,
+            "seed": 0,
+            "intensity": 0
+          },
+          "audio": {
+            "enabled": false,
+            "seed": 0
+          },
+          "client_rects": {
+            "enabled": false,
+            "seed": 0,
+            "max_offset": 0
+          },
+          "sensors": {
+            "enabled": false,
+            "seed": 0
+          },
+          "fonts": {
+            "enabled": false,
+            "seed": 0
+          }
+        },
+        "blocked_ports": [
+          1080,
+          3030,
+          3128,
+          3389,
+          5800,
+          5900,
+          5901,
+          5938,
+          6568,
+          7070,
+          8080
+        ]
+      },
+      "unreported": {
+        "_meta": {
+          "id": "",
+          "rev": 0,
+          "proxy_id": null,
+          "last_launched_at": null,
+          "gpu_preset_id": "",
+          "extensions": []
+        },
+        "ua_config": {
+          "schema_version": 1,
+          "mode": "browser",
+          "selected": null,
+          "custom_override": false,
+          "origin": "engine-default"
+        },
+        "name": "untitled",
+        "notes": "",
+        "timezone": "auto",
+        "icu_locale": null,
+        "webrtc": "auto",
+        "navigator": {
+          "language": "auto",
+          "accept_language": null,
+          "languages": null,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+          "hardware_concurrency": 8,
+          "device_memory": 16,
+          "do_not_track": null
+        },
+        "screen": {
+          "refresh_rate": 60
+        },
+        "media_devices": {
+          "audio_input_count": 1,
+          "audio_output_count": 1,
+          "video_input_count": 1
+        },
+        "geolocation": {
+          "mode": "auto"
+        },
+        "noise": {
+          "canvas": {
+            "enabled": false,
+            "seed": 0
+          },
+          "webgl": {
+            "enabled": false,
+            "seed": 0,
+            "intensity": 0
+          },
+          "audio": {
+            "enabled": false,
+            "seed": 0
+          },
+          "client_rects": {
+            "enabled": false,
+            "seed": 0,
+            "max_offset": 0
+          },
+          "sensors": {
+            "enabled": false,
+            "seed": 0
+          },
+          "fonts": {
+            "enabled": false,
+            "seed": 0
+          }
+        },
+        "blocked_ports": [
+          1080,
+          3030,
+          3128,
+          3389,
+          5800,
+          5900,
+          5901,
+          5938,
+          6568,
+          7070,
+          8080
+        ]
+      }
+    },
+    {
+      "os": "macos",
+      "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "hints": {
+        "platform": "macOS",
+        "brand_version": "158"
+      },
+      "reported": {
+        "_meta": {
+          "id": "",
+          "rev": 0,
+          "proxy_id": null,
+          "last_launched_at": null,
+          "gpu_preset_id": "",
+          "extensions": []
+        },
+        "ua_config": {
+          "schema_version": 1,
+          "mode": "browser",
+          "selected": null,
+          "custom_override": false,
+          "origin": "engine-default"
+        },
+        "name": "untitled",
+        "notes": "",
+        "timezone": "auto",
+        "icu_locale": null,
+        "webrtc": "auto",
+        "navigator": {
+          "language": "auto",
+          "accept_language": null,
+          "languages": null,
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+          "hardware_concurrency": 8,
+          "device_memory": 16,
+          "do_not_track": null
+        },
+        "client_hints": {
+          "platform": "macOS",
+          "brand_version": "158"
+        },
+        "screen": {
+          "refresh_rate": 60
+        },
+        "media_devices": {
+          "audio_input_count": 1,
+          "audio_output_count": 1,
+          "video_input_count": 1
+        },
+        "geolocation": {
+          "mode": "auto"
+        },
+        "noise": {
+          "canvas": {
+            "enabled": false,
+            "seed": 0
+          },
+          "webgl": {
+            "enabled": false,
+            "seed": 0,
+            "intensity": 0
+          },
+          "audio": {
+            "enabled": false,
+            "seed": 0
+          },
+          "client_rects": {
+            "enabled": false,
+            "seed": 0,
+            "max_offset": 0
+          },
+          "sensors": {
+            "enabled": false,
+            "seed": 0
+          },
+          "fonts": {
+            "enabled": false,
+            "seed": 0
+          }
+        },
+        "blocked_ports": [
+          1080,
+          3030,
+          3128,
+          3389,
+          5800,
+          5900,
+          5901,
+          5938,
+          6568,
+          7070,
+          8080
+        ]
+      },
+      "unreported": {
+        "_meta": {
+          "id": "",
+          "rev": 0,
+          "proxy_id": null,
+          "last_launched_at": null,
+          "gpu_preset_id": "",
+          "extensions": []
+        },
+        "ua_config": {
+          "schema_version": 1,
+          "mode": "browser",
+          "selected": null,
+          "custom_override": false,
+          "origin": "engine-default"
+        },
+        "name": "untitled",
+        "notes": "",
+        "timezone": "auto",
+        "icu_locale": null,
+        "webrtc": "auto",
+        "navigator": {
+          "language": "auto",
+          "accept_language": null,
+          "languages": null,
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+          "hardware_concurrency": 8,
+          "device_memory": 16,
+          "do_not_track": null
+        },
+        "screen": {
+          "refresh_rate": 60
+        },
+        "media_devices": {
+          "audio_input_count": 1,
+          "audio_output_count": 1,
+          "video_input_count": 1
+        },
+        "geolocation": {
+          "mode": "auto"
+        },
+        "noise": {
+          "canvas": {
+            "enabled": false,
+            "seed": 0
+          },
+          "webgl": {
+            "enabled": false,
+            "seed": 0,
+            "intensity": 0
+          },
+          "audio": {
+            "enabled": false,
+            "seed": 0
+          },
+          "client_rects": {
+            "enabled": false,
+            "seed": 0,
+            "max_offset": 0
+          },
+          "sensors": {
+            "enabled": false,
+            "seed": 0
+          },
+          "fonts": {
+            "enabled": false,
+            "seed": 0
+          }
+        },
+        "blocked_ports": [
+          1080,
+          3030,
+          3128,
+          3389,
+          5800,
+          5900,
+          5901,
+          5938,
+          6568,
+          7070,
+          8080
+        ]
+      }
+    },
+    {
+      "os": "linux",
+      "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "hints": {
+        "platform": "Linux",
+        "brand_version": "158"
+      },
+      "reported": {
+        "_meta": {
+          "id": "",
+          "rev": 0,
+          "proxy_id": null,
+          "last_launched_at": null,
+          "gpu_preset_id": "",
+          "extensions": []
+        },
+        "ua_config": {
+          "schema_version": 1,
+          "mode": "browser",
+          "selected": null,
+          "custom_override": false,
+          "origin": "engine-default"
+        },
+        "name": "untitled",
+        "notes": "",
+        "timezone": "auto",
+        "icu_locale": null,
+        "webrtc": "auto",
+        "navigator": {
+          "language": "auto",
+          "accept_language": null,
+          "languages": null,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+          "hardware_concurrency": 8,
+          "device_memory": 16,
+          "do_not_track": null
+        },
+        "client_hints": {
+          "platform": "Linux",
+          "brand_version": "158"
+        },
+        "screen": {
+          "refresh_rate": 60
+        },
+        "media_devices": {
+          "audio_input_count": 1,
+          "audio_output_count": 1,
+          "video_input_count": 1
+        },
+        "geolocation": {
+          "mode": "auto"
+        },
+        "noise": {
+          "canvas": {
+            "enabled": false,
+            "seed": 0
+          },
+          "webgl": {
+            "enabled": false,
+            "seed": 0,
+            "intensity": 0
+          },
+          "audio": {
+            "enabled": false,
+            "seed": 0
+          },
+          "client_rects": {
+            "enabled": false,
+            "seed": 0,
+            "max_offset": 0
+          },
+          "sensors": {
+            "enabled": false,
+            "seed": 0
+          },
+          "fonts": {
+            "enabled": false,
+            "seed": 0
+          }
+        },
+        "blocked_ports": [
+          1080,
+          3030,
+          3128,
+          3389,
+          5800,
+          5900,
+          5901,
+          5938,
+          6568,
+          7070,
+          8080
+        ]
+      },
+      "unreported": {
+        "_meta": {
+          "id": "",
+          "rev": 0,
+          "proxy_id": null,
+          "last_launched_at": null,
+          "gpu_preset_id": "",
+          "extensions": []
+        },
+        "ua_config": {
+          "schema_version": 1,
+          "mode": "browser",
+          "selected": null,
+          "custom_override": false,
+          "origin": "engine-default"
+        },
+        "name": "untitled",
+        "notes": "",
+        "timezone": "auto",
+        "icu_locale": null,
+        "webrtc": "auto",
+        "navigator": {
+          "language": "auto",
+          "accept_language": null,
+          "languages": null,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+          "hardware_concurrency": 8,
+          "device_memory": 16,
+          "do_not_track": null
+        },
+        "screen": {
+          "refresh_rate": 60
+        },
+        "media_devices": {
+          "audio_input_count": 1,
+          "audio_output_count": 1,
+          "video_input_count": 1
+        },
+        "geolocation": {
+          "mode": "auto"
+        },
+        "noise": {
+          "canvas": {
+            "enabled": false,
+            "seed": 0
+          },
+          "webgl": {
+            "enabled": false,
+            "seed": 0,
+            "intensity": 0
+          },
+          "audio": {
+            "enabled": false,
+            "seed": 0
+          },
+          "client_rects": {
+            "enabled": false,
+            "seed": 0,
+            "max_offset": 0
+          },
+          "sensors": {
+            "enabled": false,
+            "seed": 0
+          },
+          "fonts": {
+            "enabled": false,
+            "seed": 0
+          }
+        },
+        "blocked_ports": [
+          1080,
+          3030,
+          3128,
+          3389,
+          5800,
+          5900,
+          5901,
+          5938,
+          6568,
+          7070,
+          8080
+        ]
+      }
+    }
+  ]
+}

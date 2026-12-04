@@ -1,10 +1,13 @@
 import { appReset, appResetFinish, appResetKeepStorage, appResetSetAside, appResetUndo, appRestart } from "../../../entities/settings";
 import { rawError } from "../../../shared/lib/errors";
 
-/** Every key the app keeps in this window's storage starts with it: the
- *  app's own ("shardx." and "shardx-": onboarding, Views, list layouts, the
- *  language, size and motion) and the kit's theme ("shardx-ui-kit-theme"). */
-const PREFIX = "shardx";
+/** Every key the app keeps in this window's storage starts with one of
+ *  these: "nexora" (the current names, the kit's theme included) or
+ *  "shardx" (what builds before the rename kept: onboarding, Views, list
+ *  layouts, the language, size and motion, and any legacy key the
+ *  startup migration has not moved yet). */
+const PREFIXES = ["nexora", "shardx"];
+const isAppKey = (key: string) => PREFIXES.some((p) => key.startsWith(p));
 
 /** reset.rs's words, exactly, when the disk no longer matches the plan shown. */
 const CHANGED = "Your data changed. Check again.";
@@ -19,7 +22,7 @@ function appStorage(): Record<string, string> {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key?.startsWith(PREFIX)) out[key] = localStorage.getItem(key) ?? "";
+      if (key && isAppKey(key)) out[key] = localStorage.getItem(key) ?? "";
     }
   } catch { /* blocked storage: nothing kept there */ }
   return out;
@@ -37,7 +40,7 @@ function takeAppStorage(): void {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key?.startsWith(PREFIX)) keys.push(key);
+      if (key && isAppKey(key)) keys.push(key);
     }
     for (const key of keys) localStorage.removeItem(key);
   } catch { /* blocked storage: nothing kept there */ }

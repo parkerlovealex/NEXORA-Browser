@@ -48,10 +48,10 @@ test("a key found again is sent again and goes, even when the backend had its co
 });
 
 test("keys that go together go in one send, a missing one as null", async () => {
-  const s = storage({ "shardx-folders": "[\"Empty1\"]" });
+  const s = storage({ "nexora-folders": "[\"Empty1\"]" });
   const b = backend();
-  assert.equal(await handOver(s, ["shardx-folders", "shardx.folderMeta"], b.send), true);
-  assert.deepEqual(b.sent, [{ "shardx-folders": "[\"Empty1\"]", "shardx.folderMeta": null }]);
+  assert.equal(await handOver(s, ["nexora-folders", "shardx.folderMeta"], b.send), true);
+  assert.deepEqual(b.sent, [{ "nexora-folders": "[\"Empty1\"]", "shardx.folderMeta": null }]);
   assert.deepEqual(s.keys(), []);
 });
 

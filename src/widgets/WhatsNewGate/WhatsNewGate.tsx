@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { useWhatsNew } from "../../shared/model/whatsNew";
 
-const SEEN_KEY = "shardx-patchlog-seen-version";
+const SEEN_KEY = "nexora-patchlog-seen-version";
 
 /** Opens What's new on the first run after an update, and tells a first
  *  install from an update (`installKind`) for the welcome. Renders nothing. */

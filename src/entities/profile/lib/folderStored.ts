@@ -11,7 +11,7 @@ export type Known<C extends string, I extends string> = { colors: readonly C[]; 
 
 /** Where builds before the backend kept them, handed over once. */
 export const LEGACY_META = "shardx.folderMeta";
-export const LEGACY_REGISTRY = "shardx-folders";
+export const LEGACY_REGISTRY = "nexora-folders";
 
 // The first build stored hex values; they map onto the palette's ids.
 const LEGACY_HEX: Record<string, string> = {

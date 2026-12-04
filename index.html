@@ -9,7 +9,8 @@
       // script's hash to the page's CSP by itself (backend B6).
       (function () {
         try {
-          var stored = localStorage.getItem("shardx-ui-kit-theme");
+          var stored = localStorage.getItem("nexora-ui-kit-theme");
+          if (stored === null) stored = localStorage.getItem("shardx-ui-kit-theme");
           var dark = stored === "dark" || (stored !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
           var root = document.documentElement;
           root.setAttribute("data-theme", dark ? "dark" : "light");

@@ -133,7 +133,7 @@ export function daysUntil(unixSecs: number): number {
 }
 
 // Single UTM tag appended to every outbound shardx.com link.
-export const UTM_QS = "utm_source=shardx&utm_medium=referral&utm_campaign=shardx-launcher";
+export const UTM_QS = "utm_source=shardx&utm_medium=referral&utm_campaign=nexora-browser";
 export const withUtm = (url: string) => url + (url.includes("?") ? "&" : "?") + UTM_QS;
 
 // ProxyShard dashboard (account, billing, API key).

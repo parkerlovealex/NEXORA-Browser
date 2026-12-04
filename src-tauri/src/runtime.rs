@@ -2815,7 +2815,7 @@ pub async fn launcher_update_check(app: tauri::AppHandle) -> Result<LauncherVers
 
     let url = format!("https://api.github.com/repos/{LAUNCHER_RELEASE_REPO}/releases/latest");
     let client = match reqwest::Client::builder()
-        .user_agent(format!("shardx-launcher/{current}"))
+        .user_agent(format!("NEXORA-Browser/{current}"))
         .build()
     {
         Ok(c) => c,

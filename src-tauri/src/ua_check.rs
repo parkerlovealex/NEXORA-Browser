@@ -153,3 +153,113 @@ pub fn enforce(stored: &StoredProfile) -> anyhow::Result<Vec<Finding>> {
     });
     anyhow::bail!("UA validation failed: {}", report);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // The fixtures' engine (src/entities/profile/lib/ua-validation-fixtures.json):
+    // with nothing installed, `engine_major` falls back to the compiled-in
+    // CHROMIUM_VERSION, whose major is 158.
+    const UA_WIN_158: &str =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+    const UA_WIN_140: &str =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+    const UA_MAC_158: &str =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+    fn stored(payload: Value) -> StoredProfile {
+        serde_json::from_value(payload).expect("a test payload is a stored profile")
+    }
+
+    /// A stored profile the way an ingress hands it over: `_meta` plus the
+    /// fingerprint config flattened beside it.
+    fn profile(ua: &str, ua_config: Option<Value>) -> StoredProfile {
+        let mut payload = json!({
+            "_meta": { "id": "" },
+            "navigator": { "user_agent": ua, "platform": "Win32" },
+        });
+        if let Some(cfg) = ua_config {
+            payload["ua_config"] = cfg;
+        }
+        stored(payload)
+    }
+
+    fn normal() -> Value {
+        json!({ "schema_version": 1, "mode": "browser", "custom_override": false, "selected": null })
+    }
+
+    fn refused(p: &StoredProfile) -> String {
+        enforce(p).expect_err("the boundary must refuse").to_string()
+    }
+
+    /// Phase 4.3c.7 Item 1 (Rust supplement), proof 1: the real `enforce`
+    /// rejects an unparseable user agent. H1 blocks even a legacy profile —
+    /// corrupt data is not a choice the legacy policy preserves.
+    #[test]
+    fn enforce_rejects_an_unparseable_user_agent() {
+        let _root = crate::store::test_root("ua-check-h1");
+        let err = refused(&profile("not a user agent", None));
+        assert!(err.contains("UA validation failed"), "{err}");
+        assert!(err.contains("\"code\":\"H1\""), "{err}");
+    }
+
+    /// Proof 1: a normal profile whose UA names another engine major than
+    /// the installed engine is rejected (H2).
+    #[test]
+    fn enforce_rejects_an_engine_mismatch_for_a_normal_profile() {
+        let _root = crate::store::test_root("ua-check-h2");
+        let err = refused(&profile(UA_WIN_140, Some(normal())));
+        assert!(err.contains("\"code\":\"H2\""), "{err}");
+    }
+
+    /// Proof 1: a UA claiming another OS than the profile's is rejected (H3).
+    #[test]
+    fn enforce_rejects_a_user_agent_contradicting_the_profiles_os() {
+        let _root = crate::store::test_root("ua-check-h3");
+        let err = refused(&profile(UA_MAC_158, Some(normal())));
+        assert!(err.contains("\"code\":\"H3\""), "{err}");
+    }
+
+    /// Proof 2: a malformed `ua_config` fails closed — the INVALID report,
+    /// whatever shape the malformation takes.
+    #[test]
+    fn enforce_fails_closed_on_a_malformed_ua_config() {
+        let _root = crate::store::test_root("ua-check-invalid");
+        for cfg in [
+            json!({ "schema_version": 2, "mode": "browser" }),
+            json!({ "schema_version": 1, "mode": "bogus" }),
+            json!("garbage"),
+        ] {
+            let err = refused(&profile(UA_WIN_158, Some(cfg)));
+            assert!(err.contains("\"code\":\"INVALID\""), "{err}");
+            assert!(err.contains("\"class\":\"invalid\""), "{err}");
+        }
+    }
+
+    /// Proof 5 at the boundary: valid profiles pass — a legacy one with no
+    /// `ua_config` at all, and a normal selection-free one.
+    #[test]
+    fn enforce_accepts_valid_profiles() {
+        let _root = crate::store::test_root("ua-check-valid");
+        for p in [profile(UA_WIN_158, None), profile(UA_WIN_158, Some(normal()))] {
+            let findings = enforce(&p).expect("a valid profile passes the boundary");
+            assert!(
+                findings.iter().all(|f| f.severity != Severity::Error),
+                "no error findings for a valid profile: {findings:?}"
+            );
+        }
+    }
+
+    /// The manual-override exemption lives in the real validator: an engine
+    /// mismatch under an override is a warning (W4), not a refusal.
+    #[test]
+    fn enforce_keeps_the_manual_override_engine_exemption() {
+        let _root = crate::store::test_root("ua-check-override");
+        let manual = json!({ "schema_version": 1, "mode": "browser", "custom_override": true, "selected": null });
+        let findings = enforce(&profile(UA_WIN_140, Some(manual))).expect("an override passes");
+        assert!(findings.iter().any(|f| f.code == "W4"), "{findings:?}");
+        assert!(findings.iter().all(|f| f.severity != Severity::Error), "{findings:?}");
+    }
+}

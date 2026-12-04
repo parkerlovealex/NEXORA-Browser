@@ -1424,3 +1424,100 @@ mod tests {
         assert_eq!(folder_of("fb2"), "");
     }
 }
+
+#[cfg(test)]
+mod save_boundary_tests {
+    use super::profile::{SaveOpts, StoredProfile};
+    use super::{profile, Door, Ticket};
+    use serde_json::{json, Value};
+
+    const UA_WIN_158: &str =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+    fn stored(payload: Value) -> StoredProfile {
+        serde_json::from_value(payload).expect("a test payload is a stored profile")
+    }
+
+    fn valid(id: &str) -> StoredProfile {
+        stored(json!({
+            "_meta": { "id": id },
+            "name": "Boundary",
+            "navigator": { "user_agent": UA_WIN_158, "platform": "Win32" },
+        }))
+    }
+
+    fn on_disk(id: &str) -> bool {
+        crate::store::profiles_dir().unwrap().join(format!("{id}.json")).exists()
+    }
+
+    /// Phase 4.3c.7 Item 1 (Rust supplement), proof 3: the shared save —
+    /// the one every whole-profile ingress funnels into — refuses an
+    /// invalid profile at `ua_check::enforce`, its first act, so nothing
+    /// reaches the disk at all.
+    #[tokio::test]
+    async fn save_refuses_an_invalid_profile_before_anything_is_written() {
+        let _root = crate::store::test_root("save-boundary-refuse");
+
+        let mut bad = valid("ua-boundary-bad");
+        bad.config["navigator"]["user_agent"] = json!("not a user agent");
+        let err = profile::save(Door("profile_save"), &Ticket::now(), bad, SaveOpts::default())
+            .await
+            .expect_err("an unparseable UA must be refused");
+        assert!(format!("{err:#}").contains("UA validation failed"), "{err:#}");
+        assert!(!on_disk("ua-boundary-bad"), "a refused save writes nothing");
+
+        let mut malformed = valid("ua-boundary-malformed");
+        malformed.config.insert("ua_config".into(), json!({ "schema_version": 2, "mode": "browser" }));
+        let err = profile::save(Door("profile_save"), &Ticket::now(), malformed, SaveOpts::default())
+            .await
+            .expect_err("a malformed ua_config must fail closed");
+        assert!(format!("{err:#}").contains("\"code\":\"INVALID\""), "{err:#}");
+        assert!(!on_disk("ua-boundary-malformed"), "a refused save writes nothing");
+    }
+
+    /// Proof 5 through the shared save: a valid profile is written, and
+    /// what loads back carries the UA it was saved with.
+    #[tokio::test]
+    async fn save_accepts_a_valid_profile_and_writes_it() {
+        let _root = crate::store::test_root("save-boundary-accept");
+        let meta = profile::save(Door("profile_save"), &Ticket::now(), valid(""), SaveOpts::default())
+            .await
+            .expect("a valid profile saves");
+        assert!(!meta.id.is_empty(), "a new profile is given its id");
+        assert!(on_disk(&meta.id));
+        let back = profile::load_raw(&meta.id).unwrap();
+        assert_eq!(back.config["navigator"]["user_agent"], json!(UA_WIN_158));
+    }
+
+    /// Proof 4: a re-save of an existing profile passes through the same
+    /// boundary. A corrupted re-save is refused and the stored original is
+    /// preserved untouched; a sound edit re-saves and lands.
+    #[tokio::test]
+    async fn a_resave_of_an_existing_profile_passes_through_the_same_boundary() {
+        let _root = crate::store::test_root("save-boundary-resave");
+        let meta = profile::save(Door("profile_save"), &Ticket::now(), valid(""), SaveOpts::default())
+            .await
+            .unwrap();
+        let id = meta.id;
+
+        let mut corrupted = profile::load_raw(&id).unwrap();
+        corrupted.config["navigator"]["user_agent"] = json!("not a user agent");
+        let err = profile::save(Door("profile_save"), &Ticket::now(), corrupted, SaveOpts::default())
+            .await
+            .expect_err("a corrupted re-save must be refused");
+        assert!(format!("{err:#}").contains("UA validation failed"), "{err:#}");
+        let after = profile::load_raw(&id).unwrap();
+        assert_eq!(
+            after.config["navigator"]["user_agent"],
+            json!(UA_WIN_158),
+            "the refused re-save leaves the stored profile as it was"
+        );
+
+        let mut edited = profile::load_raw(&id).unwrap();
+        edited.config.insert("name".into(), json!("Renamed"));
+        profile::save(Door("profile_save"), &Ticket::now(), edited, SaveOpts::default())
+            .await
+            .unwrap();
+        assert_eq!(profile::load_raw(&id).unwrap().config["name"], json!("Renamed"));
+    }
+}

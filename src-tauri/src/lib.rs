@@ -3337,3 +3337,67 @@ mod phone_tests {
         assert!([8.0, 16.0, 32.0].contains(&picks.device_memory), "{}", picks.device_memory);
     }
 }
+
+#[cfg(test)]
+mod save_here_boundary_tests {
+    use super::save_profile_here;
+    use serde_json::{json, Value};
+
+    const UA_WIN_158: &str =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+    fn payload() -> Value {
+        json!({
+            "_meta": { "id": "" },
+            "navigator": { "user_agent": UA_WIN_158, "platform": "Win32" },
+        })
+    }
+
+    fn a_profile_file_exists() -> bool {
+        let dir = crate::store::profiles_dir().unwrap();
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+    }
+
+    /// Phase 4.3c.7 Item 1 (Rust supplement), proof 6: this machine's own
+    /// save — a run's profiles and temporary ones — calls
+    /// `ua_check::enforce` itself before `space::profile::save_here`, so an
+    /// unparseable UA is refused and nothing is written.
+    #[test]
+    fn save_profile_here_refuses_an_unparseable_user_agent() {
+        let _root = crate::store::test_root("save-here-refuse");
+        let mut p = payload();
+        p["navigator"]["user_agent"] = json!("not a user agent");
+        let err = save_profile_here(None, p, false).expect_err("an unparseable UA must be refused");
+        assert!(err.contains("UA validation failed"), "{err}");
+        assert!(err.contains("\"code\":\"H1\""), "{err}");
+        assert!(!a_profile_file_exists(), "a refused save writes nothing");
+    }
+
+    /// Proof 6: a malformed `ua_config` fails closed on this path too.
+    #[test]
+    fn save_profile_here_fails_closed_on_a_malformed_ua_config() {
+        let _root = crate::store::test_root("save-here-invalid");
+        let mut p = payload();
+        p["ua_config"] = json!({ "schema_version": 2, "mode": "browser" });
+        let err = save_profile_here(None, p, false).expect_err("a malformed ua_config must fail closed");
+        assert!(err.contains("\"code\":\"INVALID\""), "{err}");
+        assert!(!a_profile_file_exists(), "a refused save writes nothing");
+    }
+
+    /// Proof 6: a valid temporary profile — the shape the temporary-profile
+    /// API saves through here — is accepted and written.
+    #[test]
+    fn save_profile_here_accepts_a_valid_temporary_profile() {
+        let _root = crate::store::test_root("save-here-accept");
+        let mut p = payload();
+        p["_meta"]["temporary"] = json!(true);
+        let meta = save_profile_here(None, p, false).expect("a valid temporary profile saves");
+        assert!(!meta.id.is_empty(), "a new profile is given its id");
+        let back = crate::space::profile::load_raw(&meta.id).unwrap();
+        assert!(back.meta.temporary);
+        assert_eq!(back.config["navigator"]["user_agent"], json!(UA_WIN_158));
+    }
+}

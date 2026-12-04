@@ -1,0 +1,706 @@
+{
+ "cases": [
+  {
+   "name": "gpu-only preset switch (existing profile, Windows donor)",
+   "op": "gpu-only",
+   "prev": {
+    "_meta": {
+     "id": "p-a",
+     "rev": 3,
+     "proxy_id": "px-1",
+     "last_launched_at": "@1700000000",
+     "created_at": "@1690000000",
+     "pinned": true,
+     "folder": "Shops",
+     "gpu_preset_id": "gpu-old",
+     "extensions": [
+      "ublock"
+     ],
+     "color": "#f59e0b",
+     "total_runtime_ms": 3600000
+    },
+    "name": "Alpha",
+    "notes": "first",
+    "timezone": "auto",
+    "icu_locale": null,
+    "webrtc": "auto",
+    "navigator": {
+     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+     "platform": "Win32",
+     "hardware_concurrency": 8,
+     "device_memory": 8,
+     "language": "auto",
+     "accept_language": null,
+     "languages": null,
+     "platform_version": "10.0.0",
+     "do_not_track": null
+    },
+    "client_hints": {
+     "platform": "Windows",
+     "brand_version": "152",
+     "platform_version": "10.0.0"
+    },
+    "screen": {
+     "width": 1920,
+     "height": 1080,
+     "avail_width": 1920,
+     "avail_height": 1040,
+     "color_depth": 24,
+     "device_pixel_ratio": 1,
+     "refresh_rate": 60
+    },
+    "window": {
+     "outer_width": 1920,
+     "outer_height": 1039,
+     "inner_width": 1920,
+     "inner_height": 952
+    },
+    "webgl": {
+     "vendor": "Google Inc.",
+     "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+    },
+    "ua_config": {
+     "schema_version": 1,
+     "mode": "browser",
+     "selected": {
+      "catalog_release_id": "2026.11.28.3",
+      "platform": "windows",
+      "device_id": null,
+      "browser_id": "chrome",
+      "browser_version": "152.0.0.0",
+      "template_id": null
+     },
+     "custom_override": false,
+     "origin": "donor"
+    },
+    "media_devices": {
+     "audio_input_count": 1,
+     "audio_output_count": 1,
+     "video_input_count": 1
+    },
+    "geolocation": {
+     "mode": "auto"
+    },
+    "noise": {
+     "canvas": {
+      "enabled": true,
+      "seed": 111
+     },
+     "webgl": {
+      "enabled": true,
+      "seed": 222,
+      "intensity": 0.0005
+     },
+     "audio": {
+      "enabled": true,
+      "seed": 333
+     },
+     "client_rects": {
+      "enabled": false,
+      "seed": 0,
+      "max_offset": 0
+     },
+     "sensors": {
+      "enabled": false,
+      "seed": 0
+     },
+     "fonts": {
+      "enabled": false,
+      "seed": 0
+     }
+    },
+    "blocked_ports": [
+     3389,
+     5900,
+     5901,
+     5800,
+     7070,
+     6568,
+     5938,
+     1080,
+     8080,
+     3128,
+     3030
+    ]
+   },
+   "current": {
+    "id": "gpu-old",
+    "label": "Windows 10, Intel UHD 630",
+    "platform": "Windows",
+    "payload": {
+     "navigator": {
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+      "platform": "Win32",
+      "hardware_concurrency": 8,
+      "device_memory": 8,
+      "language": "en-US",
+      "platform_version": "10.0.0"
+     },
+     "client_hints": {
+      "platform_version": "10.0.0"
+     },
+     "screen": {
+      "width": 1920,
+      "height": 1080,
+      "avail_width": 1920,
+      "avail_height": 1040,
+      "color_depth": 24,
+      "device_pixel_ratio": 1,
+      "refresh_rate": 60
+     },
+     "webgl": {
+      "vendor": "Google Inc.",
+      "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+     }
+    }
+   },
+   "donor": {
+    "id": "gpu-new",
+    "label": "Windows 11, NVIDIA RTX 4070",
+    "platform": "Windows",
+    "payload": {
+     "navigator": {
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "platform": "Win32",
+      "hardware_concurrency": 16,
+      "device_memory": 16,
+      "language": "en-US",
+      "platform_version": "15.0.0"
+     },
+     "client_hints": {
+      "platform_version": "15.0.0"
+     },
+     "screen": {
+      "width": 2560,
+      "height": 1440,
+      "avail_width": 2560,
+      "avail_height": 1392,
+      "color_depth": 24,
+      "device_pixel_ratio": 1,
+      "refresh_rate": 60
+     },
+     "webgl": {
+      "vendor": "Google Inc.",
+      "renderer": "ANGLE (NVIDIA GeForce RTX 4070)"
+     }
+    }
+   },
+   "picks": {
+    "hardware_concurrency": 16,
+    "device_memory": 16,
+    "platform_version": "15.0.0"
+   },
+   "controlExpect": {
+    "name": "Alpha",
+    "notes": "first",
+    "timezone": "auto",
+    "icu_locale": null,
+    "webrtc": "auto",
+    "navigator": {
+     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+     "platform": "Win32",
+     "hardware_concurrency": 8,
+     "device_memory": 8,
+     "language": "auto",
+     "accept_language": null,
+     "languages": null,
+     "platform_version": "10.0.0",
+     "do_not_track": null
+    },
+    "client_hints": {
+     "platform": "Windows",
+     "brand_version": "152",
+     "platform_version": "10.0.0"
+    },
+    "screen": {
+     "width": 1920,
+     "height": 1080,
+     "avail_width": 1920,
+     "avail_height": 1040,
+     "color_depth": 24,
+     "device_pixel_ratio": 1,
+     "refresh_rate": 60
+    },
+    "window": {
+     "outer_width": 1920,
+     "outer_height": 1039,
+     "inner_width": 1920,
+     "inner_height": 952
+    },
+    "webgl": {
+     "vendor": "Google Inc.",
+     "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+    },
+    "ua_config": {
+     "schema_version": 1,
+     "mode": "browser",
+     "selected": {
+      "catalog_release_id": "2026.11.28.3",
+      "platform": "windows",
+      "device_id": null,
+      "browser_id": "chrome",
+      "browser_version": "152.0.0.0",
+      "template_id": null
+     },
+     "custom_override": false,
+     "origin": "donor"
+    },
+    "media_devices": {
+     "audio_input_count": 1,
+     "audio_output_count": 1,
+     "video_input_count": 1
+    },
+    "geolocation": {
+     "mode": "auto"
+    },
+    "noise": {
+     "canvas": {
+      "enabled": true,
+      "seed": 111
+     },
+     "webgl": {
+      "enabled": true,
+      "seed": 222,
+      "intensity": 0.0005
+     },
+     "audio": {
+      "enabled": true,
+      "seed": 333
+     },
+     "client_rects": {
+      "enabled": false,
+      "seed": 0,
+      "max_offset": 0
+     },
+     "sensors": {
+      "enabled": false,
+      "seed": 0
+     },
+     "fonts": {
+      "enabled": false,
+      "seed": 0
+     }
+    },
+    "blocked_ports": [
+     1080,
+     3030,
+     3128,
+     3389,
+     5800,
+     5900,
+     5901,
+     5938,
+     6568,
+     7070,
+     8080
+    ],
+    "_meta": {
+     "id": "p-a",
+     "rev": 3,
+     "proxy_id": "px-1",
+     "last_launched_at": null,
+     "created_at": "@1690000000",
+     "pinned": true,
+     "folder": "Shops",
+     "gpu_preset_id": "gpu-old",
+     "extensions": [
+      "ublock"
+     ],
+     "color": "#f59e0b",
+     "total_runtime_ms": 3600000
+    }
+   },
+   "expect": {
+    "navigator": {
+     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+     "platform": "Win32",
+     "hardware_concurrency": 16,
+     "device_memory": 16,
+     "language": "auto",
+     "platform_version": "15.0.0",
+     "accept_language": null,
+     "languages": null,
+     "do_not_track": null
+    },
+    "client_hints": {
+     "platform_version": "15.0.0",
+     "platform": "Windows"
+    },
+    "screen": {
+     "width": 2560,
+     "height": 1440,
+     "avail_width": 2560,
+     "avail_height": 1392,
+     "color_depth": 24,
+     "device_pixel_ratio": 1,
+     "refresh_rate": 60
+    },
+    "webgl": {
+     "vendor": "Google Inc.",
+     "renderer": "ANGLE (NVIDIA GeForce RTX 4070)"
+    },
+    "_meta": {
+     "id": "p-a",
+     "rev": 3,
+     "proxy_id": "px-1",
+     "last_launched_at": null,
+     "created_at": "@1690000000",
+     "pinned": true,
+     "folder": "Shops",
+     "gpu_preset_id": "gpu-new",
+     "extensions": [
+      "ublock"
+     ],
+     "color": "#f59e0b",
+     "total_runtime_ms": 3600000
+    },
+    "ua_config": {
+     "schema_version": 1,
+     "mode": "browser",
+     "selected": {
+      "catalog_release_id": "2026.11.28.3",
+      "platform": "windows",
+      "device_id": null,
+      "browser_id": "chrome",
+      "browser_version": "152.0.0.0",
+      "template_id": null
+     },
+     "custom_override": false,
+     "origin": "donor"
+    },
+    "name": "Alpha",
+    "notes": "first",
+    "timezone": "auto",
+    "icu_locale": null,
+    "webrtc": "auto",
+    "media_devices": {
+     "audio_input_count": 1,
+     "audio_output_count": 1,
+     "video_input_count": 1
+    },
+    "geolocation": {
+     "mode": "auto"
+    },
+    "noise": {
+     "canvas": {
+      "enabled": true,
+      "seed": 0
+     },
+     "webgl": {
+      "enabled": true,
+      "seed": 0,
+      "intensity": 0.0005
+     },
+     "audio": {
+      "enabled": true,
+      "seed": 0
+     },
+     "client_rects": {
+      "enabled": false,
+      "seed": 0,
+      "max_offset": 0
+     },
+     "sensors": {
+      "enabled": false,
+      "seed": 0
+     },
+     "fonts": {
+      "enabled": false,
+      "seed": 0
+     }
+    },
+    "blocked_ports": [
+     1080,
+     3030,
+     3128,
+     3389,
+     5800,
+     5900,
+     5901,
+     5938,
+     6568,
+     7070,
+     8080
+    ]
+   }
+  },
+  {
+   "name": "complete preset application (existing profile, macOS donor, manual override cleared)",
+   "op": "complete",
+   "prev": {
+    "_meta": {
+     "id": "p-b",
+     "rev": 5,
+     "proxy_id": "px-9",
+     "last_launched_at": "@1700001000",
+     "created_at": "@1691000000",
+     "gpu_preset_id": "gpu-old",
+     "extensions": [
+      "ublock",
+      "cookie-editor"
+     ],
+     "folder": "Ads"
+    },
+    "name": "Beta",
+    "notes": "b-note",
+    "timezone": "auto",
+    "icu_locale": null,
+    "webrtc": "auto",
+    "navigator": {
+     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.33 Safari/537.36",
+     "platform": "Win32",
+     "hardware_concurrency": 8,
+     "device_memory": 8,
+     "language": "auto",
+     "accept_language": null,
+     "languages": null,
+     "platform_version": "15.0.0",
+     "do_not_track": null
+    },
+    "client_hints": {
+     "platform": "Windows",
+     "brand_version": "159",
+     "platform_version": "15.0.0"
+    },
+    "screen": {
+     "width": 1920,
+     "height": 1080,
+     "avail_width": 1920,
+     "avail_height": 1040,
+     "color_depth": 24,
+     "device_pixel_ratio": 1,
+     "refresh_rate": 60
+    },
+    "window": {
+     "outer_width": 1920,
+     "outer_height": 1039,
+     "inner_width": 1920,
+     "inner_height": 952
+    },
+    "webgl": {
+     "vendor": "Google Inc.",
+     "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+    },
+    "ua_config": {
+     "schema_version": 1,
+     "mode": "browser",
+     "selected": {
+      "catalog_release_id": "2026.11.28.3",
+      "platform": "windows",
+      "device_id": null,
+      "browser_id": "chrome",
+      "browser_version": "159.0.8154.33",
+      "template_id": null
+     },
+     "custom_override": true,
+     "origin": "donor",
+     "override_base": {
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "source": "donor"
+     }
+    },
+    "media_devices": {
+     "audio_input_count": 1,
+     "audio_output_count": 2,
+     "video_input_count": 1
+    },
+    "geolocation": {
+     "mode": "manual",
+     "latitude": 40.7128,
+     "longitude": -74.006,
+     "accuracy": 25
+    },
+    "noise": {
+     "canvas": {
+      "enabled": false,
+      "seed": 0
+     },
+     "webgl": {
+      "enabled": true,
+      "seed": 444,
+      "intensity": 0.0005
+     },
+     "audio": {
+      "enabled": false,
+      "seed": 0
+     },
+     "client_rects": {
+      "enabled": true,
+      "seed": 555,
+      "max_offset": 1
+     },
+     "sensors": {
+      "enabled": true,
+      "seed": 666
+     },
+     "fonts": {
+      "enabled": true,
+      "seed": 777
+     }
+    },
+    "blocked_ports": [
+     3389,
+     5900,
+     5901,
+     5800,
+     7070,
+     6568,
+     5938,
+     1080,
+     8080,
+     3128,
+     3030
+    ]
+   },
+   "donor": {
+    "id": "gpu-mac-new",
+    "label": "macOS 14, Apple M1",
+    "platform": "macOS",
+    "payload": {
+     "navigator": {
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+      "hardware_concurrency": 8,
+      "device_memory": 8,
+      "language": "en-US",
+      "platform_version": "14.6.1"
+     },
+     "client_hints": {
+      "platform_version": "14.6.1"
+     },
+     "screen": {
+      "width": 1512,
+      "height": 982,
+      "avail_width": 1512,
+      "avail_height": 944,
+      "color_depth": 24,
+      "device_pixel_ratio": 2,
+      "refresh_rate": 60
+     },
+     "webgl": {
+      "vendor": "Google Inc.",
+      "renderer": "ANGLE (Apple M1)"
+     }
+    }
+   },
+   "picks": {
+    "hardware_concurrency": 8,
+    "device_memory": 8,
+    "platform_version": "14.6.1"
+   },
+   "expect": {
+    "navigator": {
+     "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+     "hardware_concurrency": 8,
+     "device_memory": 8,
+     "language": "auto",
+     "platform_version": "14.6.1",
+     "accept_language": null,
+     "languages": null,
+     "do_not_track": null,
+     "platform": "MacIntel"
+    },
+    "client_hints": {
+     "platform_version": "14.6.1",
+     "platform": "macOS"
+    },
+    "screen": {
+     "width": 1512,
+     "height": 982,
+     "avail_width": 1512,
+     "avail_height": 944,
+     "color_depth": 24,
+     "device_pixel_ratio": 2,
+     "refresh_rate": 60
+    },
+    "webgl": {
+     "vendor": "Google Inc.",
+     "renderer": "ANGLE (Apple M1)"
+    },
+    "_meta": {
+     "id": "p-b",
+     "rev": 5,
+     "proxy_id": "px-9",
+     "last_launched_at": null,
+     "created_at": "@1691000000",
+     "gpu_preset_id": "gpu-mac-new",
+     "extensions": [
+      "ublock",
+      "cookie-editor"
+     ],
+     "folder": "Ads"
+    },
+    "ua_config": {
+     "schema_version": 1,
+     "mode": "browser",
+     "selected": {
+      "catalog_release_id": "2026.11.28.3",
+      "platform": "windows",
+      "device_id": null,
+      "browser_id": "chrome",
+      "browser_version": "159.0.8154.33",
+      "template_id": null
+     },
+     "custom_override": false,
+     "origin": "donor"
+    },
+    "name": "Beta",
+    "notes": "b-note",
+    "timezone": "auto",
+    "icu_locale": null,
+    "webrtc": "auto",
+    "media_devices": {
+     "audio_input_count": 1,
+     "audio_output_count": 2,
+     "video_input_count": 1
+    },
+    "geolocation": {
+     "mode": "manual",
+     "latitude": 40.7128,
+     "longitude": -74.006,
+     "accuracy": 25
+    },
+    "noise": {
+     "canvas": {
+      "enabled": false,
+      "seed": 0
+     },
+     "webgl": {
+      "enabled": true,
+      "seed": 0,
+      "intensity": 0.0005
+     },
+     "audio": {
+      "enabled": false,
+      "seed": 0
+     },
+     "client_rects": {
+      "enabled": true,
+      "seed": 0,
+      "max_offset": 1
+     },
+     "sensors": {
+      "enabled": true,
+      "seed": 0
+     },
+     "fonts": {
+      "enabled": true,
+      "seed": 0
+     }
+    },
+    "blocked_ports": [
+     1080,
+     3030,
+     3128,
+     3389,
+     5800,
+     5900,
+     5901,
+     5938,
+     6568,
+     7070,
+     8080
+    ]
+   }
+  }
+ ]
+}

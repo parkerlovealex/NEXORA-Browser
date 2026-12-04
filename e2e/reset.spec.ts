@@ -17,7 +17,7 @@ type Mock = {
   };
 };
 
-const BACKUP = "/Users/you/Library/Application Support/shardx-launcher-backup-2026-09-01-120000";
+const BACKUP = "/Users/you/Library/Application Support/nexora-browser-backup-2026-09-01-120000";
 
 const storage = async (page: Page) => {
   await openApp(page, { section: "settings" });
@@ -37,14 +37,14 @@ const counts = (page: Page) => page.evaluate(() => {
 
 test("Delete all data counts what goes, asks twice, keeps a backup and starts over", async ({ page }) => {
   await storage(page);
-  await page.evaluate(() => { localStorage.setItem("shardx.e2eMarker", "1"); localStorage.setItem("elsewhere.keep", "1"); });
+  await page.evaluate(() => { localStorage.setItem("shardx.e2eMarker", "1"); localStorage.setItem("nexora.e2eMarker", "1"); localStorage.setItem("elsewhere.keep", "1"); });
   // tags.json and folders.json, which go to the backup with the settings.
   await page.evaluate(() => Object.assign((window as unknown as Mock).__shardxMock.state, {
     tags: { tags: [{ id: "t-vip", name: "VIP", color: "violet" }], by_profile: {} },
     folders: { registry: ["Empty1"], meta: { Empty1: { color: "green", icon: "cart" } } },
   }));
   const row = page.locator("[data-setting='delete-all-data']");
-  await expect(row).toContainText("Moves every profile, proxy and setting out of ShardBrowser into a backup folder. The browser engine stays installed.");
+  await expect(row).toContainText("Moves every profile, proxy and setting out of NEXORA Browser into a backup folder. The browser engine stays installed.");
   // No reset yet: no backup to show.
   await expect(page.locator("[data-setting='reset-backup']")).toHaveCount(0);
   const n = await counts(page);
@@ -90,7 +90,7 @@ test("Delete all data counts what goes, asks twice, keeps a backup and starts ov
   // The end says where the old data is, and waits for Restart.
   await expect(whole).toHaveAttribute("data-deleting-all", "done", { timeout: 10_000 });
   await expect(whole.locator("[data-delete-all-backup]")).toHaveText(`Your old data is kept in ${BACKUP}. Delete that folder when you no longer need it.`);
-  const restart = whole.getByRole("button", { name: "Restart ShardBrowser" });
+  const restart = whole.getByRole("button", { name: "Restart NEXORA Browser" });
   await expect(restart).toBeFocused();
 
   const reloaded = page.waitForEvent("load", { timeout: 15_000 });
@@ -104,11 +104,11 @@ test("Delete all data counts what goes, asks twice, keeps a backup and starts ov
     return {
       profiles: Object.keys(s.profiles).length, proxies: s.proxies.length, bookmarks: s.bookmarks.length,
       projects: s.automation.length, psKey: s.psKey, imported: s.fingerprints.filter((f) => !f.builtin).length,
-      library: s.fingerprints.length, marker: localStorage.getItem("shardx.e2eMarker"), other: localStorage.getItem("elsewhere.keep"),
+      library: s.fingerprints.length, marker: localStorage.getItem("shardx.e2eMarker"), nexoraMarker: localStorage.getItem("nexora.e2eMarker"), other: localStorage.getItem("elsewhere.keep"),
       tags: s.tags ?? null, folders: s.folders ?? null,
     };
   });
-  expect(after).toMatchObject({ profiles: 0, proxies: 0, bookmarks: 0, projects: 0, psKey: "", imported: 0, marker: null, other: "1", tags: null, folders: null });
+  expect(after).toMatchObject({ profiles: 0, proxies: 0, bookmarks: 0, projects: 0, psKey: "", imported: 0, marker: null, nexoraMarker: null, other: "1", tags: null, folders: null });
   expect(after.library).toBeGreaterThan(0);
 
   // Settings > Storage now has a quiet way to the backup.

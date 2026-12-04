@@ -93,7 +93,7 @@ fn default_minimize_to_tray() -> bool {
 }
 
 fn default_api_enabled() -> bool {
-    true
+    false
 }
 
 fn default_api_port() -> u16 {
@@ -267,4 +267,51 @@ pub fn save(s: &Settings) -> Result<()> {
         *g = None;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod api_default_tests {
+    use super::*;
+
+    /// Decision 3B, Item 4: the automation API is opt-in. A fresh install
+    /// (the spelled-out defaults) starts with it off.
+    #[test]
+    fn api_default_fresh_install_is_off() {
+        assert!(!defaults().api_enabled);
+    }
+
+    /// An existing settings file that predates the field (or was saved
+    /// without it) deserializes with the API off — the serde default.
+    #[test]
+    fn api_default_missing_field_is_off() {
+        let mut value = serde_json::to_value(defaults()).expect("settings serialize");
+        value
+            .as_object_mut()
+            .expect("settings are an object")
+            .remove("api_enabled");
+        let parsed: Settings = serde_json::from_value(value).expect("settings parse without the field");
+        assert!(!parsed.api_enabled);
+    }
+
+    /// A saved true survives a save/load round trip exactly: users who
+    /// turned the API on keep it on.
+    #[test]
+    fn api_default_saved_true_survives() {
+        let mut saved = defaults();
+        saved.api_enabled = true;
+        let text = serde_json::to_string(&saved).expect("settings serialize");
+        let parsed: Settings = serde_json::from_str(&text).expect("settings parse");
+        assert!(parsed.api_enabled);
+    }
+
+    /// A saved false survives too: the change is the default only, never
+    /// a rewrite of what the user chose.
+    #[test]
+    fn api_default_saved_false_survives() {
+        let mut saved = defaults();
+        saved.api_enabled = false;
+        let text = serde_json::to_string(&saved).expect("settings serialize");
+        let parsed: Settings = serde_json::from_str(&text).expect("settings parse");
+        assert!(!parsed.api_enabled);
+    }
 }

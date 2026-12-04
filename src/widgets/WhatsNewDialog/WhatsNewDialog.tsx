@@ -1,16 +1,13 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { Badge, Button, Card, Modal, cn, prefersReducedMotion, springTiming, trackMotion } from "@proxyshard/shardx-ui-kit";
-import { ChevronRightIcon, LockedIcon, StarOutlineIcon } from "../../shared/icons";
+import { ChevronRightIcon } from "../../shared/icons";
 import { SelectField } from "../../shared/ui/SelectField";
 import { useWhatsNew } from "../../shared/model/whatsNew";
 import { takeTheTour } from "../../features/tour";
 import { askLauncherUpdate } from "../../features/launcher-update";
 import { useOnboarding } from "../../features/onboarding";
 import type { RtUpdate } from "../../shared/types";
-import { withUtm } from "../../shared/lib/utils";
-import { fmtCount } from "../../shared/lib/format";
 import { useLang, useT } from "../../shared/i18n";
 import data from "./patchlog.json";
 
@@ -29,7 +26,6 @@ type Entry = {
   tag?: string;
   /** Which half of the product changed: the engine, or the launcher. */
   scope?: "browser" | "launcher";
-  locked?: boolean;
   blocks: Block[];
 };
 
@@ -126,40 +122,6 @@ function Blocks({ blocks }: { blocks: Block[] }) {
   );
 }
 
-function LockNotice() {
-  const t = useT();
-  return (
-    <div className="mt-2.5 flex flex-col gap-2 rounded-control bg-warning-tint p-3 ring-1 ring-inset ring-warning-base/30">
-      <div className="flex items-center gap-2 text-secondary font-medium text-text-strong-950">
-        <span className="text-warning-text">
-          <LockedIcon className="size-3.5" />
-        </span>
-        <span>
-          {t("patchlog.shipsAtStars", {
-            n: fmtCount(data.starsRequired),
-          })}
-        </span>
-      </div>
-      <p className="m-0 text-secondary text-text-sub-600">
-        {t("patchlog.lockExplainer")}
-      </p>
-      <div>
-        <Button
-          size="2xsmall"
-          variant="neutral"
-          mode="stroke"
-          onClick={() => openUrl(withUtm(data.repoUrl)).catch(() => {})}
-        >
-          <span className="mr-1.5 inline-grid place-items-center align-middle">
-            <StarOutlineIcon className="size-3.5" />
-          </span>
-          {t("patchlog.starRepo")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 /** A standalone label starts with a capital (owner): the log's tags are "fix", "new". */
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -196,7 +158,6 @@ function useReveal(open: boolean) {
 /// details open on Enter, Space or a click (the APG disclosure: a heading
 /// that holds the button, the body a region named by it).
 function EntryRow({ entry }: { entry: Entry }): ReactNode {
-  const t = useT();
   const [open, setOpen] = useState(false);
   const reveal = useReveal(open);
   const titleId = useId();
@@ -229,11 +190,6 @@ function EntryRow({ entry }: { entry: Entry }): ReactNode {
                   <Badge color="gray" size="small">{capital(entry.tag)}</Badge>
                 </span>
               )}
-              {entry.locked && (
-                <span data-badge data-color="warning" className="inline-flex">
-                  <Badge color="warning" size="small">{t("patchlog.lockedBadge")}</Badge>
-                </span>
-              )}
             </span>
             <span className="truncate text-secondary text-text-sub-600">{entry.lead}</span>
           </span>
@@ -243,7 +199,6 @@ function EntryRow({ entry }: { entry: Entry }): ReactNode {
         <div ref={reveal.ref} id={bodyId} role="region" aria-labelledby={titleId} data-entry-body className="overflow-hidden">
           <div className="measure flex flex-col pb-4 pe-4 ps-10 text-body text-text-sub-600">
             <Blocks blocks={entry.blocks} />
-            {entry.locked && <LockNotice />}
           </div>
         </div>
       )}

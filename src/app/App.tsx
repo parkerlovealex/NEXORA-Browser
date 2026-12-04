@@ -11,7 +11,6 @@ import { LiveAnnouncer } from "../widgets/LiveAnnouncer/LiveAnnouncer";
 import { ConfirmHost } from "../widgets/ConfirmHost/ConfirmHost";
 import { PasswordHost } from "../widgets/PasswordHost/PasswordHost";
 import { UnsavedGuard } from "../widgets/UnsavedGuard/UnsavedGuard";
-import { StarModal } from "../widgets/StarModal/StarModal";
 import { HelperWatcher } from "../widgets/HelperWatcher";
 import { WhatsNewGate } from "../widgets/WhatsNewGate";
 import { PsTrialModal } from "../features/proxyshard";
@@ -347,7 +346,6 @@ function Shell() {
       <ToastHost />
       <ConfirmHost />
       <UnsavedGuard />
-      <StarModal />
       <WhatsNewHost />
       <FolderDialog />
       <AssignProxiesHost />

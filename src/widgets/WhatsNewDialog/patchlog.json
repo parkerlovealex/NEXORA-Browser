@@ -1,6 +1,4 @@
 {
-  "starsRequired": 1000,
-  "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
       "version": "2.1.10",

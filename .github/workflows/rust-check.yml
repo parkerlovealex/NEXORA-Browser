@@ -49,3 +49,5 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib migration
       - name: Catalog store tests (Phase 5.4.8.3)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib catalog_store
+      - name: UA write-boundary tests (Phase 4.3c.7)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib ua_check && cargo test --manifest-path src-tauri/Cargo.toml --lib save_boundary && cargo test --manifest-path src-tauri/Cargo.toml --lib save_here_boundary

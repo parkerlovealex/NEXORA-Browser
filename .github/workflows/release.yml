@@ -460,11 +460,38 @@ jobs:
           body: |
             ## Install
 
-            * **macOS** (Apple Silicon — M1/M2/M3/M4) — download the `.dmg` and drag *NEXORA Browser.app* to Applications.  The app is signed with an Apple Developer ID and notarized, so it opens like any other app.
+            * **macOS** (Apple Silicon — M1/M2/M3/M4) — download the `.dmg` and drag *NEXORA Browser.app* to Applications.  The app is not signed with an Apple Developer ID and has not been notarized by Apple — see the macOS Installation Notice below before first launch.
             * **Windows** — `.msi` installer, or the installer-free **portable** `NEXORA-Browser-portable-win-x64.exe` (just run it — needs the Evergreen WebView2 runtime, preinstalled on Windows 10/11).  SmartScreen will warn: *More info* → *Run anyway* (the build isn't signed with Authenticode).
             * **Linux** — `.AppImage` (`chmod +x` and run) or `.deb` (`sudo apt install ./...deb`).
 
             On first launch the launcher downloads the patched browser engine, Widevine CDM and a starter library of 220 device profiles from our CDN.  After that it boots straight to the workspace.
+
+            ### macOS Installation Notice
+
+            NEXORA Browser for macOS is not signed with an Apple Developer ID and has not been notarized by Apple.
+
+            macOS Gatekeeper may prevent the application from opening on its first launch.
+
+            Before opening, compare the downloaded DMG's SHA-256 checksum with the digest displayed beside that exact asset on the official GitHub release page.
+
+            On macOS, you can calculate the checksum using:
+
+            ```
+            shasum -a 256 /path/to/NEXORA.Browser_<version>_aarch64.dmg
+            ```
+
+            The calculated value must match GitHub's published SHA-256 digest. This confirms the downloaded file matches the published asset, but does not establish that Apple has reviewed or approved the application.
+
+            If you downloaded NEXORA Browser from the official NEXORA GitHub release and verified its SHA-256 checksum, you may need to manually approve the application:
+
+            1. Attempt to open NEXORA Browser.
+            2. Open System Settings → Privacy & Security.
+            3. Find the security notification for NEXORA Browser and select Open Anyway.
+            4. Review the warning and confirm Open if you trust the application.
+
+            This approval is a manual exception to macOS security checks. Do not proceed if macOS reports that the application is damaged or contains malware.
+
+            NEXORA Browser is not Apple-notarized software.
           files: dist/*
 
   # ---- the team server ----
@@ -620,8 +647,16 @@ jobs:
               echo "* **Docker** (Linux x64, arm64) — \`$IMAGE:$IMAGE_VERSION\`$also."
             fi
             if [ -n "$programs" ]; then
-              echo "* **Program** — unpack an archive with \`tar -xzf\`.  It is not signed: on macOS run \`xattr -d com.apple.quarantine ./shardbrowser-team-server\` once; Windows SmartScreen warns as for the launcher."
+              echo "* **Program** — unpack an archive with \`tar -xzf\`.  It is not signed; Windows SmartScreen warns as for the launcher. On macOS, see the macOS Team Server Notice below."
               printf '%s' "$programs"
+              echo
+              echo "### macOS Team Server Notice"
+              echo
+              echo "The macOS team-server CLI is not signed with an Apple Developer ID and has not been notarized by Apple."
+              echo
+              echo "macOS may block the executable from running. NEXORA does not currently provide a supported Gatekeeper override procedure for this command-line application."
+              echo
+              echo "Do not remove its quarantine attribute or disable macOS security protections. If macOS blocks execution, use the Windows or Linux team-server build instead."
             fi
             printf '%s' "* Lost the admin invite? \`shardbrowser-team-server --print-invite\` prints a new one"
             if [ "$IMAGE_TAGGED" = "true" ]; then

@@ -201,3 +201,78 @@ fn malformed_engine_descriptors_never_pass() {
     assert!(generate_browser_ua(&edge_selection, Some("159.x")).is_err());
     assert!(generate_browser_ua(&edge_selection, Some("159.0.0.0")).is_ok());
 }
+
+/// Phase 4.3c.7 Item 3: the write boundary refuses EVERY candidate
+/// record in the bundled catalog, not only the Instagram case above —
+/// through check_catalog (the persistence path) and through
+/// generate_app_ua addressed directly by id. The refusal is the
+/// not-verified rule itself, byte-for-byte, and never depends on the
+/// stored UA offered with the selection.
+#[test]
+fn boundary_every_candidate_template_is_rejected() {
+    const CANDIDATES: [(&str, &str); 11] = [
+        ("facebook-android-appua-kt-v1", "android"),
+        ("facebook-android-motorola-script-v1", "android"),
+        ("facebook-android-samsung-script-v1", "android"),
+        ("facebook-ios-appua-kt-v1", "ios"),
+        ("facebook-ios-script-v1", "ios"),
+        ("instagram-android-appua-kt-v1", "android"),
+        ("instagram-android-motorola-script-v1", "android"),
+        ("instagram-android-samsung-script-v1", "android"),
+        ("instagram-ios-appua-kt-v1", "ios"),
+        ("instagram-ios-script-v1", "ios"),
+        ("messenger-android-appua-kt-v1", "android"),
+    ];
+    for (id, platform) in CANDIDATES {
+        let expected =
+            format!("template \"{id}\" is not verified (status: candidate); candidate templates are never generated");
+        let cfg = json!({
+            "schema_version": 1,
+            "mode": "application",
+            "selected": {
+                "catalog_release_id": "2026.11.28.3",
+                "platform": platform,
+                "device_id": null,
+                "browser_id": null,
+                "browser_version": null,
+                "template_id": id
+            }
+        });
+        let err = check_catalog("anything", &cfg, Some("158.0.0.0"))
+            .expect_err(&format!("candidate {id} must fail the write boundary"));
+        assert_eq!(err, expected, "candidate {id}: the boundary refusal is the not-verified rule");
+        let selection = CatalogSelection {
+            catalog_release_id: Some("2026.11.28.3".to_string()),
+            platform: Some(platform.to_string()),
+            device_id: None,
+            browser_id: None,
+            browser_version: None,
+            template_id: Some(id.to_string()),
+        };
+        let err = generate_app_ua(&selection, Some("158.0.0.0"))
+            .expect_err(&format!("candidate {id} must never generate"));
+        assert_eq!(err, expected, "candidate {id}: the generator refusal is the not-verified rule");
+    }
+}
+
+/// Phase 4.3c.7 Item 3: a stored UA that differs from the verified
+/// template's derived bytes is rejected at the boundary even when the
+/// engine matches — materialization is byte-exact, not approximate.
+#[test]
+fn boundary_verified_template_with_tampered_ua_is_rejected() {
+    let cfg = json!({
+        "schema_version": 1,
+        "mode": "application",
+        "selected": {
+            "catalog_release_id": "2026.11.28.3",
+            "platform": "android",
+            "device_id": null,
+            "browser_id": null,
+            "browser_version": null,
+            "template_id": "facebook-android-fb4a-observed-2026-v1"
+        }
+    });
+    let tampered = FACEBOOK_UA.replace("FBAV/588.0.0.42.55", "FBAV/588.0.0.42.56");
+    assert!(check_catalog(&tampered, &cfg, Some("158.0.0.0")).is_err());
+    assert!(check_catalog(FACEBOOK_UA, &cfg, Some("158.0.0.0")).is_ok());
+}

@@ -1,0 +1,368 @@
+{
+ "note": "Phase 4.3c.7 Item 3 — template materialization fixtures. prev/lib are the scenario inputs; controlExpect is the stored profile when the editor saves WITHOUT a template pick; expect is the stored profile after the verified Facebook template pick is applied exactly as AppTemplateUaField.apply writes it and saveProfile serializes it (toStored on the keep path). Every field was audited against the code contracts before freezing (see catalogMaterialization.test.ts).",
+ "prev": {
+  "_meta": {
+   "id": "p-tpl",
+   "rev": 2,
+   "proxy_id": null,
+   "last_launched_at": "@1700000000",
+   "created_at": "@1690000000",
+   "pinned": true,
+   "folder": "Shops",
+   "gpu_preset_id": "gpu-win",
+   "extensions": [
+    "ublock"
+   ]
+  },
+  "name": "Template Target",
+  "notes": "item3",
+  "timezone": "auto",
+  "icu_locale": null,
+  "webrtc": "auto",
+  "navigator": {
+   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+   "platform": "Win32",
+   "hardware_concurrency": 8,
+   "device_memory": 8,
+   "language": "auto",
+   "accept_language": null,
+   "languages": null,
+   "platform_version": "10.0.0",
+   "do_not_track": null
+  },
+  "client_hints": {
+   "platform": "Windows",
+   "brand_version": "158",
+   "platform_version": "10.0.0"
+  },
+  "screen": {
+   "width": 1920,
+   "height": 1080,
+   "avail_width": 1920,
+   "avail_height": 1040,
+   "color_depth": 24,
+   "device_pixel_ratio": 1,
+   "refresh_rate": 60
+  },
+  "window": {
+   "outer_width": 1920,
+   "outer_height": 1039,
+   "inner_width": 1920,
+   "inner_height": 952
+  },
+  "webgl": {
+   "vendor": "Google Inc.",
+   "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+  },
+  "ua_config": {
+   "schema_version": 1,
+   "mode": "browser",
+   "selected": {
+    "catalog_release_id": "2026.11.28.3",
+    "platform": "windows",
+    "device_id": null,
+    "browser_id": "chrome",
+    "browser_version": "158.0.0.0",
+    "template_id": null
+   },
+   "custom_override": true,
+   "origin": "donor",
+   "override_base": {
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+    "source": "donor"
+   }
+  },
+  "media_devices": {
+   "audio_input_count": 1,
+   "audio_output_count": 1,
+   "video_input_count": 1
+  },
+  "geolocation": {
+   "mode": "auto"
+  },
+  "noise": {
+   "canvas": {
+    "enabled": true,
+    "seed": 111
+   },
+   "webgl": {
+    "enabled": true,
+    "seed": 222,
+    "intensity": 0.0005
+   },
+   "audio": {
+    "enabled": true,
+    "seed": 333
+   },
+   "client_rects": {
+    "enabled": false,
+    "seed": 0,
+    "max_offset": 0
+   },
+   "sensors": {
+    "enabled": false,
+    "seed": 0
+   },
+   "fonts": {
+    "enabled": false,
+    "seed": 0
+   }
+  },
+  "blocked_ports": [
+   3389,
+   5900
+  ]
+ },
+ "lib": {
+  "id": "gpu-win",
+  "label": "Windows donor",
+  "platform": "Windows",
+  "payload": {
+   "navigator": {
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+    "platform": "Win32",
+    "hardware_concurrency": 8,
+    "device_memory": 8
+   },
+   "client_hints": {
+    "platform": "Windows",
+    "brand_version": "158",
+    "platform_version": "10.0.0"
+   },
+   "screen": {
+    "width": 1920,
+    "height": 1080,
+    "avail_width": 1920,
+    "avail_height": 1040,
+    "color_depth": 24,
+    "device_pixel_ratio": 1
+   },
+   "webgl": {
+    "vendor": "Google Inc.",
+    "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+   }
+  }
+ },
+ "controlExpect": {
+  "name": "Template Target",
+  "notes": "item3",
+  "timezone": "auto",
+  "icu_locale": null,
+  "webrtc": "auto",
+  "navigator": {
+   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+   "platform": "Win32",
+   "hardware_concurrency": 8,
+   "device_memory": 8,
+   "language": "auto",
+   "accept_language": null,
+   "languages": null,
+   "platform_version": "10.0.0",
+   "do_not_track": null
+  },
+  "client_hints": {
+   "platform": "Windows",
+   "brand_version": "158",
+   "platform_version": "10.0.0"
+  },
+  "screen": {
+   "width": 1920,
+   "height": 1080,
+   "avail_width": 1920,
+   "avail_height": 1040,
+   "color_depth": 24,
+   "device_pixel_ratio": 1,
+   "refresh_rate": 60
+  },
+  "window": {
+   "outer_width": 1920,
+   "outer_height": 1039,
+   "inner_width": 1920,
+   "inner_height": 952
+  },
+  "webgl": {
+   "vendor": "Google Inc.",
+   "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+  },
+  "ua_config": {
+   "schema_version": 1,
+   "mode": "browser",
+   "selected": {
+    "catalog_release_id": "2026.11.28.3",
+    "platform": "windows",
+    "device_id": null,
+    "browser_id": "chrome",
+    "browser_version": "158.0.0.0",
+    "template_id": null
+   },
+   "custom_override": true,
+   "origin": "donor",
+   "override_base": {
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+    "source": "donor"
+   }
+  },
+  "media_devices": {
+   "audio_input_count": 1,
+   "audio_output_count": 1,
+   "video_input_count": 1
+  },
+  "geolocation": {
+   "mode": "auto"
+  },
+  "noise": {
+   "canvas": {
+    "enabled": true,
+    "seed": 111
+   },
+   "webgl": {
+    "enabled": true,
+    "seed": 222,
+    "intensity": 0.0005
+   },
+   "audio": {
+    "enabled": true,
+    "seed": 333
+   },
+   "client_rects": {
+    "enabled": false,
+    "seed": 0,
+    "max_offset": 0
+   },
+   "sensors": {
+    "enabled": false,
+    "seed": 0
+   },
+   "fonts": {
+    "enabled": false,
+    "seed": 0
+   }
+  },
+  "blocked_ports": [
+   3389,
+   5900
+  ],
+  "_meta": {
+   "id": "p-tpl",
+   "rev": 2,
+   "proxy_id": null,
+   "last_launched_at": null,
+   "created_at": "@1690000000",
+   "pinned": true,
+   "folder": "Shops",
+   "gpu_preset_id": "gpu-win",
+   "extensions": [
+    "ublock"
+   ]
+  }
+ },
+ "expect": {
+  "name": "Template Target",
+  "notes": "item3",
+  "timezone": "auto",
+  "icu_locale": null,
+  "webrtc": "auto",
+  "navigator": {
+   "user_agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/588.0.0.42.55;IABMV/1;]",
+   "platform": "Linux armv8l",
+   "hardware_concurrency": 8,
+   "device_memory": 8,
+   "language": "auto",
+   "accept_language": null,
+   "languages": null,
+   "platform_version": "10.0.0",
+   "do_not_track": null
+  },
+  "client_hints": {
+   "platform": "Android",
+   "brand_version": "158",
+   "platform_version": "10.0.0"
+  },
+  "screen": {
+   "width": 1920,
+   "height": 1080,
+   "avail_width": 1920,
+   "avail_height": 1040,
+   "color_depth": 24,
+   "device_pixel_ratio": 1,
+   "refresh_rate": 60
+  },
+  "window": {
+   "outer_width": 1920,
+   "outer_height": 1039,
+   "inner_width": 1920,
+   "inner_height": 952
+  },
+  "webgl": {
+   "vendor": "Google Inc.",
+   "renderer": "ANGLE (Intel(R) UHD Graphics 630)"
+  },
+  "ua_config": {
+   "schema_version": 1,
+   "mode": "application",
+   "selected": {
+    "catalog_release_id": "2026.11.28.3",
+    "platform": "android",
+    "device_id": null,
+    "browser_id": null,
+    "browser_version": null,
+    "template_id": "facebook-android-fb4a-observed-2026-v1"
+   },
+   "custom_override": false,
+   "origin": "donor"
+  },
+  "media_devices": {
+   "audio_input_count": 1,
+   "audio_output_count": 1,
+   "video_input_count": 1
+  },
+  "geolocation": {
+   "mode": "auto"
+  },
+  "noise": {
+   "canvas": {
+    "enabled": true,
+    "seed": 111
+   },
+   "webgl": {
+    "enabled": true,
+    "seed": 222,
+    "intensity": 0.0005
+   },
+   "audio": {
+    "enabled": true,
+    "seed": 333
+   },
+   "client_rects": {
+    "enabled": false,
+    "seed": 0,
+    "max_offset": 0
+   },
+   "sensors": {
+    "enabled": false,
+    "seed": 0
+   },
+   "fonts": {
+    "enabled": false,
+    "seed": 0
+   }
+  },
+  "blocked_ports": [
+   3389,
+   5900
+  ],
+  "_meta": {
+   "id": "p-tpl",
+   "rev": 2,
+   "proxy_id": null,
+   "last_launched_at": null,
+   "created_at": "@1690000000",
+   "pinned": true,
+   "folder": "Shops",
+   "gpu_preset_id": "gpu-win",
+   "extensions": [
+    "ublock"
+   ]
+  }
+ }
+}

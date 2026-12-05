@@ -1,5 +1,6 @@
 import {
   CATALOG_ASSET_CAPS,
+  CATALOG_UNIFIED_ASSET,
   isValidCatalogAssetUrl,
   type CatalogAssetRole,
   type CatalogDiscoveryResult,
@@ -164,6 +165,12 @@ export async function stageCatalogUpdate(
       return reject(`asset ${offer.assets[role].name} has an unacceptable download URL`);
     }
   }
+  if (
+    offer.assets.uaCatalog !== undefined &&
+    !isValidCatalogAssetUrl(offer.assets.uaCatalog.downloadUrl)
+  ) {
+    return reject(`asset ${offer.assets.uaCatalog.name} has an unacceptable download URL`);
+  }
 
   // Step 2 — manifest and signature first, into isolated staging.
   try {
@@ -192,6 +199,22 @@ export async function stageCatalogUpdate(
   // (the staging id is the offer's id by construction).
   if (manifest.catalogReleaseId !== offer.catalogReleaseId) {
     return reject("signed manifest release id does not match the discovery tag");
+  }
+
+  // Shape consistency (unified-catalog discovery update): the signed
+  // manifest's artifact list must match the discovered release shape
+  // exactly — a unified offer whose manifest lists no uaCatalog, or
+  // a legacy offer whose manifest lists one, is rejected whole; no
+  // partial acceptance of either shape exists.
+  const manifestUnified = (manifest.artifacts as any)?.uaCatalog !== undefined;
+  if (manifestUnified !== (offer.assets.uaCatalog !== undefined)) {
+    return reject("signed manifest artifact list does not match the discovered release shape");
+  }
+  if (
+    manifestUnified &&
+    (manifest.artifacts as any).uaCatalog.file !== CATALOG_UNIFIED_ASSET.name
+  ) {
+    return reject("signed manifest uaCatalog entry does not name the unified catalog asset");
   }
 
   // Amendment C — exact sequence semantics, from validated manifest
@@ -238,6 +261,10 @@ export async function stageCatalogUpdate(
       const asset = offer.assets[role];
       await store.download(offer.catalogReleaseId, asset.name, asset.downloadUrl, CATALOG_ASSET_CAPS[role].maxBytes);
     }
+    if (offer.assets.uaCatalog !== undefined) {
+      const asset = offer.assets.uaCatalog;
+      await store.download(offer.catalogReleaseId, asset.name, asset.downloadUrl, CATALOG_UNIFIED_ASSET.maxBytes);
+    }
   } catch {
     return reject("catalog data download failed");
   }
@@ -248,6 +275,15 @@ export async function stageCatalogUpdate(
       desktop: await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.desktop.name),
       devices: await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.devices.name),
       uaTemplates: await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.uaTemplates.name),
+      ...(offer.assets.uaCatalog !== undefined
+        ? {
+            uaCatalog: await store.readFile(
+              "staging",
+              offer.catalogReleaseId,
+              CATALOG_UNIFIED_ASSET.name,
+            ),
+          }
+        : {}),
     });
   } catch {
     return reject("staged snapshot could not be read");
@@ -379,11 +415,20 @@ async function loadRemoteSnapshot(
     if (!verified.ok) return null;
     if (verified.manifest.catalogReleaseId !== id) return null;
     if (verified.manifest.releaseSequence !== pointer.releaseSequence) return null;
+    // The verified manifest alone decides whether this snapshot is a
+    // unified one: only then is the unified file read (a missing one
+    // fails the load through the catch below), and a legacy manifest
+    // never surfaces a unified dataset — so activating or rolling
+    // back to a legacy sequence restores exactly its own state.
+    const manifestUnified = (verified.manifest.artifacts as any)?.uaCatalog !== undefined;
     const validated = await validateCatalogSnapshot({
       manifest: manifestBytes,
       desktop: await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.desktop.name),
       devices: await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.devices.name),
       uaTemplates: await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.uaTemplates.name),
+      ...(manifestUnified
+        ? { uaCatalog: await store.readFile("snapshots", id, CATALOG_UNIFIED_ASSET.name) }
+        : {}),
     });
     if (!validated.ok) return null;
     if (validated.snapshot.releaseId !== id || validated.snapshot.releaseSequence !== pointer.releaseSequence) {

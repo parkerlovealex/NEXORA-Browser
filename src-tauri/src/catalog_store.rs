@@ -4,7 +4,7 @@
 //!
 //!   * Callers never supply paths. Every path is built here from the
 //!     app's config root plus a release ID validated in Rust
-//!     (`NNNN.NN.NN.N`, digits and dots only) and one of five fixed
+//!     (`NNNN.NN.NN.N`, digits and dots only) and one of six fixed
 //!     catalog file names, so traversal is impossible by construction.
 //!   * All operations stay inside `<config root>/catalog-store/`.
 //!   * Symbolic links and unexpected filesystem objects are rejected
@@ -44,12 +44,17 @@ fn sha256_hex(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-const FILE_NAMES: [&str; 5] = [
+const FILE_NAMES: [&str; 6] = [
     "catalog-manifest.json",
     "catalog-manifest.sig",
     "desktop-catalog.json",
     "devices.json",
     "ua_templates.json",
+    // The unified catalog dataset (unified-catalog discovery update):
+    // a unified release's sixth file, stored in the same per-release
+    // snapshot directory as the legacy five, so a sequence's artifact
+    // set is promoted, activated and rolled back as one unit.
+    "unified-catalog.json",
 ];
 /// The exact hosts a catalog download may touch: the API's github.com
 /// URLs redirect to release-assets.githubusercontent.com (verified
@@ -808,6 +813,27 @@ mod tests {
         assert!(promote_impl(&root, "2026.12.15.1").is_err());
         discard_impl(&root, "snapshots", "2026.12.15.1").unwrap();
         assert!(list_snapshots_impl(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_store_unified_catalog_file_round_trips() {
+        // The unified dataset is a first-class store file: it stages,
+        // promotes and reads back under its fixed name, as part of
+        // the same per-release directory as the legacy five — while
+        // names outside the fixed set stay refused.
+        let root = temp_root("unified");
+        ensure_root(&root).unwrap();
+        let staging = root.join("staging").join("2026.12.15.1");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("unified-catalog.json"), b"{\"dataset\":{}}").unwrap();
+        let bytes = read_file_impl(&root, "staging", "2026.12.15.1", "unified-catalog.json").unwrap();
+        assert_eq!(bytes, b"{\"dataset\":{}}");
+        assert!(read_file_impl(&root, "staging", "2026.12.15.1", "unified-catalog.json.bak").is_err());
+        assert!(read_file_impl(&root, "staging", "2026.12.15.1", "notes.txt").is_err());
+        promote_impl(&root, "2026.12.15.1").unwrap();
+        let promoted = read_file_impl(&root, "snapshots", "2026.12.15.1", "unified-catalog.json").unwrap();
+        assert_eq!(promoted, b"{\"dataset\":{}}");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -338,3 +338,78 @@ test("a streamed oversized body stops being read when the cap is crossed", async
   // (4 × 64 KiB = the cap exactly, the fifth crosses it).
   assert.ok(pulls < 16, `pulls ${pulls}`);
 });
+
+/* ---- unified-catalog discovery update: the two accepted shapes ---- */
+
+function unifiedRelease(): any {
+  const release = goodRelease();
+  release.assets.push({
+    name: "unified-catalog.json",
+    size: 157034,
+    browser_download_url: ASSET_URL("unified-catalog.json"),
+    digest: "sha256:" + "b".repeat(64),
+  });
+  return release;
+}
+
+test("a legacy release is offered with shape 'legacy' and no uaCatalog asset", async () => {
+  const { fetcher } = stubJson(goodRelease());
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+  if (r.status === "offer") {
+    assert.equal(r.shape, "legacy");
+    assert.equal(r.assets.uaCatalog, undefined);
+  }
+});
+
+test("a unified release (legacy five plus unified-catalog.json) is offered with shape 'unified'", async () => {
+  const { fetcher } = stubJson(unifiedRelease());
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+  if (r.status === "offer") {
+    assert.equal(r.shape, "unified");
+    assert.equal(r.assets.uaCatalog?.name, "unified-catalog.json");
+    assert.equal(r.assets.uaCatalog?.sizeBytes, 157034);
+    assert.equal(r.assets.uaCatalog?.digest, "sha256:" + "b".repeat(64));
+    assert.equal(r.assets.devices.sizeBytes, 140758);
+  }
+});
+
+test("a sixth asset of any other name, and any seventh asset, are 'none'", async () => {
+  const wrongSixth = goodRelease();
+  wrongSixth.assets.push({ name: "unified-catalog.json.bak", size: 10, browser_download_url: ASSET_URL("unified-catalog.json.bak") });
+  await expectNone(wrongSixth);
+  const seven = unifiedRelease();
+  seven.assets.push({ name: "notes.txt", size: 10, browser_download_url: ASSET_URL("notes.txt") });
+  await expectNone(seven);
+});
+
+test("a unified asset that displaces a legacy asset is 'none'", async () => {
+  const displaced = goodRelease();
+  displaced.assets.splice(3, 1); // devices.json gone
+  displaced.assets.push({
+    name: "unified-catalog.json",
+    size: 157034,
+    browser_download_url: ASSET_URL("unified-catalog.json"),
+  });
+  await expectNone(displaced);
+});
+
+test("an oversized unified asset is 'none'; exactly at its cap is an offer", async () => {
+  const over = unifiedRelease();
+  over.assets[5].size = 2 * 1024 * 1024 + 1;
+  await expectNone(over);
+  const atCap = unifiedRelease();
+  atCap.assets[5].size = 2 * 1024 * 1024;
+  const { fetcher } = stubJson(atCap);
+  assert.equal((await discoverCatalogRelease(fetcher)).status, "offer");
+});
+
+test("an unacceptable unified asset URL or digest is 'none'", async () => {
+  const badUrl = unifiedRelease();
+  badUrl.assets[5].browser_download_url = "https://evil.example.com/unified-catalog.json";
+  await expectNone(badUrl);
+  const badDigest = unifiedRelease();
+  badDigest.assets[5].digest = "sha256:xyz";
+  await expectNone(badDigest);
+});

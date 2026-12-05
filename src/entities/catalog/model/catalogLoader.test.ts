@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { loadCatalogSnapshot, type CatalogFiles } from "./catalogLoader.ts";
+import { loadCatalogSnapshot, validateCatalogSnapshot, type CatalogFiles } from "./catalogLoader.ts";
+import { canonicalizeJson } from "./catalogVerify.ts";
 import { CATALOG_RELEASE_ID, PINNED_CATALOG_FILES } from "./catalogSnapshot.ts";
 import { validateDesktopSchema, validateDevicesSchema } from "./catalogSchema.ts";
 
@@ -397,4 +398,171 @@ test("pins parity: the Rust write-boundary pins match the TypeScript pins (5.4.2
     assert.ok(rust.includes(pin.sha256), `${key} sha256 pin`);
     assert.ok(rust.includes(`, ${pin.sizeBytes})`), `${key} size pin`);
   }
+});
+
+/* ---- unified-catalog discovery update: the uaCatalog artifact ----
+ * These cases run against validateCatalogSnapshot (the remote core —
+ * no build pins): a coherent remote snapshot of another release,
+ * built from the bundled artifacts with rewritten release IDs, plus
+ * a synthetic unified dataset whose internal checksum is computed
+ * exactly as the publisher computes it (SHA-256 over the canonical
+ * covered object). */
+
+const REMOTE_ID = "2026.12.15.1";
+
+function remoteFiles(releaseId: string): CatalogFiles {
+  const files = realFiles();
+  const manifest = decode(files.manifest);
+  manifest.catalogReleaseId = releaseId;
+  manifest.releaseSequence = 4;
+  const desktop = decode(files.desktop);
+  desktop.catalogReleaseId = releaseId;
+  const devices = decode(files.devices);
+  devices.meta.catalogReleaseId = releaseId;
+  const uaTemplates = decode(files.uaTemplates);
+  uaTemplates.catalogReleaseId = releaseId;
+  let next: CatalogFiles = {
+    manifest: encode(manifest),
+    desktop: encode(desktop),
+    devices: encode(devices),
+    uaTemplates: encode(uaTemplates),
+  };
+  next = remanifest(remanifest(remanifest(next, "desktop"), "devices"), "uaTemplates");
+  return next;
+}
+
+function unifiedDatasetBytes(releaseId: string, mutate?: (ds: any) => void): Uint8Array {
+  const ds: any = {
+    dataset: {
+      catalog_version: releaseId,
+      schema_version: 1,
+      generated_from: "loader test fixture",
+      verified_template_count: 15,
+      candidate_count: 7,
+      deferred_template_count: 2,
+      total_known_combinations: 24,
+      checksum: { algorithm: "SHA-256", value: "0".repeat(64) },
+    },
+    sections: {
+      ua_templates: [{ id: "tpl.windows.chrome", fixture: { ua_string: "Mozilla/5.0 (fixture)" } }],
+      candidate_examples: [],
+      exclusions: [],
+    },
+  };
+  if (mutate) mutate(ds);
+  const covered = {
+    catalog_version: ds.dataset.catalog_version,
+    schema_version: ds.dataset.schema_version,
+    generated_from: ds.dataset.generated_from,
+    verified_template_count: ds.dataset.verified_template_count,
+    candidate_count: ds.dataset.candidate_count,
+    deferred_template_count: ds.dataset.deferred_template_count,
+    total_known_combinations: ds.dataset.total_known_combinations,
+    sections: ds.sections,
+  };
+  ds.dataset.checksum.value = sha256(new TextEncoder().encode(canonicalizeJson(covered)));
+  return encode(ds);
+}
+
+function withUnified(
+  files: CatalogFiles,
+  datasetBytes: Uint8Array,
+  entryOverrides: Record<string, any> = {},
+): CatalogFiles {
+  const manifest = decode(files.manifest);
+  const ds = JSON.parse(new TextDecoder().decode(datasetBytes));
+  manifest.artifacts.uaCatalog = {
+    file: "unified-catalog.json",
+    dataVersion: ds.dataset.catalog_version,
+    schemaVersion: ds.dataset.schema_version,
+    sha256: sha256(datasetBytes),
+    sizeBytes: datasetBytes.length,
+    datasetChecksum: ds.dataset.checksum.value,
+    ...entryOverrides,
+  };
+  return { ...files, manifest: encode(manifest), uaCatalog: datasetBytes };
+}
+
+test("a unified remote snapshot validates and surfaces the dataset", async () => {
+  const files = withUnified(remoteFiles(REMOTE_ID), unifiedDatasetBytes(REMOTE_ID));
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, true, res.ok ? "" : res.error);
+  if (!res.ok) return;
+  assert.equal(res.snapshot.artifacts.uaCatalog?.datasetChecksum.length, 64);
+  assert.equal(res.snapshot.artifacts.uaCatalog?.verifiedTemplates, 15);
+  assert.equal(res.snapshot.artifacts.uaCatalog?.candidateTemplates, 7);
+  assert.equal(res.snapshot.artifacts.uaCatalog?.deferredTemplates, 2);
+  assert.equal(res.snapshot.unifiedCatalog.dataset.catalog_version, REMOTE_ID);
+  // The legacy face of the snapshot is unchanged.
+  assert.equal(res.snapshot.counts.templates, 12);
+});
+
+test("a legacy remote snapshot still validates, with no unified surface", async () => {
+  const res = await validateCatalogSnapshot(remoteFiles(REMOTE_ID));
+  assert.equal(res.ok, true, res.ok ? "" : res.error);
+  if (!res.ok) return;
+  assert.equal(res.snapshot.artifacts.uaCatalog, undefined);
+  assert.equal(res.snapshot.unifiedCatalog, undefined);
+});
+
+test("a tampered unified artifact is rejected by its file hash", async () => {
+  const dataset = unifiedDatasetBytes(REMOTE_ID);
+  const files = withUnified(remoteFiles(REMOTE_ID), dataset);
+  const tampered = new Uint8Array(dataset);
+  tampered[100] ^= 0xff;
+  const res = await validateCatalogSnapshot({ ...files, uaCatalog: tampered });
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /unified-catalog\.json hash does not match/);
+});
+
+test("a dataset whose recorded checksum is stale fails the recompute", async () => {
+  const dataset = unifiedDatasetBytes(REMOTE_ID);
+  const ds = JSON.parse(new TextDecoder().decode(dataset));
+  ds.sections.ua_templates[0].fixture.ua_string = "Mozilla/5.0 (tampered)";
+  // The artifact hash in the manifest is recomputed for the tampered
+  // bytes (a coherent forgery at the file level); only the internal
+  // checksum can catch this — and it must.
+  const files = withUnified(remoteFiles(REMOTE_ID), encode(ds));
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /dataset checksum does not recompute/);
+});
+
+test("a manifest datasetChecksum that disagrees with the dataset is rejected", async () => {
+  const files = withUnified(remoteFiles(REMOTE_ID), unifiedDatasetBytes(REMOTE_ID), {
+    datasetChecksum: "f".repeat(64),
+  });
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /dataset checksum does not match the manifest/);
+});
+
+test("an unsupported unified schema version is rejected", async () => {
+  const dataset = unifiedDatasetBytes(REMOTE_ID, (ds) => (ds.dataset.schema_version = 2));
+  const files = withUnified(remoteFiles(REMOTE_ID), dataset);
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /schema version 2 is not supported/);
+});
+
+test("a manifest listing uaCatalog without the file is rejected", async () => {
+  const files = withUnified(remoteFiles(REMOTE_ID), unifiedDatasetBytes(REMOTE_ID));
+  delete files.uaCatalog;
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /missing artifact "uaCatalog"/);
+});
+
+test("a unified file the manifest does not list is rejected", async () => {
+  const files = { ...remoteFiles(REMOTE_ID), uaCatalog: unifiedDatasetBytes(REMOTE_ID) };
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /does not list it/);
+});
+
+test("a unified dataset of another release is rejected", async () => {
+  const files = withUnified(remoteFiles("2026.12.16.1"), unifiedDatasetBytes(REMOTE_ID));
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /different catalog release/);
 });

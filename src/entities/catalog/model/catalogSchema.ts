@@ -105,6 +105,11 @@ const MANIFEST_OPTIONAL_KEYS = ["releaseType", "breakingChanges"] as const;
 const BREAKING_CHANGE_KEYS = ["removedDevices", "removedBrowserVersions", "removedTemplates"] as const;
 const ARTIFACT_KEYS = ["desktop", "devices", "uaTemplates"] as const;
 const ARTIFACT_ENTRY_KEYS = ["dataVersion", "schemaVersion", "file", "sha256", "sizeBytes"] as const;
+/** The unified catalog entry (unified-catalog discovery update): the
+ *  one optional artifact beyond the legacy three. It carries one
+ *  extra field — datasetChecksum, the unified dataset's internal
+ *  checksum, which the loader recomputes from the dataset itself. */
+const UA_CATALOG_ENTRY_KEYS = [...ARTIFACT_ENTRY_KEYS, "datasetChecksum"] as const;
 const SIGNING_KEYS = ["status", "algorithm", "keyId", "signature", "note"] as const;
 
 export function validateManifestSchema(raw: any): string | null {
@@ -121,7 +126,7 @@ export function validateManifestSchema(raw: any): string | null {
   }
   if (!isObj(raw.artifacts)) return bad("artifacts must be an object");
   if (!hasKeys(raw.artifacts, ARTIFACT_KEYS)) return bad("artifacts must list desktop, devices and uaTemplates");
-  if (!hasOnlyKeys(raw.artifacts, ARTIFACT_KEYS)) return bad("an unexpected artifact entry is present");
+  if (!hasOnlyKeys(raw.artifacts, [...ARTIFACT_KEYS, "uaCatalog"])) return bad("an unexpected artifact entry is present");
   for (const key of ARTIFACT_KEYS) {
     const a = raw.artifacts[key];
     if (!isObj(a)) return bad(`artifacts.${key} must be an object`);
@@ -134,6 +139,22 @@ export function validateManifestSchema(raw: any): string | null {
     if (typeof a.file !== "string" || !/\.json$/.test(a.file)) return bad(`artifacts.${key}.file must name a .json file`);
     if (typeof a.sha256 !== "string" || !SHA256_RE.test(a.sha256)) return bad(`artifacts.${key}.sha256 must be 64 lowercase hex characters`);
     if (!Number.isInteger(a.sizeBytes) || a.sizeBytes < 0) return bad(`artifacts.${key}.sizeBytes must be an integer >= 0`);
+  }
+  const ua = raw.artifacts.uaCatalog;
+  if (ua !== undefined) {
+    if (!isObj(ua)) return bad("artifacts.uaCatalog must be an object");
+    if (!hasKeys(ua, UA_CATALOG_ENTRY_KEYS)) return bad("artifacts.uaCatalog is missing a required field");
+    if (!hasOnlyKeys(ua, UA_CATALOG_ENTRY_KEYS)) return bad("artifacts.uaCatalog has an unexpected field");
+    if (!isVersionValue(ua.dataVersion)) return bad("artifacts.uaCatalog.dataVersion must be a YYYY.MM.DD.N version value");
+    if (!Number.isInteger(ua.schemaVersion) || ua.schemaVersion < 1) {
+      return bad("artifacts.uaCatalog.schemaVersion must be an integer >= 1");
+    }
+    if (ua.file !== "unified-catalog.json") return bad("artifacts.uaCatalog.file must name unified-catalog.json");
+    if (typeof ua.sha256 !== "string" || !SHA256_RE.test(ua.sha256)) return bad("artifacts.uaCatalog.sha256 must be 64 lowercase hex characters");
+    if (!Number.isInteger(ua.sizeBytes) || ua.sizeBytes < 0) return bad("artifacts.uaCatalog.sizeBytes must be an integer >= 0");
+    if (typeof ua.datasetChecksum !== "string" || !SHA256_RE.test(ua.datasetChecksum)) {
+      return bad("artifacts.uaCatalog.datasetChecksum must be 64 lowercase hex characters");
+    }
   }
   const s = raw.signing;
   if (!isObj(s)) return bad("signing must be an object");

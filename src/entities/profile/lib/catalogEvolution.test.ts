@@ -224,6 +224,7 @@ function buildCandidate(spec: EvoSpec): { offer: Offer; network: Map<string, Uin
     status: "offer",
     releaseTag: `catalog-${spec.releaseId}`,
     catalogReleaseId: spec.releaseId,
+    shape: "legacy",
     assets: {
       manifest: asset("catalog-manifest.json", files["catalog-manifest.json"]),
       signature: asset("catalog-manifest.sig", files["catalog-manifest.sig"]),

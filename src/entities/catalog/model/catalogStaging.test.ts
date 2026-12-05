@@ -50,6 +50,52 @@ interface CandidateSpec {
   breakingChanges?: Record<string, string[]>;
   signWith?: ReturnType<typeof generateKeyPairSync>;
   tamperDevices?: boolean;
+  /** Unified shape: the offer carries the sixth asset and (unless
+   *  manifestUnified says otherwise) the manifest lists uaCatalog. */
+  unified?: boolean;
+  /** The manifest's own shape, when a test needs it to differ from
+   *  the offer's (the shape-consistency rejection cases). */
+  manifestUnified?: boolean;
+  tamperUnified?: boolean;
+  badDatasetChecksum?: boolean;
+  omitUnifiedFile?: boolean;
+}
+
+/** A synthetic unified dataset with its internal checksum computed
+ *  exactly as the publisher computes it (SHA-256 over the canonical
+ *  covered object), so the loader's recompute judges it honestly. */
+function buildUnifiedDataset(releaseId: string, badChecksum = false): Uint8Array {
+  const ds: any = {
+    dataset: {
+      catalog_version: releaseId,
+      schema_version: 1,
+      generated_from: "staging test fixture",
+      verified_template_count: 15,
+      candidate_count: 7,
+      deferred_template_count: 2,
+      total_known_combinations: 24,
+      checksum: { algorithm: "SHA-256", value: "0".repeat(64) },
+    },
+    sections: {
+      ua_templates: [{ id: "tpl.windows.chrome", fixture: { ua_string: "Mozilla/5.0 (fixture)" } }],
+      candidate_examples: [],
+      exclusions: [],
+    },
+  };
+  const covered = {
+    catalog_version: ds.dataset.catalog_version,
+    schema_version: ds.dataset.schema_version,
+    generated_from: ds.dataset.generated_from,
+    verified_template_count: ds.dataset.verified_template_count,
+    candidate_count: ds.dataset.candidate_count,
+    deferred_template_count: ds.dataset.deferred_template_count,
+    total_known_combinations: ds.dataset.total_known_combinations,
+    sections: ds.sections,
+  };
+  ds.dataset.checksum.value = badChecksum
+    ? "f".repeat(64)
+    : sha256(enc(canonicalizeJson(covered)));
+  return enc(JSON.stringify(ds));
 }
 
 function buildCandidate(spec: CandidateSpec) {
@@ -73,6 +119,9 @@ function buildCandidate(spec: CandidateSpec) {
     sha256: sha256(bytes),
     sizeBytes: bytes.length,
   });
+  const offerUnified = spec.unified ?? false;
+  const manifestUnified = spec.manifestUnified ?? offerUnified;
+  const unifiedDataset = buildUnifiedDataset(spec.releaseId, spec.badDatasetChecksum ?? false);
   const manifest: any = {
     schemaVersion: 1,
     catalogReleaseId: spec.releaseId,
@@ -89,6 +138,18 @@ function buildCandidate(spec: CandidateSpec) {
       desktop: artifact("desktop-catalog.json", desktop, bundledManifest.artifacts.desktop),
       devices: artifact("devices.json", devices, bundledManifest.artifacts.devices),
       uaTemplates: artifact("ua_templates.json", uaTemplates, bundledManifest.artifacts.uaTemplates),
+      ...(manifestUnified
+        ? {
+            uaCatalog: {
+              file: "unified-catalog.json",
+              dataVersion: spec.releaseId,
+              schemaVersion: 1,
+              sha256: sha256(unifiedDataset),
+              sizeBytes: unifiedDataset.length,
+              datasetChecksum: JSON.parse(new TextDecoder().decode(unifiedDataset)).dataset.checksum.value,
+            },
+          }
+        : {}),
     },
   };
   if (spec.breakingChanges) manifest.breakingChanges = spec.breakingChanges;
@@ -113,18 +174,37 @@ function buildCandidate(spec: CandidateSpec) {
     "devices.json": devices,
     "ua_templates.json": uaTemplates,
   };
+  if (offerUnified || manifestUnified) {
+    let dataset = unifiedDataset;
+    if (spec.tamperUnified) {
+      dataset = new Uint8Array(dataset);
+      dataset[100] = dataset[100] ^ 0xff;
+    }
+    if (!spec.omitUnifiedFile) files["unified-catalog.json"] = dataset;
+  }
   const url = (name: string) =>
     `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-${spec.releaseId}/${name}`;
   const offer: Offer = {
     status: "offer",
     releaseTag: `catalog-${spec.releaseId}`,
     catalogReleaseId: spec.releaseId,
+    shape: offerUnified ? "unified" : "legacy",
     assets: {
       manifest: { name: "catalog-manifest.json", sizeBytes: files["catalog-manifest.json"].length, downloadUrl: url("catalog-manifest.json"), digest: null },
       signature: { name: "catalog-manifest.sig", sizeBytes: files["catalog-manifest.sig"].length, downloadUrl: url("catalog-manifest.sig"), digest: null },
       desktop: { name: "desktop-catalog.json", sizeBytes: desktop.length, downloadUrl: url("desktop-catalog.json"), digest: null },
       devices: { name: "devices.json", sizeBytes: devices.length, downloadUrl: url("devices.json"), digest: null },
       uaTemplates: { name: "ua_templates.json", sizeBytes: uaTemplates.length, downloadUrl: url("ua_templates.json"), digest: null },
+      ...(offerUnified
+        ? {
+            uaCatalog: {
+              name: "unified-catalog.json",
+              sizeBytes: unifiedDataset.length,
+              downloadUrl: url("unified-catalog.json"),
+              digest: null,
+            },
+          }
+        : {}),
     },
   };
   const network = new Map<string, Uint8Array>(
@@ -587,4 +667,183 @@ test("an authoritative bundled marker makes the resolver ignore a leftover remot
   store.pointerCurrent = enc('{"source":"bundled"}');
   const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
   assert.equal(resolved.source, "bundled");
+});
+
+/* ---- unified-catalog discovery update: unified staging ---- */
+
+test("a unified release activates, stores the dataset with its sequence, and resolves with it", async () => {
+  const { offer, network, files } = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+  });
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.deepEqual(r, { status: "activated", releaseId: "2026.12.15.1", releaseSequence: 4 });
+  // Storage round-trip: the exact dataset bytes are in the snapshot.
+  const stored = await store.readFile("snapshots", "2026.12.15.1", "unified-catalog.json");
+  assert.deepEqual(stored, files["unified-catalog.json"]);
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "remote");
+  assert.equal(resolved.result.ok, true);
+  if (resolved.result.ok) {
+    assert.equal(resolved.result.snapshot.unifiedCatalog.dataset.catalog_version, "2026.12.15.1");
+    assert.equal(resolved.result.snapshot.artifacts.uaCatalog?.verifiedTemplates, 15);
+    assert.equal(resolved.result.snapshot.artifacts.uaCatalog?.candidateTemplates, 7);
+    assert.equal(resolved.result.snapshot.artifacts.uaCatalog?.deferredTemplates, 2);
+  }
+});
+
+test("shape mismatches between the offer and the signed manifest are rejected whole", async () => {
+  // Six-asset offer, legacy manifest.
+  const a = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+    manifestUnified: false,
+  });
+  const s1 = new MemoryStore(a.network);
+  const r1 = await stageCatalogUpdate(a.offer, BUNDLED_BASELINE, { store: s1, slots: testSlots });
+  assert.equal(r1.status, "rejected", JSON.stringify(r1));
+  if (r1.status === "rejected") assert.match(r1.reason, /does not match the discovered release shape/);
+  assert.equal(s1.pointerCurrent, null);
+  assert.deepEqual(await s1.listSnapshots(), []);
+  // Five-asset offer, unified manifest.
+  const b = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: false,
+    manifestUnified: true,
+  });
+  const s2 = new MemoryStore(b.network);
+  const r2 = await stageCatalogUpdate(b.offer, BUNDLED_BASELINE, { store: s2, slots: testSlots });
+  assert.equal(r2.status, "rejected", JSON.stringify(r2));
+  if (r2.status === "rejected") assert.match(r2.reason, /does not match the discovered release shape/);
+  assert.equal(s2.pointerCurrent, null);
+  assert.deepEqual(await s2.listSnapshots(), []);
+});
+
+test("a unified release whose dataset cannot be downloaded is rejected", async () => {
+  const { offer, network } = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+    omitUnifiedFile: true,
+  });
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "rejected", JSON.stringify(r));
+  if (r.status === "rejected") assert.match(r.reason, /catalog data download failed/);
+  assert.equal(store.pointerCurrent, null);
+});
+
+test("a tampered unified dataset and a false internal checksum are both rejected", async () => {
+  const tampered = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+    tamperUnified: true,
+  });
+  const s1 = new MemoryStore(tampered.network);
+  const r1 = await stageCatalogUpdate(tampered.offer, BUNDLED_BASELINE, { store: s1, slots: testSlots });
+  assert.equal(r1.status, "rejected", JSON.stringify(r1));
+  if (r1.status === "rejected") assert.match(r1.reason, /snapshot validation failed/);
+  assert.equal(s1.pointerCurrent, null);
+
+  const badChecksum = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+    badDatasetChecksum: true,
+  });
+  const s2 = new MemoryStore(badChecksum.network);
+  const r2 = await stageCatalogUpdate(badChecksum.offer, BUNDLED_BASELINE, { store: s2, slots: testSlots });
+  assert.equal(r2.status, "rejected", JSON.stringify(r2));
+  if (r2.status === "rejected") assert.match(r2.reason, /snapshot validation failed/);
+  assert.equal(s2.pointerCurrent, null);
+});
+
+async function activateLegacyThenUnified(store: MemoryStore, network: Map<string, Uint8Array>) {
+  const legacy = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
+  for (const [k, v] of legacy.network) network.set(k, v);
+  const r1 = await stageCatalogUpdate(legacy.offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r1.status, "activated", JSON.stringify(r1));
+  const unified = buildCandidate({
+    releaseId: "2026.12.16.1",
+    releaseSequence: 5,
+    releaseType: "ordinary",
+    unified: true,
+  });
+  for (const [k, v] of unified.network) network.set(k, v);
+  const r2 = await stageCatalogUpdate(
+    unified.offer,
+    { releaseId: "2026.12.15.1", releaseSequence: 4, source: "remote" },
+    { store, slots: testSlots },
+  );
+  assert.equal(r2.status, "activated", JSON.stringify(r2));
+}
+
+test("rollback restores the previous sequence whole: unified presence follows the sequence", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateLegacyThenUnified(store, network);
+  // Active = unified seq 5: the dataset is surfaced.
+  const atFive = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(atFive.baseline?.releaseId, "2026.12.16.1");
+  assert.equal(atFive.result.ok, true);
+  if (atFive.result.ok) assert.notEqual(atFive.result.snapshot.unifiedCatalog, undefined);
+  // Roll back to legacy seq 4: its state is restored exactly — no
+  // unified dataset is retained from seq 5, while seq 5's stored set
+  // remains on disk, inactive.
+  const rb = await rollBackCatalog({ store, slots: testSlots });
+  assert.equal(rb.status, "rolled-back", JSON.stringify(rb));
+  const atFour = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(atFour.baseline?.releaseId, "2026.12.15.1");
+  assert.equal(atFour.result.ok, true);
+  if (atFour.result.ok) {
+    assert.equal(atFour.result.snapshot.unifiedCatalog, undefined);
+    assert.equal(atFour.result.snapshot.artifacts.uaCatalog, undefined);
+  }
+  assert.deepEqual(await store.listSnapshots(), ["2026.12.15.1", "2026.12.16.1"]);
+  // A second rollback returns to seq 5 whole, dataset included.
+  const rb2 = await rollBackCatalog({ store, slots: testSlots });
+  assert.equal(rb2.status, "rolled-back", JSON.stringify(rb2));
+  const backAtFive = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(backAtFive.baseline?.releaseId, "2026.12.16.1");
+  assert.equal(backAtFive.result.ok, true);
+  if (backAtFive.result.ok) assert.notEqual(backAtFive.result.snapshot.unifiedCatalog, undefined);
+});
+
+test("a corrupted unified file in the active snapshot falls back to the previous sequence whole", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateLegacyThenUnified(store, network);
+  const dir = store.snapshots.get("2026.12.16.1")!;
+  const dataset = dir.get("unified-catalog.json")!;
+  const mutated = new Uint8Array(dataset);
+  mutated[100] ^= 0xff;
+  dir.set("unified-catalog.json", mutated);
+  // No cross-sequence mixing: seq 5 is not served with seq 4's (or
+  // its own) legacy files minus the dataset — the resolver walks to
+  // the previous sequence and serves IT whole.
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "remote");
+  assert.equal(resolved.baseline?.releaseId, "2026.12.15.1");
+  assert.equal(resolved.result.ok, true);
+  if (resolved.result.ok) assert.equal(resolved.result.snapshot.unifiedCatalog, undefined);
+});
+
+test("a unified snapshot missing its dataset file fails re-verification and falls back", async () => {
+  const network = new Map<string, Uint8Array>();
+  const store = new MemoryStore(network);
+  await activateLegacyThenUnified(store, network);
+  store.snapshots.get("2026.12.16.1")!.delete("unified-catalog.json");
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.baseline?.releaseId, "2026.12.15.1");
 });

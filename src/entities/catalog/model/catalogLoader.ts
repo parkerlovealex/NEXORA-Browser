@@ -5,6 +5,7 @@ import {
   validateManifestSchema,
   validateUaTemplatesSchema,
 } from "./catalogSchema.ts";
+import { canonicalizeJson, parseStrictJson } from "./catalogVerify.ts";
 
 /** Bundled catalog loader (Phase 5.4.1). Pure and leaf-local — no DOM, no
  *  profile imports, no storage — so the repo's `node --test` unit runner can
@@ -26,14 +27,33 @@ import {
  *       is still rejected.
  *  The manifest's signing block is surfaced as metadata only: this release
  *  is unsigned, so a loaded snapshot is "release-bundled and
- *  integrity-checked", never signature-verified. */
+ *  integrity-checked", never signature-verified.
+ *
+ *  Unified extension (unified-catalog discovery update): a manifest
+ *  may list one further artifact, uaCatalog (unified-catalog.json).
+ *  The core validates it like the others (size, SHA-256, declared
+ *  release/version agreement) and additionally recomputes the
+ *  dataset's internal checksum, which the signed manifest entry
+ *  binds. Presence is all-or-nothing in both directions, and the
+ *  bundled path never carries one (the build pins reject any
+ *  manifest whose bytes differ from the pinned bundled files). */
 
 export interface CatalogFiles {
   manifest: Uint8Array;
   desktop: Uint8Array;
   devices: Uint8Array;
   uaTemplates: Uint8Array;
+  /** The unified catalog dataset (unified-catalog discovery update).
+   *  Present exactly when the snapshot's manifest lists the uaCatalog
+   *  artifact; the validation core enforces that agreement both ways. */
+  uaCatalog?: Uint8Array;
 }
+
+/** The one unified-dataset schema version this build understands.
+ *  A uaCatalog artifact declaring any other schema version is
+ *  rejected whole, however well-formed — support is extended by a
+ *  new app build, never by the data. */
+export const SUPPORTED_UA_CATALOG_SCHEMA_VERSION = 1;
 
 export interface CatalogArtifactInfo {
   dataVersion: string;
@@ -50,6 +70,14 @@ export interface CatalogSnapshot {
     desktop: CatalogArtifactInfo;
     devices: CatalogArtifactInfo;
     uaTemplates: CatalogArtifactInfo;
+    /** Present only on a unified snapshot: the uaCatalog artifact's
+     *  manifest info plus the dataset's own declared record counts. */
+    uaCatalog?: CatalogArtifactInfo & {
+      datasetChecksum: string;
+      verifiedTemplates: number;
+      candidateTemplates: number;
+      deferredTemplates: number;
+    };
   };
   counts: {
     androidDevices: number;
@@ -62,6 +90,10 @@ export interface CatalogSnapshot {
   desktop: any;
   devices: any;
   uaTemplates: any;
+  /** The parsed unified dataset, present only on a unified snapshot.
+   *  Stored and surfaced as data; nothing in this phase materializes
+   *  templates from it. */
+  unifiedCatalog?: any;
 }
 
 export type CatalogLoadResult =
@@ -103,11 +135,17 @@ interface ManifestArtifact {
   sizeBytes: number;
 }
 
+interface ManifestUaCatalogArtifact extends ManifestArtifact {
+  datasetChecksum: string;
+}
+
 interface Manifest {
   releaseId: string;
   releaseSequence: number;
   signingStatus: string;
-  artifacts: Record<"desktop" | "devices" | "uaTemplates", ManifestArtifact>;
+  artifacts: Record<"desktop" | "devices" | "uaTemplates", ManifestArtifact> & {
+    uaCatalog?: ManifestUaCatalogArtifact;
+  };
 }
 
 function parseManifest(raw: any): Manifest | null {
@@ -137,6 +175,24 @@ function parseManifest(raw: any): Manifest | null {
       schemaVersion: a.schemaVersion,
       sha256: a.sha256,
       sizeBytes: a.sizeBytes,
+    };
+  }
+  const ua = raw.artifacts.uaCatalog;
+  if (ua !== undefined) {
+    if (!isObj(ua)) return null;
+    if (ua.file !== "unified-catalog.json") return null;
+    if (!isNonEmptyStr(ua.dataVersion)) return null;
+    if (!Number.isInteger(ua.schemaVersion)) return null;
+    if (!isHex64(ua.sha256)) return null;
+    if (!Number.isInteger(ua.sizeBytes) || ua.sizeBytes <= 0) return null;
+    if (!isHex64(ua.datasetChecksum)) return null;
+    artifacts.uaCatalog = {
+      file: ua.file,
+      dataVersion: ua.dataVersion,
+      schemaVersion: ua.schemaVersion,
+      sha256: ua.sha256,
+      sizeBytes: ua.sizeBytes,
+      datasetChecksum: ua.datasetChecksum,
     };
   }
   return {
@@ -198,6 +254,110 @@ function declaredSchemaVersion(key: "desktop" | "devices" | "uaTemplates", value
   return Number.isInteger(value.schemaVersion) ? value.schemaVersion : null;
 }
 
+/** Validate the unified catalog dataset against its manifest entry
+ *  (unified-catalog discovery update). Beyond the size/SHA-256 anchor
+ *  every artifact gets, the dataset carries an INTERNAL checksum over
+ *  its own canonical content (the spec §3.1 covered object: the
+ *  dataset envelope fields plus all sections, the checksum itself
+ *  excluded). The manifest entry binds that checksum under the
+ *  release signature, so the dataset is accepted only when the
+ *  recomputed checksum, the dataset's recorded checksum and the
+ *  signed manifest entry all three agree — a tampered dataset fails
+ *  here even if its file hash was recomputed into a forged manifest,
+ *  because the manifest itself is signature-verified upstream. */
+async function validateUnifiedCatalog(
+  manifest: Manifest,
+  entry: ManifestUaCatalogArtifact,
+  bytes: Uint8Array,
+): Promise<
+  | {
+      payload: any;
+      verifiedTemplates: number;
+      candidateTemplates: number;
+      deferredTemplates: number;
+    }
+  | { error: string }
+> {
+  const bad = (error: string): { error: string } => ({ error });
+  if (entry.schemaVersion !== SUPPORTED_UA_CATALOG_SCHEMA_VERSION) {
+    return bad(
+      `catalog: ${entry.file} schema version ${entry.schemaVersion} is not supported by this build`,
+    );
+  }
+  if (bytes.length !== entry.sizeBytes) {
+    return bad(`catalog: ${entry.file} size does not match the manifest`);
+  }
+  const digest = await sha256Hex(bytes);
+  if (digest === null) return bad(`catalog: could not calculate the SHA-256 of ${entry.file}`);
+  if (digest !== entry.sha256) {
+    return bad(`catalog: ${entry.file} hash does not match the manifest`);
+  }
+  let root: any;
+  try {
+    root = parseStrictJson(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return bad(`catalog: ${entry.file} is not valid JSON`);
+  }
+  if (!isObj(root) || !isObj(root.dataset) || !isObj(root.sections)) {
+    return bad(`catalog: ${entry.file} does not match the expected schema`);
+  }
+  const dataset = root.dataset;
+  if (dataset.catalog_version !== manifest.releaseId) {
+    return bad(`catalog: ${entry.file} belongs to a different catalog release`);
+  }
+  if (dataset.catalog_version !== entry.dataVersion) {
+    return bad(`catalog: ${entry.file} data version does not match the manifest`);
+  }
+  if (dataset.schema_version !== entry.schemaVersion) {
+    return bad(`catalog: ${entry.file} schema version does not match the manifest`);
+  }
+  const isCount = (v: any): boolean => Number.isInteger(v) && v >= 0;
+  if (
+    !isNonEmptyStr(dataset.generated_from) ||
+    !isCount(dataset.verified_template_count) ||
+    !isCount(dataset.candidate_count) ||
+    !isCount(dataset.deferred_template_count) ||
+    !isCount(dataset.total_known_combinations)
+  ) {
+    return bad(`catalog: ${entry.file} does not match the expected schema`);
+  }
+  const checksum = dataset.checksum;
+  if (!isObj(checksum) || checksum.algorithm !== "SHA-256" || !isHex64(checksum.value)) {
+    return bad(`catalog: ${entry.file} does not match the expected schema`);
+  }
+  if (entry.datasetChecksum !== checksum.value) {
+    return bad(`catalog: ${entry.file} dataset checksum does not match the manifest`);
+  }
+  let recomputed: string | null;
+  try {
+    const covered = {
+      catalog_version: dataset.catalog_version,
+      schema_version: dataset.schema_version,
+      generated_from: dataset.generated_from,
+      verified_template_count: dataset.verified_template_count,
+      candidate_count: dataset.candidate_count,
+      deferred_template_count: dataset.deferred_template_count,
+      total_known_combinations: dataset.total_known_combinations,
+      sections: root.sections,
+    };
+    recomputed = await sha256Hex(new TextEncoder().encode(canonicalizeJson(covered)));
+  } catch {
+    recomputed = null;
+  }
+  if (recomputed === null) {
+    return bad(`catalog: could not calculate the dataset checksum of ${entry.file}`);
+  }
+  if (recomputed !== checksum.value) {
+    return bad(`catalog: ${entry.file} dataset checksum does not recompute`);
+  }
+  return {
+    payload: root,
+    verifiedTemplates: dataset.verified_template_count,
+    candidateTemplates: dataset.candidate_count,
+    deferredTemplates: dataset.deferred_template_count,
+  };
+}
+
 /** The validation core (Phase 5.4.8.3 extraction): steps 1–2 of the
  *  header contract — internal consistency against the manifest's own
  *  artifact table, cross-file agreement, and canonical schemas. It
@@ -248,6 +408,23 @@ export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Pro
     if (structureError) return fail(structureError);
   }
 
+  // The unified artifact, when the manifest lists one: the manifest
+  // and the supplied files must agree about its presence in BOTH
+  // directions — a unified file the signed manifest does not list is
+  // as much a rejection as a listed file that was not supplied.
+  const uaEntry = manifest.artifacts.uaCatalog;
+  if (uaEntry === undefined && files.uaCatalog !== undefined && files.uaCatalog.length > 0) {
+    return fail("catalog: unified-catalog.json is present but the manifest does not list it");
+  }
+  let unified: Awaited<ReturnType<typeof validateUnifiedCatalog>> | undefined;
+  if (uaEntry !== undefined) {
+    if (!files.uaCatalog || files.uaCatalog.length === 0) {
+      return fail(`catalog: missing artifact "uaCatalog"`);
+    }
+    unified = await validateUnifiedCatalog(manifest, uaEntry, files.uaCatalog);
+    if ("error" in unified) return fail(unified.error);
+  }
+
   const records = parsed.uaTemplates.records as any[];
   return {
     ok: true,
@@ -268,6 +445,18 @@ export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Pro
           dataVersion: manifest.artifacts.uaTemplates.dataVersion,
           schemaVersion: manifest.artifacts.uaTemplates.schemaVersion,
         },
+        ...(uaEntry !== undefined && unified !== undefined && !("error" in unified)
+          ? {
+              uaCatalog: {
+                dataVersion: uaEntry.dataVersion,
+                schemaVersion: uaEntry.schemaVersion,
+                datasetChecksum: uaEntry.datasetChecksum,
+                verifiedTemplates: unified.verifiedTemplates,
+                candidateTemplates: unified.candidateTemplates,
+                deferredTemplates: unified.deferredTemplates,
+              },
+            }
+          : {}),
       },
       counts: {
         androidDevices: parsed.devices.android.length,
@@ -279,6 +468,9 @@ export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Pro
       desktop: parsed.desktop,
       devices: parsed.devices,
       uaTemplates: parsed.uaTemplates,
+      ...(unified !== undefined && !("error" in unified)
+        ? { unifiedCatalog: unified.payload }
+        : {}),
     },
   };
 }

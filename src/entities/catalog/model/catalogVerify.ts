@@ -646,7 +646,7 @@ export async function verifySignedCatalogManifest(
     if (typeof artifacts !== "object" || Array.isArray(artifacts)) {
       return fail("manifest artifacts section is malformed");
     }
-    for (const entry of Object.values(artifacts as Record<string, any>)) {
+    for (const [key, entry] of Object.entries(artifacts as Record<string, any>)) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         return fail("manifest artifacts section is malformed");
       }
@@ -658,6 +658,19 @@ export async function verifySignedCatalogManifest(
         (!isSafeInt(entry.schemaVersion) || entry.schemaVersion < 1)
       ) {
         return fail("artifact schemaVersion is not a positive safe integer");
+      }
+      // The unified catalog entry (unified-catalog discovery update)
+      // additionally binds the dataset's internal checksum into the
+      // signed manifest: without a well-formed datasetChecksum the
+      // entry authenticates nothing, so it is required here, at the
+      // signature layer — the loader then recomputes the checksum
+      // from the dataset bytes and compares.
+      if (
+        key === "uaCatalog" &&
+        (typeof entry.datasetChecksum !== "string" ||
+          !/^[0-9a-f]{64}$/.test(entry.datasetChecksum))
+      ) {
+        return fail("uaCatalog datasetChecksum is missing or malformed");
       }
     }
   }

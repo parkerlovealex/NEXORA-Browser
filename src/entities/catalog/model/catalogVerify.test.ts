@@ -580,3 +580,50 @@ test("prime-subgroup validation: a torsion-contaminated public key is rejected",
   }
   assert.equal(rejected, true, "an even-H probe message must be found within 64 tries");
 });
+
+/* ---- unified-catalog discovery update: the uaCatalog entry ---- */
+
+test("a signed manifest with a well-formed uaCatalog entry verifies", async () => {
+  const { slots, signManifest, base } = runtimeSetup();
+  const m = {
+    ...base(),
+    releaseType: "ordinary",
+    artifacts: {
+      uaCatalog: {
+        file: "unified-catalog.json",
+        dataVersion: "2026.12.15.9",
+        schemaVersion: 1,
+        sha256: "a".repeat(64),
+        sizeBytes: 157034,
+        datasetChecksum: "b".repeat(64),
+      },
+    },
+  };
+  const { manifestBytes, envelopeBytes } = signManifest(m);
+  const r = await verifySignedCatalogManifest(manifestBytes, envelopeBytes, slots);
+  assert.equal(r.ok, true, r.ok ? "" : r.error);
+});
+
+test("a uaCatalog entry without a well-formed datasetChecksum is rejected at the signature layer", async () => {
+  const { slots, signManifest, base } = runtimeSetup();
+  const entry = {
+    file: "unified-catalog.json",
+    dataVersion: "2026.12.15.9",
+    schemaVersion: 1,
+    sha256: "a".repeat(64),
+    sizeBytes: 157034,
+  };
+  for (const datasetChecksum of ["__absent__", "xyz", "B".repeat(64), 42]) {
+    const uaCatalog: Record<string, unknown> = { ...entry };
+    if (datasetChecksum !== "__absent__") uaCatalog.datasetChecksum = datasetChecksum;
+    const m = {
+      ...base(),
+      releaseType: "ordinary",
+      artifacts: { uaCatalog },
+    };
+    const { manifestBytes, envelopeBytes } = signManifest(m);
+    const r = await verifySignedCatalogManifest(manifestBytes, envelopeBytes, slots);
+    assert.equal(r.ok, false, `datasetChecksum ${String(datasetChecksum)}`);
+    if (!r.ok) assert.match(r.error, /datasetChecksum is missing or malformed/);
+  }
+});

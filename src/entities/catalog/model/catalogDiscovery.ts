@@ -30,6 +30,18 @@ export const CATALOG_ASSET_CAPS = {
 
 export type CatalogAssetRole = keyof typeof CATALOG_ASSET_CAPS;
 
+/** The unified catalog dataset asset (unified-catalog discovery
+ *  update): the one asset a release may carry beyond the legacy five.
+ *  A release carrying it is the "unified" shape; a release without
+ *  it is the "legacy" shape. No other extra asset exists in either
+ *  shape — anything else is not a catalog release. */
+export const CATALOG_UNIFIED_ASSET = {
+  name: "unified-catalog.json",
+  maxBytes: 2 * 1024 * 1024,
+} as const;
+
+export type CatalogReleaseShape = "legacy" | "unified";
+
 export interface CatalogAssetOffer {
   name: string;
   sizeBytes: number;
@@ -44,7 +56,13 @@ export type CatalogDiscoveryResult =
       status: "offer";
       releaseTag: string;
       catalogReleaseId: string;
-      assets: Record<CatalogAssetRole, CatalogAssetOffer>;
+      /** Which of the two accepted asset shapes the release carries.
+       *  The staging pipeline requires the signed manifest's artifact
+       *  list to match this shape exactly. */
+      shape: CatalogReleaseShape;
+      assets: Record<CatalogAssetRole, CatalogAssetOffer> & {
+        uaCatalog?: CatalogAssetOffer;
+      };
     }
   | { status: "none"; reason: string };
 
@@ -257,7 +275,10 @@ export async function discoverCatalogRelease(
   if (!Array.isArray(release.assets)) return none("release assets are missing");
 
   const roles = Object.keys(CATALOG_ASSET_CAPS) as CatalogAssetRole[];
-  if (release.assets.length !== roles.length) {
+  if (
+    release.assets.length !== roles.length &&
+    release.assets.length !== roles.length + 1
+  ) {
     return none("catalog release does not carry exactly the expected assets");
   }
   const byName = new Map<string, any>();
@@ -272,43 +293,73 @@ export async function discoverCatalogRelease(
     byName.set(asset.name, asset);
   }
 
-  const assets = {} as Record<CatalogAssetRole, CatalogAssetOffer>;
-  for (const role of roles) {
-    const spec = CATALOG_ASSET_CAPS[role];
-    const asset = byName.get(spec.name);
-    if (asset === undefined) return none(`catalog release is missing ${spec.name}`);
+  /** Validate one named asset entry against its size cap and the
+   *  download-URL policy; returns the offer, or the rejection reason. */
+  const readOffer = (
+    name: string,
+    maxBytes: number,
+  ): CatalogAssetOffer | string => {
+    const asset = byName.get(name);
+    if (asset === undefined) return `catalog release is missing ${name}`;
     if (
       typeof asset.size !== "number" ||
       !Number.isSafeInteger(asset.size) ||
       asset.size < 0 ||
-      asset.size > spec.maxBytes
+      asset.size > maxBytes
     ) {
-      return none(`asset ${spec.name} reports an invalid or oversized size`);
+      return `asset ${name} reports an invalid or oversized size`;
     }
     if (!isValidCatalogAssetUrl(asset.browser_download_url)) {
-      return none(`asset ${spec.name} reports an unacceptable download URL`);
+      return `asset ${name} reports an unacceptable download URL`;
     }
     let digest: string | null = null;
     if (asset.digest !== undefined && asset.digest !== null) {
       if (typeof asset.digest !== "string" || !DIGEST_PATTERN.test(asset.digest)) {
-        return none(`asset ${spec.name} reports a malformed digest`);
+        return `asset ${name} reports a malformed digest`;
       }
       digest = asset.digest;
     }
-    assets[role] = {
-      name: spec.name,
+    return {
+      name,
       sizeBytes: asset.size,
       downloadUrl: asset.browser_download_url,
       digest,
     };
+  };
+
+  const assets = {} as Record<CatalogAssetRole, CatalogAssetOffer> & {
+    uaCatalog?: CatalogAssetOffer;
+  };
+  for (const role of roles) {
+    const spec = CATALOG_ASSET_CAPS[role];
+    const offer = readOffer(spec.name, spec.maxBytes);
+    if (typeof offer === "string") return none(offer);
+    assets[role] = offer;
   }
-  // Any asset whose name is not one of the five is an extra asset.
-  if (byName.size !== roles.length) return none("catalog release carries unexpected assets");
+  // Beyond the legacy five, exactly one extra asset may exist: the
+  // unified catalog dataset, which makes the release the unified
+  // shape. Any other extra asset — or a sixth asset of any other
+  // name — is not a catalog release.
+  const knownNames = new Set<string>([
+    ...roles.map((role) => CATALOG_ASSET_CAPS[role].name as string),
+    CATALOG_UNIFIED_ASSET.name,
+  ]);
+  for (const name of byName.keys()) {
+    if (!knownNames.has(name)) return none("catalog release carries unexpected assets");
+  }
+  let shape: CatalogReleaseShape = "legacy";
+  if (byName.has(CATALOG_UNIFIED_ASSET.name)) {
+    const offer = readOffer(CATALOG_UNIFIED_ASSET.name, CATALOG_UNIFIED_ASSET.maxBytes);
+    if (typeof offer === "string") return none(offer);
+    assets.uaCatalog = offer;
+    shape = "unified";
+  }
 
   return {
     status: "offer",
     releaseTag: release.tag_name,
     catalogReleaseId: tagMatch[1],
+    shape,
     assets,
   };
 }

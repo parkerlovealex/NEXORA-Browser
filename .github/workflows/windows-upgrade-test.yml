@@ -121,13 +121,23 @@ jobs:
               ConvertTo-Json | Set-Content (Join-Path $ev $name)
           }
           function Find-AppExe($entry) {
+            # Registry values from the NSIS installer are QUOTED paths
+            # (e.g. InstallLocation = '"C:\...\NEXORA Browser"') — strip
+            # the quotes before any path use, and never let one bad
+            # candidate abort the search. The installed exe keeps the
+            # cargo binary's file name (DisplayIcon points at it).
             $cands = @()
             if ($entry.DisplayIcon) { $cands += ($entry.DisplayIcon -replace ',\d+$','' -replace '"','') }
-            if ($entry.InstallLocation) { $cands += (Join-Path $entry.InstallLocation 'NEXORA Browser.exe') }
-            $cands += (Join-Path $env:LOCALAPPDATA 'NEXORA Browser\NEXORA Browser.exe')
+            if ($entry.UninstallString) {
+              $u = ($entry.UninstallString -replace '"','' -replace '\s+/.*$','')
+              if ($u) { $cands += (Join-Path (Split-Path $u) 'nexora-browser.exe'); $cands += (Join-Path (Split-Path $u) 'shardbrowser-launcher.exe') }
+            }
+            $cands += (Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe')
+            $cands += (Join-Path $env:LOCALAPPDATA 'NEXORA Browser\shardbrowser-launcher.exe')
             foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
             return $null
           }
+          function ProcName($exePath) { [IO.Path]::GetFileNameWithoutExtension($exePath) }
           function Wait-Process($name, $seconds) {
             for ($i = 0; $i -lt $seconds; $i++) {
               $p = Get-Process $name -ErrorAction SilentlyContinue
@@ -136,12 +146,12 @@ jobs:
             }
             return $null
           }
-          function Close-App {
-            $p = Get-Process 'NEXORA Browser' -ErrorAction SilentlyContinue
+          function Close-App($procName) {
+            $p = Get-Process $procName -ErrorAction SilentlyContinue
             if ($p) {
               $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
               Start-Sleep 5
-              $p = Get-Process 'NEXORA Browser' -ErrorAction SilentlyContinue
+              $p = Get-Process $procName -ErrorAction SilentlyContinue
               if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
             }
           }
@@ -222,14 +232,15 @@ jobs:
           if ($expectedShortcuts -notcontains $lnkStartMenu) { Fail 'official install did not create the Start Menu shortcut' }
 
           # ---------- Step 3: first launch ----------
+          $procBefore = ProcName $exe
           Start-Process $exe
-          if (-not (Wait-Process 'NEXORA Browser' 60)) { Fail 'app process did not start (official build)' }
+          if (-not (Wait-Process $procBefore 60)) { Fail 'app process did not start (official build)' }
           $cfg = Join-Path $env:APPDATA 'nexora-browser'
           $settingsPath = Join-Path $cfg 'settings.json'
           for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
           if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
           Note 'app launched (official build); settings.json created'
-          Close-App
+          Close-App $procBefore
 
           # ---------- Step 4: seed settings + real profile ----------
           $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
@@ -251,7 +262,7 @@ jobs:
           $list = python $apiPy 'list-profiles'
           $list | Set-Content (Join-Path $ev 'profiles-before.json')
           if ($list -notmatch 'GateD Profile') { Fail 'created profile not listed by the app' }
-          Close-App
+          Close-App $procBefore
           $settingsHashBefore = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
           Note "settings.json sha256 before upgrade: $settingsHashBefore"
           # Evidence gets a sanitized snapshot only (theme + api_enabled).
@@ -278,16 +289,25 @@ jobs:
           if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after upgrade' }
           Save-Entry $entries[0] 'registry-after.json'
           $entryAfter = $entries[0]
-          foreach ($field in @('DisplayName','Publisher','DisplayVersion','InstallLocation','DisplayIcon','UninstallString','PSPath')) {
+          foreach ($field in @('DisplayName','Publisher','DisplayVersion','InstallLocation','UninstallString','PSPath')) {
             $bv = [string]$entryBefore.$field; $av = [string]$entryAfter.$field
             Note "identity $field before: $bv"
             Note "identity $field after:  $av"
             if ($bv -ne $av) { Fail "installation identity changed: $field" }
           }
           Note 'installation identity comparison: PASS'
+          $iconBefore = ($entryBefore.DisplayIcon -replace '"','')
+          $iconAfter = ($entryAfter.DisplayIcon -replace '"','')
+          Note "DisplayIcon before: $iconBefore"
+          Note "DisplayIcon after:  $iconAfter"
+          if ((Split-Path $iconBefore) -ne (Split-Path $iconAfter)) { Fail 'DisplayIcon directory changed' }
+          if ((Split-Path $iconBefore -Leaf) -ne 'shardbrowser-launcher.exe') { Fail 'unexpected original exe name in DisplayIcon' }
+          if ((Split-Path $iconAfter -Leaf) -ne 'nexora-browser.exe') { Fail 'DisplayIcon does not point at the renamed exe' }
+          Note 'DisplayIcon: directory unchanged, exe name updated by the rename — PASS'
           $exeAfter = Find-AppExe $entryAfter
           Note "installed exe after: $exeAfter"
           if ($exeAfter -ne $exe) { Fail 'installed exe path changed' }
+          $procAfter = ProcName $exeAfter
           $exeHashAfter = (Get-FileHash $exeAfter -Algorithm SHA256).Hash.ToLower()
           Note "installed exe sha256 after: $exeHashAfter"
           if ($exeHashAfter -ne $newExeHash) { Fail 'installed exe does not match the newly built binary' }
@@ -326,7 +346,7 @@ jobs:
           Note 'shortcut verification: PASS'
 
           # ---------- Step 10: portable (raw renamed binary) ----------
-          Close-App
+          Close-App $procAfter
           $portable = $rawExe
           Note "raw binary present: $portable"
           Start-Process (Resolve-Path $portable)
@@ -369,7 +389,7 @@ jobs:
           $list = python $apiPy 'list-profiles'
           if ($list -notmatch 'GateD Profile') { Fail 'profile missing after reinstall' }
           Note 'reinstall: app launches, profile still present — PASS'
-          Close-App
+          Close-App $procAfter
           Note 'GATE D: ALL STEPS PASSED'
 
       - name: Upload Gate D evidence

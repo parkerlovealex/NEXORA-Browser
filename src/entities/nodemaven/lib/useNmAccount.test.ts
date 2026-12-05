@@ -41,6 +41,10 @@ function fakeApi(over: Partial<NmApi> = {}) {
             calls.push("validateKey");
             return ACCOUNT;
         },
+        request: async <T>() => {
+            calls.push("request");
+            return undefined as T;
+        },
         ...over,
     };
     return { api, calls };

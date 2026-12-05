@@ -9,6 +9,15 @@ export type NmInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promi
 
 const defaultInvoke: NmInvoke = (cmd, args) => invoke(cmd, args);
 
+export type NmHttpMethod = "GET" | "POST" | "PUT" | "DELETE";
+export type NmQueryValue = string | number | boolean | null | undefined;
+export type NmRequest = {
+    method: NmHttpMethod;
+    path: string;
+    query?: Record<string, NmQueryValue>;
+    body?: unknown;
+};
+
 export type NmApi = {
     /** Write-only: stores the key in the OS credential vault. There
      *  is deliberately no getter — the key cannot be read back. */
@@ -19,6 +28,10 @@ export type NmApi = {
      *  the answer carries account facts with the proxy password
      *  already masked. */
     validateKey: () => Promise<NmAccount>;
+    /** The generic Stage 2 transport. The frontend names an
+     *  approved operation; Rust loads the vault key, refuses
+     *  redirects, and masks proxy passwords in the answer. */
+    request: <T>(req: NmRequest) => Promise<T>;
 };
 
 export function createNmApi(inv: NmInvoke = defaultInvoke): NmApi {
@@ -27,6 +40,13 @@ export function createNmApi(inv: NmInvoke = defaultInvoke): NmApi {
         keyStatus: () => inv<NmKeyStatus>("nm_key_status"),
         deleteKey: () => inv<void>("nm_delete_key"),
         validateKey: () => inv<NmAccount>("nm_validate_key"),
+        request: <T>(req: NmRequest) =>
+            inv<T>("nm_request", {
+                method: req.method,
+                path: req.path,
+                query: req.query ?? null,
+                body: req.body ?? null,
+            }),
     };
 }
 

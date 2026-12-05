@@ -40,7 +40,7 @@ test("setKey writes through nm_set_key with the key as its only argument", async
 
 test("the client exposes no way to read the key back", () => {
     const api = createNmApi(async <T>() => undefined as T);
-    assert.deepEqual(Object.keys(api).sort(), ["deleteKey", "keyStatus", "setKey", "validateKey"]);
+    assert.deepEqual(Object.keys(api).sort(), ["deleteKey", "keyStatus", "request", "setKey", "validateKey"]);
 });
 
 test("keyStatus and deleteKey hit their commands with no arguments", async () => {
@@ -70,4 +70,25 @@ test("a rejection crosses the seam untouched, for the error mapper to type", asy
         throw rejection;
     });
     await assert.rejects(api.validateKey(), (e: unknown) => e === rejection);
+});
+
+test("request crosses the generic nm_request seam without the key", async () => {
+    const { inv, calls } = stubInvoke({ nm_request: { traffic_remaining: 42 } });
+    const api = createNmApi(inv);
+    const out = await api.request<{ traffic_remaining: number }>({
+        method: "GET",
+        path: "/account/balance/",
+        query: { limit: 50, ipv4_only: true },
+    });
+    assert.deepEqual(out, { traffic_remaining: 42 });
+    assert.deepEqual(calls, [{
+        cmd: "nm_request",
+        args: {
+            method: "GET",
+            path: "/account/balance/",
+            query: { limit: 50, ipv4_only: true },
+            body: null,
+        },
+    }]);
+    assert.ok(!JSON.stringify(calls).includes(SECRET));
 });

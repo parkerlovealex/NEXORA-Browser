@@ -80,7 +80,7 @@ test("the importer's preview is a tile, and its row lines are inset 12 px and sk
 });
 
 test("the ProxyShard import list is a tile: no ring, no header band, one soft divider under the header", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   const grid = page.locator("[data-ps-card='orders']").getByRole("treegrid", { name: "Orders" });
   const order = grid.getByRole("row").filter({ hasText: "Datacenter USA" });
   await order.hover();

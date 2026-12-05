@@ -136,8 +136,8 @@ export function daysUntil(unixSecs: number): number {
 export const UTM_QS = "utm_source=shardx&utm_medium=referral&utm_campaign=nexora-browser";
 export const withUtm = (url: string) => url + (url.includes("?") ? "&" : "?") + UTM_QS;
 
-// ProxyShard dashboard (account, billing, API key).
-export const DASHBOARD_URL = withUtm("https://dashboard.shardx.com/");
+// NodeMaven dashboard (account, billing, API key).
+export const DASHBOARD_URL = "https://dashboard.nodemaven.com";
 
 export const GH_REPO_URL = "https://github.com/parkerlovealex/NEXORA-Browser";
 

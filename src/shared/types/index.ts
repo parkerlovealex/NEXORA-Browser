@@ -1,7 +1,7 @@
 export const SECTIONS = [
   "profiles",
   "proxies",
-  "proxyshard",
+  "nodemaven",
   "fingerprints",
   "extensions",
   "bookmarks",

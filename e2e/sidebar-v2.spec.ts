@@ -8,7 +8,7 @@ import { appModule, openApp } from "./support/app";
 const scale = (page: Page) =>
   page.addInitScript(() => Object.assign(window, { __shardxMockFolders: 10, __shardxMockPinned: 3 }));
 const groupHeading = (page: Page, name: string) => page.locator("aside nav").getByRole("button", { name, exact: true });
-const PAGES = ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard", "trash", "settings"];
+const PAGES = ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "nodemaven", "trash", "settings"];
 
 test("with 12 Folders and 5 pinned at 1280 x 800 every page link is on screen", async ({ page }) => {
   await scale(page);
@@ -74,7 +74,7 @@ test("groups are named; the one-item groups are gone (CRAFT-16, A11Y-19)", async
   expect(names).toEqual(["Pinned", "Folders", "Views"]);
   await expect(page.locator("aside [data-sidebar-fixed] [data-nav='profiles']")).toBeVisible();
   await expect(page.locator("aside [data-sidebar-fixed] [data-nav='automation']")).toBeVisible();
-  await expect(page.locator("aside [data-sidebar-fixed] [data-nav='proxyshard']")).toBeVisible();
+  await expect(page.locator("aside [data-sidebar-fixed] [data-nav='nodemaven']")).toBeVisible();
 });
 
 // ---- Folding (owner feedback 5s) --------------------------------------------

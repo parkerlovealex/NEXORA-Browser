@@ -11,7 +11,7 @@ const card = (page: Page, id: string) => page.locator(`[data-usage-card='${id}']
 async function openUsage(page: Page, opts: { noHistory?: boolean } = {}) {
   // The history read failing, as it does until the backend has ps_usage (B40).
   if (opts.noHistory) await page.addInitScript(() => Object.assign(window, { __shardxMockFail: { ps_usage: 99 } }));
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   await expect(usage(page)).toBeVisible();
   if (!opts.noHistory) await expect(card(page, "traffic").locator("svg[role='img']")).toBeVisible();
 }
@@ -239,7 +239,7 @@ test("Usage: key numbers are the stat role, trends need both periods, the range 
 });
 
 test("the account facts are stat tiles; the header keeps only the checking word", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   await expect(page.locator("[data-ps-tile='balance']")).toContainText(/Balance\s*\$128\.40/);
   await expect(page.locator("[data-ps-tile='orders']")).toContainText(/Active orders\s*3/);
   const number = page.locator("[data-ps-tile='balance'] [data-stat-value]");
@@ -321,7 +321,7 @@ test("Peek's label and value rows: soft 12 px labels, strong 13 px values, 14 px
 for (const theme of ["light", "dark"] as const) {
   test(`ProxyShard Usage section, ${theme}`, { tag: "@visual" }, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1400 });
-    await openApp(page, { section: "proxyshard", theme });
+    await openApp(page, { section: "nodemaven", theme });
     await expect(card(page, "traffic").locator("svg[role='img']")).toBeVisible();
     await expect(usage(page)).toHaveScreenshot(`ps-usage-${theme}.png`);
   });

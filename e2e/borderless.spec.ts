@@ -258,7 +258,6 @@ test("dark: the page panel, a list tile and its header keep their step-1 backgro
 const TABLES = [
   { section: "profiles", name: "Profiles" },
   { section: "bookmarks", name: "Bookmarks" },
-  { section: "proxyshard", name: "Orders" },
 ] as const;
 
 /** A table's header row as it reads: its height, first label's type, the

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { SECTIONS, type Section } from "../../../shared/types";
+import { type Section } from "../../../shared/types";
+import { migrateSeenPages } from "../../../shared/model/sectionIds";
 import { useWhatsNew, type InstallKind } from "../../../shared/model/whatsNew";
 
 /// The setup checklist's progress and the tour's, kept on this computer
@@ -33,7 +34,6 @@ type Saved = {
 
 const DEFAULTS: Saved = { state: "unknown", proxySkipped: false, welcomeDone: false, tour: "never", pagesSeen: [], tipsOff: false, firstInstall: false };
 const TOURS: readonly TourState[] = ["never", "skipped", "done"];
-const isSection = (v: unknown): v is Section => (SECTIONS as readonly unknown[]).includes(v);
 
 /** What is stored, as this version reads it. A broken value decides again. */
 function parse(text: string | null): Saved {
@@ -46,7 +46,12 @@ function parse(text: string | null): Saved {
     proxySkipped: raw.proxySkipped === true,
     welcomeDone: v2 && raw.welcomeDone === true,
     tour: v2 && TOURS.includes(raw.tour as TourState) ? (raw.tour as TourState) : "never",
-    pagesSeen: v2 && Array.isArray(raw.pagesSeen) ? [...new Set(raw.pagesSeen.filter(isSection))] : [],
+    // A retired section id in the stored list migrates to its
+    // successor before anything filters: filtering first would
+    // silently drop the page's seen state.
+    pagesSeen: v2 && Array.isArray(raw.pagesSeen)
+      ? (migrateSeenPages((raw.pagesSeen as unknown[]).filter((v): v is string => typeof v === "string")) as Section[])
+      : [],
     tipsOff: v2 && raw.tipsOff === true,
     firstInstall: v2 && raw.firstInstall === true,
   };

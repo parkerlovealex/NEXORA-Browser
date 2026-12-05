@@ -43,7 +43,7 @@ test("the Trash says how many days are left, in words", async ({ page }) => {
 });
 
 test("ProxyShard shows the traffic left, not 0.00 GB", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   // What is used of the plan (F32, CRAFT-22), on the Residential tile: the
   // used amount as its stat, "of 20 GB used" as the stat's unit.
   const tile = page.locator("[data-ps-tile='residential']");

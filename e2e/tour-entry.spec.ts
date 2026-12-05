@@ -188,7 +188,7 @@ test("every page's (i) offers Show me around", async ({ page }) => {
   test.slow(); // nine pages in turn
   await toured(page);
   await openApp(page);
-  for (const section of ["profiles", "proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard", "trash", "settings"]) {
+  for (const section of ["profiles", "proxies", "fingerprints", "extensions", "bookmarks", "automation", "nodemaven", "trash", "settings"]) {
     await page.locator(`aside [data-nav='${section}']`).click();
     await expect(page.locator(`main[data-section='${section}']`)).toBeVisible();
     await info(page).click();

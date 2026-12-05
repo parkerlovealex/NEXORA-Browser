@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { SECTIONS, type Section } from "../types";
+import { type Section } from "../types";
+import { resolveSectionId } from "./sectionIds";
 import { confirmLeave, hasUnsaved } from "./unsaved";
 
 /** The parts of the Settings page. */
@@ -26,10 +27,11 @@ type NavState = {
 };
 
 // The section lives in `?section=` too, so a reload or a test opens the same
-// page. Unknown values fall back to Profiles.
+// page. Unknown values fall back to Profiles; a retired id resolves
+// to the section that replaced it.
 function sectionFromUrl(): Section {
   const value = new URLSearchParams(window.location.search).get("section");
-  return (SECTIONS as readonly string[]).includes(value ?? "") ? (value as Section) : "profiles";
+  return resolveSectionId(value) ?? "profiles";
 }
 
 // The Settings tab lives in `?tab=` beside it (WIG-06): a reload opens the

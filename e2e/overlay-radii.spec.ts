@@ -106,7 +106,7 @@ async function run(page: Page, theme: Theme) {
   // F19 (Pair 24 review, Important 2): the residential generator's Country,
   // searchable on every run (select.spec). Scoped to its own popup, a dialog
   // named by the field.
-  await openApp(page, { section: "proxyshard", theme });
+  await openApp(page, { section: "nodemaven", theme });
   // The plan is the Residential tile's ghost menu (Residential as the third top tile).
   await page.getByRole("button", { name: "Residential plan" }).click();
   await page.getByRole("menuitemradio", { name: "Premium" }).click();

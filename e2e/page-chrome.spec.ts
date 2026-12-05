@@ -205,7 +205,7 @@ test("Trash: Empty Trash sits in the … menu", async ({ page }) => {
 // Merge point 5 review (Lanes C and E): a one-column page caps its body at
 // 760 px; its header's controls end at that column's right edge too.
 test("a one-column page's header ends where its column ends (ProxyShard)", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   const last = header(page).locator("button").last();
   await expect(last).toBeVisible();
   const end = await last.evaluate((el) => el.getBoundingClientRect().right);

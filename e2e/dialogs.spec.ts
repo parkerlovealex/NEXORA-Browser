@@ -98,7 +98,7 @@ test("the link dialog's field fits its dialog: no sideways scroll", async ({ pag
 // F11 carry: Enter in a number field that is out of range brings it into
 // range and submits that value, the one the field then shows.
 test("Enter in Buy traffic sends the amount it shows, brought into range", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   await page.evaluate(() => {
     const m = (window as unknown as { __shardxMock: { state: { psOrders: unknown[] }; save: () => void } }).__shardxMock;
     m.state.psOrders.push({ order_id: 50001, product_name: "Standart Residential", cycle_name: "monthly", expires_at: "2026-10-30T00:00:00Z", auto_renewal: false, tag: null });

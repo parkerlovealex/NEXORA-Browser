@@ -13,7 +13,6 @@ import { PasswordHost } from "../widgets/PasswordHost/PasswordHost";
 import { UnsavedGuard } from "../widgets/UnsavedGuard/UnsavedGuard";
 import { HelperWatcher } from "../widgets/HelperWatcher";
 import { WhatsNewGate } from "../widgets/WhatsNewGate";
-import { PsTrialModal } from "../features/proxyshard";
 import { ProfilesPage } from "../pages/profiles";
 import { ShellWindowControls } from "../widgets/WindowControls/WindowControls";
 import { AssignProxiesHost, FolderDialog } from "../features/manage-profiles";
@@ -62,7 +61,7 @@ import "./wireStores";
 // itself holds back for its first moments, so a quick load shows the header
 // only.
 const loadProxies = () => import("../pages/proxies");
-const loadProxyShard = () => import("../pages/proxyshard");
+const loadNodeMaven = () => import("../pages/nodemaven");
 const loadFingerprints = () => import("../pages/fingerprints");
 const loadExtensions = () => import("../pages/extensions");
 const loadBookmarks = () => import("../pages/bookmarks");
@@ -72,7 +71,7 @@ const loadWhatsNew = () => import("../widgets/WhatsNewDialog");
 const loadAutomation = () => import("../pages/automation");
 const loadTeam = () => import("../pages/team");
 const ProxiesPage = lazy(() => loadProxies().then((m) => ({ default: m.ProxiesPage })));
-const ProxyShardPage = lazy(() => loadProxyShard().then((m) => ({ default: m.ProxyShardPage })));
+const NodeMavenPage = lazy(() => loadNodeMaven().then((m) => ({ default: m.default })));
 const FingerprintsPage = lazy(() => loadFingerprints().then((m) => ({ default: m.FingerprintsPage })));
 const ExtensionsPage = lazy(() => loadExtensions().then((m) => ({ default: m.ExtensionsPage })));
 const BookmarksPage = lazy(() => loadBookmarks().then((m) => ({ default: m.BookmarksPage })));
@@ -83,7 +82,7 @@ const AutomationPage = lazy(() => loadAutomation().then((m) => ({ default: m.Aut
 const TeamPage = lazy(() => loadTeam().then((m) => ({ default: m.TeamPage })));
 const WARM: Partial<Record<string, () => Promise<unknown>>> = {
   proxies: loadProxies,
-  proxyshard: loadProxyShard,
+  nodemaven: loadNodeMaven,
   fingerprints: loadFingerprints,
   extensions: loadExtensions,
   bookmarks: loadBookmarks,
@@ -95,14 +94,14 @@ const WARM: Partial<Record<string, () => Promise<unknown>>> = {
   space: loadTeam,
 };
 /** The order the idle preload fetches them in: the pages most sessions open first. */
-const PRELOAD = [loadProxies, loadFingerprints, loadExtensions, loadBookmarks, loadProxyShard, loadTrash, loadSettings, loadAutomation];
+const PRELOAD = [loadProxies, loadFingerprints, loadExtensions, loadBookmarks, loadNodeMaven, loadTrash, loadSettings, loadAutomation];
 
 /** What each lazy page shows while its code loads: its own header (so its
  *  title and heading are there from the first frame) over its own loading
  *  look, cards or rows, at its own width. */
 const LOADING: Partial<Record<Section, { title: (t: ReturnType<typeof useT>) => string; look: "rows" | "cards" | "form"; width?: "form" }>> = {
   proxies: { title: (t) => t("proxies.title"), look: "rows" },
-  proxyshard: { title: () => "ShardX", look: "rows" },
+  nodemaven: { title: () => "NodeMaven", look: "rows" },
   fingerprints: { title: (t) => t("fingerprints.title"), look: "cards" },
   extensions: { title: (t) => t("extensions.title"), look: "cards" },
   bookmarks: { title: (t) => t("bookmarks.heading"), look: "rows" },
@@ -334,7 +333,7 @@ function Shell() {
         <EngineUpdateBanner />
         {section === "profiles" && <ProfilesPage />}
         {section === "proxies" && <LazyPage section="proxies"><ProxiesPage /></LazyPage>}
-        {section === "proxyshard" && <LazyPage section="proxyshard"><ProxyShardPage /></LazyPage>}
+        {section === "nodemaven" && <LazyPage section="nodemaven"><NodeMavenPage /></LazyPage>}
         {section === "fingerprints" && <LazyPage section="fingerprints"><FingerprintsPage /></LazyPage>}
         {section === "extensions" && <LazyPage section="extensions"><ExtensionsPage /></LazyPage>}
         {section === "bookmarks" && <LazyPage section="bookmarks"><BookmarksPage /></LazyPage>}
@@ -358,7 +357,6 @@ function Shell() {
       <CommandPalette />
       <ShortcutSheet />
       <WelcomeDialog />
-      <PsTrialModal />
       <TourLayer />
       <TourEndCard />
       <ShellWindowControls />

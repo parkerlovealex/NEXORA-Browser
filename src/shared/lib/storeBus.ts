@@ -4,9 +4,10 @@
 // already on screen (PERF-13).
 /// "trash": profiles went into the Trash or came out of it from outside the
 /// Trash store (Move to Trash, its Undo, another window), so its copy is stale.
-/// "proxyshard": the account changed through a buy, a top-up or a renewal, so
-/// the lists the ProxyShard page reads for itself (its orders, the Residential
-/// tile's order and traffic) are stale.
+/// "proxyshard": a ShardX purchase flow changed the account (the Overview's
+/// top-up), so the copies the ShardX plan signals read are stale. The topic
+/// keeps its name: it names the provider whose data changed, and the
+/// NodeMaven section has no store of its own to signal for.
 type Topic = "proxies" | "profiles" | "extensions" | "fingerprints" | "trash" | "proxyshard";
 /** A store (by the topic it owns), the Trash, or the UI. */
 export type Origin = Topic | "trash" | "ui";

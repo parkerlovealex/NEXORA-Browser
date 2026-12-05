@@ -24,7 +24,7 @@ const SEEDED: Record<string, Shows> = {
   sidebar: "target", search: "target", list: "target", newProfile: "target", start: "target",
   panel: "picture", listTools: "target", viewsFolders: "target", problems: "target",
   proxies: "target", fingerprints: "target", extensions: "target", bookmarks: "target",
-  automation: "target", editor: "picture", proxyshard: "either", settings: "target", help: "target",
+  automation: "target", editor: "picture", nodemaven: "either", settings: "target", help: "target",
 };
 
 /** With no profiles (a real first install: the Get started checklist is the whole Profiles body):
@@ -33,7 +33,7 @@ const EMPTY: Record<string, Shows> = { ...SEEDED, list: "picture", start: "pictu
 
 /** Steps whose text is true without their element, so a centred card with no picture is right:
  *  an account with no ProxyShard key has no Buy traffic button. */
-const TEXT_ONLY = ["proxyshard"];
+const TEXT_ONLY = ["nodemaven"];
 
 /** Step 9, as `walk` would hand it to `expectShows`. */
 const PROBLEMS: Entry = { id: "problems", section: "profiles", target: "problems", picture: "problemCard" };
@@ -111,7 +111,7 @@ async function walk(page: Page, check: (entry: Entry, i: number) => Promise<void
 /** The page names the cards show, which are the sidebar's labels. */
 const PAGE_NAME: Record<string, string> = {
   profiles: "All profiles", proxies: "Proxies", fingerprints: "Fingerprints", extensions: "Extensions",
-  bookmarks: "Bookmarks", automation: "Automation", proxyshard: "ShardX", settings: "Settings", trash: "Trash",
+  bookmarks: "Bookmarks", automation: "Automation", nodemaven: "NodeMaven", settings: "Settings", trash: "Trash",
 };
 
 /** A quiet line above the step's title: the page's icon (14 px) and name. */
@@ -160,7 +160,7 @@ test("the full tour walks all 18 steps to the end card on the 8 seeded profiles"
   await walk(page, (entry) => expectShows(page, entry, SEEDED));
   // Every change of page opened on its item in the sidebar before the step's action.
   const beats = await page.evaluate(() => (window as unknown as { __beats: Record<string, string[]> }).__beats);
-  for (const section of ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard", "settings", "trash"]) {
+  for (const section of ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "nodemaven", "settings", "trash"]) {
     const nav = (await page.locator(`aside [data-nav='${section}']`).boundingBox())!;
     expect(beats[section]?.some((cut) => {
       const [x, y, w, h] = cut.split(" ").map(Number);
@@ -168,7 +168,7 @@ test("the full tour walks all 18 steps to the end card on the 8 seeded profiles"
     }), `the page change to ${section} opened on its sidebar item`).toBe(true);
   }
   // The tour starts on Profiles, which it is on already, so that page has no beat.
-  expect(Object.keys(beats).sort()).toEqual(["automation", "bookmarks", "extensions", "fingerprints", "proxies", "proxyshard", "settings", "trash"]);
+  expect(Object.keys(beats).sort()).toEqual(["automation", "bookmarks", "extensions", "fingerprints", "proxies", "nodemaven", "settings", "trash"]);
   // The end card, and the record: a finished tour is "done" and every page it showed is seen.
   const end = page.getByRole("dialog", { name: "You’re all set." });
   await expect(end).toBeVisible();
@@ -178,7 +178,7 @@ test("the full tour walks all 18 steps to the end card on the 8 seeded profiles"
   await expect(end.getByRole("button", { name: "Done" })).toHaveAttribute("data-primary", "");
   await expect(end.getByRole("button", { name: "New profile" })).not.toHaveAttribute("data-primary");
   await expect.poll(async () => (await onboarding(page)).tour).toBe("done");
-  expect((await onboarding(page)).pagesSeen).toEqual(["profiles", "proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard", "settings", "trash"]);
+  expect((await onboarding(page)).pagesSeen).toEqual(["profiles", "proxies", "fingerprints", "extensions", "bookmarks", "automation", "nodemaven", "settings", "trash"]);
   // Done goes to Profiles, where the list (or the Get started checklist) is, not the last page toured.
   await end.getByRole("button", { name: "Done" }).click();
   await expect(end).toHaveCount(0);
@@ -320,7 +320,7 @@ test("no step of the tour or of a page tip points at the (i), and the (i) carrie
     return [...t.fullTour, ...Object.values(t.pageTips).flat()].map((e) => e.target);
   });
   expect(targets).not.toContain("help");
-  for (const section of ["profiles", "proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard", "trash", "settings"]) {
+  for (const section of ["profiles", "proxies", "fingerprints", "extensions", "bookmarks", "automation", "nodemaven", "trash", "settings"]) {
     await page.locator(`aside [data-nav='${section}']`).click();
     await expect(page.locator(`main[data-section='${section}']`)).toBeVisible();
     const info = page.locator("main header").getByRole("button", { name: "About this page" });

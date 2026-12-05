@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 /** Every page of the new UI. Same values as SECTIONS in src/shared/types,
  *  less the Team page: it opens from the space menu, inside a team only (team-admin.spec.ts). */
 export const SECTIONS = [
-  "profiles", "proxies", "proxyshard", "automation",
+  "profiles", "proxies", "nodemaven", "automation",
   "fingerprints", "extensions", "bookmarks",
   "trash", "settings",
 ] as const;

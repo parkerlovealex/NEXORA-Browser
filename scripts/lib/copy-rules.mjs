@@ -63,7 +63,6 @@ export const COMMAND_KEYS = [
   "fingerprintsMenu.importFile", "fingerprintsMenu.pasteJson",
   "folderCellMenu.newFolder",
   "profileFilterBar.saveView",
-  "psBuyCard.open", "psKey.changeItem",
   "resetPending.cancel", "resetPending.finish", "resetPending.setAside", "resetPending.setAsideConfirm",
   "resetPending.showFolder", "resetPending.undo",
   "sidebar.newFolder", "sidebar.viewRename",

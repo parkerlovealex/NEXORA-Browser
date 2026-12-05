@@ -57,7 +57,7 @@ const ringShown = (field: Locator) =>
   field.evaluate((el) => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none");
 
 test("a searchable Select shows the focus ring after a keyboard pick, never after a mouse pick", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   // The plan is the Residential tile's ghost menu (Residential as the third top tile).
   await page.getByRole("button", { name: "Residential plan" }).click();
   await page.getByRole("menuitemradio", { name: "Premium" }).click();
@@ -79,7 +79,7 @@ test("a searchable Select shows the focus ring after a keyboard pick, never afte
 // Pair 25 review, Important 1: a combobox takes no name from its text, so
 // every Select needs a label; the residential generator's two had none.
 test("the residential generator's Selects have names (axe)", async ({ page }) => {
-  await openApp(page, { section: "proxyshard" });
+  await openApp(page, { section: "nodemaven" });
   // The plan is the Residential tile's ghost menu (Residential as the third top tile).
   await page.getByRole("button", { name: "Residential plan" }).click();
   await page.getByRole("menuitemradio", { name: "Premium" }).click();

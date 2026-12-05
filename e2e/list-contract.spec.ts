@@ -12,7 +12,6 @@ const LISTS = [
   { section: "proxies", role: "treegrid", row: "[role='row'][data-proxy-id]" },
   { section: "trash", role: "treegrid", row: "[role='row'][data-row-id]" },
   { section: "bookmarks", role: "treegrid", row: "[role='row'][data-row-id]" },
-  { section: "proxyshard", role: "treegrid", row: "[role='row'][data-row-id]" },
   { section: "extensions", role: "list", row: "[role='listitem'][data-row-id]" },
   { section: "fingerprints", role: "list", row: "[role='listitem'][data-row-id]" },
 ] as const;
@@ -43,7 +42,7 @@ for (const l of LISTS) {
 // the card, it must be the card. Every list is a kit list tile now, with no
 // border (borderless, owner 2026-10-01; Profiles and Proxies since vf-f).
 const FRAMED: string[] = [];
-for (const section of ["profiles", "proxies", "trash", "bookmarks", "proxyshard"] as const) {
+for (const section of ["profiles", "proxies", "trash", "bookmarks"] as const) {
   test(`${section}: the table has the standard header on the card color, under a real border or on a tile (owner rule)`, async ({ page }) => {
     await openApp(page, { section });
     const grid = page.locator("main [role='treegrid']").first();

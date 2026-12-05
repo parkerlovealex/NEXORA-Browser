@@ -1,0 +1,327 @@
+# NEXORA — Windows Upgrade Test (Decision 3B, Item 1, Gate D)
+#
+# Manual-only, single-job, disposable-runner test. It builds the
+# verification installer from the exact commit given as a dispatch input
+# (same recipe as the Windows Verification Build), then, on the SAME
+# runner: installs the official v2.1.10 release, creates real user state
+# (a profile through the app's own Automation API + a settings change),
+# installs the verification build OVER it at the same version, and checks
+# that identity, settings and the profile survive. It never creates a
+# tag, never creates a GitHub Release, and never touches the production
+# release workflow. If the same-version install-over is not genuine, the
+# job fails at that step and reports — no version bump, no
+# uninstall-first workaround.
+
+name: NEXORA — Windows Upgrade Test (Gate D)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  gate-d:
+    name: install, upgrade in place, verify preservation
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        run: |
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "${{ inputs.commit_sha }}" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build verification installer + raw binary (no updater artifacts)
+        shell: bash
+        run: |
+          rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          ls -la "src-tauri/target/x86_64-pc-windows-msvc/release/nexora-browser.exe"
+          find src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -name '*-setup.exe'
+
+      - name: Gate D sequence (install, seed state, install over, verify)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'gate-d-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $summary = Join-Path $ev 'summary.txt'
+          function Note($msg) { $msg | Tee-Object -FilePath $summary -Append }
+          function Fail($msg) { Note "FAIL: $msg"; throw $msg }
+          $officialUrl = 'https://github.com/parkerlovealex/NEXORA-Browser/releases/download/v2.1.10/NEXORA.Browser_2.1.10_x64-setup.exe'
+          $officialSha = '92e3b1e4ef312ef31e4a9428659d96e15369e25fdbd80768b4ca7b3dbf5c7b18'
+          $work = Join-Path $env:RUNNER_TEMP 'gate-d'
+          New-Item -ItemType Directory -Force $work | Out-Null
+
+          # ---------- helpers ----------
+          function Get-UninstallEntry {
+            $roots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                       'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                       'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+            Get-ItemProperty $roots -ErrorAction SilentlyContinue |
+              Where-Object { $_.DisplayName -eq 'NEXORA Browser' }
+          }
+          function Save-Entry($entry, $name) {
+            $entry | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString, DisplayIcon, InstallLocation |
+              ConvertTo-Json | Set-Content (Join-Path $ev $name)
+          }
+          function Find-AppExe($entry) {
+            $cands = @()
+            if ($entry.DisplayIcon) { $cands += ($entry.DisplayIcon -replace ',\d+$','' -replace '"','') }
+            if ($entry.InstallLocation) { $cands += (Join-Path $entry.InstallLocation 'NEXORA Browser.exe') }
+            $cands += (Join-Path $env:LOCALAPPDATA 'NEXORA Browser\NEXORA Browser.exe')
+            foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+            return $null
+          }
+          function Wait-Process($name, $seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              $p = Get-Process $name -ErrorAction SilentlyContinue
+              if ($p) { return $p }
+              Start-Sleep 1
+            }
+            return $null
+          }
+          function Close-App {
+            $p = Get-Process 'NEXORA Browser' -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process 'NEXORA Browser' -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+          $apiPy = Join-Path $work 'api.py'
+          @'
+          import sys, json, time, hmac, hashlib, base64, urllib.request
+          secret, action = sys.argv[1], sys.argv[2]
+          def b64(b): return base64.urlsafe_b64encode(b).rstrip(b'=')
+          now = int(time.time())
+          head = b64(json.dumps({"alg":"HS256","typ":"JWT"}, separators=(',',':')).encode())
+          body = b64(json.dumps({"sub":"shardx-api","iat":now,"exp":now+3600}, separators=(',',':')).encode())
+          sig = b64(hmac.new(secret.encode(), head + b'.' + body, hashlib.sha256).digest())
+          token = (head + b'.' + body + b'.' + sig).decode()
+          def call(method, path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request('http://127.0.0.1:40325' + path, data=data, method=method,
+                  headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode())
+          if action == 'create-profile':
+              fp = call('GET', '/fingerprint/new')
+              created = call('POST', '/profiles', {'name': 'GateD Profile', 'fingerprint': fp})
+              print(json.dumps(created))
+          elif action == 'list-profiles':
+              print(json.dumps(call('GET', '/profiles')))
+          '@ | Set-Content $apiPy
+
+          # ---------- Step 1: official installer ----------
+          $official = Join-Path $work 'official-setup.exe'
+          Invoke-WebRequest $officialUrl -OutFile $official
+          $sha = (Get-FileHash $official -Algorithm SHA256).Hash.ToLower()
+          Note "official installer sha256: $sha"
+          if ($sha -ne $officialSha) { Fail 'official installer hash mismatch' }
+          $p = Start-Process $official -ArgumentList '/S' -Wait -PassThru
+          Note "official install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'official install failed' }
+          Start-Sleep 3
+
+          # ---------- Step 2: identity before ----------
+          $entries = @(Get-UninstallEntry)
+          Note "uninstall entries before: $($entries.Count)"
+          if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after official install' }
+          Save-Entry $entries[0] 'registry-before.json'
+          $exe = Find-AppExe $entries[0]
+          if (-not $exe) { Fail 'installed exe not found' }
+          Note "installed exe before: $exe"
+          Copy-Item $exe (Join-Path $ev 'exe-before.marker') -ErrorAction SilentlyContinue
+
+          # ---------- Step 3: first launch ----------
+          Start-Process $exe
+          if (-not (Wait-Process 'NEXORA Browser' 60)) { Fail 'app process did not start (official build)' }
+          $cfg = Join-Path $env:APPDATA 'nexora-browser'
+          $settingsPath = Join-Path $cfg 'settings.json'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Note 'app launched (official build); settings.json created'
+          Close-App
+
+          # ---------- Step 4: seed settings + real profile ----------
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.theme = 'light'
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Note 'settings seeded: theme=light, api_enabled=true'
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'automation API did not come up with seeded settings' }
+          Note "health after seeding: name=$($health.name) version=$($health.version)"
+          $secret = (Get-Content $settingsPath -Raw | ConvertFrom-Json).api_secret
+          if (-not $secret) { Fail 'api_secret missing from settings.json' }
+          $created = python $apiPy $secret 'create-profile' | ConvertFrom-Json
+          Note "profile created via API: $($created | ConvertTo-Json -Compress)"
+          $list = python $apiPy $secret 'list-profiles'
+          $list | Set-Content (Join-Path $ev 'profiles-before.json')
+          if ($list -notmatch 'GateD Profile') { Fail 'created profile not listed by the app' }
+          Close-App
+          $settingsHashBefore = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
+          Note "settings.json sha256 before upgrade: $settingsHashBefore"
+          Copy-Item $settingsPath (Join-Path $ev 'settings-before.json')
+
+          # ---------- Step 5: install the renamed build OVER ----------
+          $verSetup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $verSetup) { Fail 'verification installer not found' }
+          $verSha = (Get-FileHash $verSetup.FullName -Algorithm SHA256).Hash.ToLower()
+          Note "verification installer: $($verSetup.Name) sha256: $verSha"
+          $p = Start-Process $verSetup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "install-over exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'install-over was rejected (same-version limitation) — stopping per Gate D condition C' }
+          Start-Sleep 3
+
+          # ---------- Step 6: identity after ----------
+          $entries = @(Get-UninstallEntry)
+          Note "uninstall entries after upgrade: $($entries.Count)"
+          if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after upgrade' }
+          Save-Entry $entries[0] 'registry-after.json'
+          $exeAfter = Find-AppExe $entries[0]
+          Note "installed exe after: $exeAfter"
+          if ($exeAfter -ne $exe) { Fail 'installed exe path changed' }
+
+          # ---------- Step 7: data preserved (file level, before relaunch) ----------
+          $settingsHashAfter = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
+          Note "settings.json sha256 after upgrade (pre-launch): $settingsHashAfter"
+          if ($settingsHashAfter -ne $settingsHashBefore) { Fail 'settings.json file changed during install-over' }
+          Note 'settings file preservation: PASS'
+
+          # ---------- Step 8: relaunch + app-level verification ----------
+          Start-Process $exeAfter
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'API did not come up after upgrade (app-level settings not honored)' }
+          Note "health after upgrade: name=$($health.name) version=$($health.version)"
+          $list = python $apiPy $secret 'list-profiles'
+          $list | Set-Content (Join-Path $ev 'profiles-after.json')
+          if ($list -notmatch 'GateD Profile') { Fail 'profile missing after upgrade' }
+          Note 'profile preservation (app-level, via API): PASS'
+          $themeNow = (Get-Content $settingsPath -Raw | ConvertFrom-Json).theme
+          Note "theme read back after relaunch: $themeNow"
+          if ($themeNow -ne 'light') { Fail 'app-level settings preservation failed (theme)' }
+          Note 'settings preservation (app-level): PASS'
+
+          # ---------- Step 9: shortcuts ----------
+          $shell = New-Object -ComObject WScript.Shell
+          $lnks = @(
+            (Join-Path $env:USERPROFILE 'Desktop\NEXORA Browser.lnk'),
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NEXORA Browser.lnk')
+          )
+          foreach ($lnk in $lnks) {
+            if (Test-Path $lnk) {
+              $target = $shell.CreateShortcut($lnk).TargetPath
+              Note "shortcut $lnk -> $target"
+              if ($target -ne $exeAfter) { Fail "shortcut target mismatch: $lnk" }
+            } else { Note "shortcut not present (skipped, not failed): $lnk" }
+          }
+
+          # ---------- Step 10: portable (raw renamed binary) ----------
+          Close-App
+          $portable = 'src-tauri/target/x86_64-pc-windows-msvc/release/nexora-browser.exe'
+          if (-not (Test-Path $portable)) { Fail 'raw binary nexora-browser.exe not produced by the build' }
+          Note "raw binary present: $portable"
+          Start-Process (Resolve-Path $portable)
+          if (-not (Wait-Process 'nexora-browser' 60)) { Fail 'portable process did not start' }
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'portable did not answer on the API' }
+          Note 'portable executable: starts and answers — PASS'
+          Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+
+          # ---------- Step 11-12: uninstall; data must remain ----------
+          $uninstaller = Join-Path (Split-Path $exeAfter) 'uninstall.exe'
+          if (-not (Test-Path $uninstaller)) { $uninstaller = ($entries[0].UninstallString -replace '"','') }
+          $p = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
+          Note "uninstall exit code: $($p.ExitCode)"
+          Start-Sleep 3
+          if (Test-Path $exeAfter) { Fail 'installed exe still present after uninstall' }
+          $entries = @(Get-UninstallEntry)
+          Note "uninstall entries after uninstall: $($entries.Count)"
+          if ($entries.Count -ne 0) { Fail 'uninstall entry remained after uninstall' }
+          if (-not (Test-Path $settingsPath)) { Fail 'user data (settings.json) was removed by uninstall' }
+          Note 'uninstall: install files removed, user data remains — PASS'
+
+          # ---------- Step 13: reinstall ----------
+          $p = Start-Process $verSetup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "reinstall exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'reinstall failed' }
+          Start-Sleep 3
+          $entries = @(Get-UninstallEntry)
+          if ($entries.Count -ne 1) { Fail 'expected one uninstall entry after reinstall' }
+          $exeFinal = Find-AppExe $entries[0]
+          Start-Process $exeFinal
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'app did not launch after reinstall' }
+          $list = python $apiPy $secret 'list-profiles'
+          if ($list -notmatch 'GateD Profile') { Fail 'profile missing after reinstall' }
+          Note 'reinstall: app launches, profile still present — PASS'
+          Close-App
+          Note 'GATE D: ALL STEPS PASSED'
+
+      - name: Upload Gate D evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-d-evidence
+          path: ${{ runner.temp }}/gate-d-evidence
+          if-no-files-found: warn

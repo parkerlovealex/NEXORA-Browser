@@ -190,7 +190,20 @@ jobs:
               with urllib.request.urlopen(req, timeout=30) as r:
                   return json.loads(r.read().decode())
           if action == 'create-profile':
-              fp_response = call('GET', '/fingerprint/new')
+              import urllib.error
+              start = time.time()
+              fp_response = None
+              while True:
+                  try:
+                      fp_response = call('GET', '/fingerprint/new')
+                      break
+                  except urllib.error.HTTPError as e:
+                      body = e.read().decode(errors='replace')
+                      if e.code == 404 and 'fingerprint library is empty' in body and time.time() - start < 120:
+                          time.sleep(2)
+                          continue
+                      raise RuntimeError(f'fingerprint endpoint failed: HTTP {e.code} after {time.time() - start:.0f}s: {body}')
+              print(f'fingerprint library ready after {time.time() - start:.0f}s', file=sys.stderr)
               fp = fp_response.get('fingerprint') if isinstance(fp_response, dict) else None
               if not isinstance(fp, dict) or not fp:
                   raise RuntimeError('Fingerprint API returned an invalid fingerprint envelope')
@@ -261,8 +274,10 @@ jobs:
           Write-Host "::add-mask::$secret"
           $env:API_SECRET = $secret
           $created = python $apiPy 'create-profile' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (create-profile)' }
           Note "profile created via API: $($created | ConvertTo-Json -Compress)"
           $list = python $apiPy 'list-profiles'
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (list-profiles before upgrade)' }
           $list | Set-Content (Join-Path $ev 'profiles-before.json')
           if ($list -notmatch 'GateD Profile') { Fail 'created profile not listed by the app' }
           Close-App $procBefore
@@ -353,6 +368,7 @@ jobs:
           Assert-Loopback
           Note "health after upgrade: name=$($health.name) version=$($health.version)"
           $list = python $apiPy 'list-profiles'
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (list-profiles after upgrade)' }
           $list | Set-Content (Join-Path $ev 'profiles-after.json')
           if ($list -notmatch 'GateD Profile') { Fail 'profile missing after upgrade' }
           Note 'profile preservation (app-level, via API): PASS'
@@ -413,6 +429,7 @@ jobs:
           if (-not $health) { Fail 'app did not launch after reinstall' }
           Assert-Loopback
           $list = python $apiPy 'list-profiles'
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (list-profiles after reinstall)' }
           if ($list -notmatch 'GateD Profile') { Fail 'profile missing after reinstall' }
           Note 'reinstall: app launches, profile still present — PASS'
           Close-App $procAfter

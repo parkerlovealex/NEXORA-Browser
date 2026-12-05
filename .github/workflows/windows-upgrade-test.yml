@@ -145,10 +145,19 @@ jobs:
             }
             return $null
           }
+          function Assert-Loopback {
+            $listeners = @(Get-NetTCPConnection -LocalPort 40325 -State Listen -ErrorAction SilentlyContinue)
+            if ($listeners.Count -eq 0) { Fail 'no listener found on port 40325 for the loopback check' }
+            $addrs = @($listeners | Select-Object -ExpandProperty LocalAddress -Unique)
+            Note "listeners on 40325: $($addrs -join ', ')"
+            foreach ($a in $addrs) { if ($a -ne '127.0.0.1') { Fail "API listener is not loopback-only: $a" } }
+            Note 'loopback-only binding: PASS'
+          }
           $apiPy = Join-Path $work 'api.py'
           @'
           import sys, json, time, hmac, hashlib, base64, urllib.request
-          secret, action = sys.argv[1], sys.argv[2]
+          import os
+          secret, action = os.environ['API_SECRET'], sys.argv[1]
           def b64(b): return base64.urlsafe_b64encode(b).rstrip(b'=')
           now = int(time.time())
           head = b64(json.dumps({"alg":"HS256","typ":"JWT"}, separators=(',',':')).encode())
@@ -209,18 +218,24 @@ jobs:
           Start-Process $exe
           $health = Wait-Health 90
           if (-not $health) { Fail 'automation API did not come up with seeded settings' }
+          Assert-Loopback
           Note "health after seeding: name=$($health.name) version=$($health.version)"
           $secret = (Get-Content $settingsPath -Raw | ConvertFrom-Json).api_secret
           if (-not $secret) { Fail 'api_secret missing from settings.json' }
-          $created = python $apiPy $secret 'create-profile' | ConvertFrom-Json
+          Write-Host "::add-mask::$secret"
+          $env:API_SECRET = $secret
+          $created = python $apiPy 'create-profile' | ConvertFrom-Json
           Note "profile created via API: $($created | ConvertTo-Json -Compress)"
-          $list = python $apiPy $secret 'list-profiles'
+          $list = python $apiPy 'list-profiles'
           $list | Set-Content (Join-Path $ev 'profiles-before.json')
           if ($list -notmatch 'GateD Profile') { Fail 'created profile not listed by the app' }
           Close-App
           $settingsHashBefore = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
           Note "settings.json sha256 before upgrade: $settingsHashBefore"
-          Copy-Item $settingsPath (Join-Path $ev 'settings-before.json')
+          # Evidence gets a sanitized snapshot only (theme + api_enabled).
+          # The raw settings.json holds api_secret and never leaves the runner.
+          $san = [ordered]@{ theme = (Get-Content $settingsPath -Raw | ConvertFrom-Json).theme; api_enabled = $true }
+          $san | ConvertTo-Json | Set-Content (Join-Path $ev 'settings-sanitized.json')
 
           # ---------- Step 5: install the renamed build OVER ----------
           $verSetup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
@@ -251,8 +266,9 @@ jobs:
           Start-Process $exeAfter
           $health = Wait-Health 90
           if (-not $health) { Fail 'API did not come up after upgrade (app-level settings not honored)' }
+          Assert-Loopback
           Note "health after upgrade: name=$($health.name) version=$($health.version)"
-          $list = python $apiPy $secret 'list-profiles'
+          $list = python $apiPy 'list-profiles'
           $list | Set-Content (Join-Path $ev 'profiles-after.json')
           if ($list -notmatch 'GateD Profile') { Fail 'profile missing after upgrade' }
           Note 'profile preservation (app-level, via API): PASS'
@@ -284,6 +300,7 @@ jobs:
           if (-not (Wait-Process 'nexora-browser' 60)) { Fail 'portable process did not start' }
           $health = Wait-Health 90
           if (-not $health) { Fail 'portable did not answer on the API' }
+          Assert-Loopback
           Note 'portable executable: starts and answers — PASS'
           Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
@@ -312,7 +329,8 @@ jobs:
           Start-Process $exeFinal
           $health = Wait-Health 90
           if (-not $health) { Fail 'app did not launch after reinstall' }
-          $list = python $apiPy $secret 'list-profiles'
+          Assert-Loopback
+          $list = python $apiPy 'list-profiles'
           if ($list -notmatch 'GateD Profile') { Fail 'profile missing after reinstall' }
           Note 'reinstall: app launches, profile still present — PASS'
           Close-App

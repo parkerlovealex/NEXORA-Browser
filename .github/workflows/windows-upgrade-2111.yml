@@ -529,7 +529,11 @@ jobs:
             $foldersJson = Join-Path (Split-Path $settingsPath) 'folders.json'
             if (-not (Test-Path $foldersJson)) { Fail "migration failed: folders.json not found at $foldersJson (the migrated folder registry never reached the backend)" }
             Copy-Item $foldersJson (Join-Path $ev 'folders-after.json')
-            $registry = @((Get-Content $foldersJson -Raw | ConvertFrom-Json).state.registry)
+            $fjParsed = Get-Content $foldersJson -Raw | ConvertFrom-Json
+            # folders.json is flat ({version, registry, meta}); tolerate a
+            # nested state object too.
+            $registry = @($fjParsed.registry)
+            if (-not $registry -and $fjParsed.state) { $registry = @($fjParsed.state.registry) }
             Note "folders.json registry after upgrade: $($registry -join ', ')"
             if ($registry -notcontains 'SENTINEL-FOLDER-2111') { Fail 'migration failed: the seeded folder did not reach the backend folder registry' }
             Note 'folder registry migration (shardx-folders -> nexora-folders -> backend folders.json): PASS'

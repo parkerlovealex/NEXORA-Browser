@@ -306,7 +306,16 @@ jobs:
           Note 'DisplayIcon: directory unchanged, exe name updated by the rename — PASS'
           $exeAfter = Find-AppExe $entryAfter
           Note "installed exe after: $exeAfter"
-          if ($exeAfter -ne $exe) { Fail 'installed exe path changed' }
+          # The exe PATH must change — only its file name (that is the
+          # rename). The directory must not change, the old file must be
+          # gone, and the new file must carry the new name.
+          $exeDirBefore = [IO.Path]::GetFullPath((Split-Path $exe))
+          $exeDirAfter = [IO.Path]::GetFullPath((Split-Path $exeAfter))
+          if ($exeDirBefore -ne $exeDirAfter) { Fail 'installation directory changed' }
+          if ((Split-Path $exe -Leaf) -ne 'shardbrowser-launcher.exe') { Fail 'unexpected original executable name' }
+          if ((Split-Path $exeAfter -Leaf) -ne 'nexora-browser.exe') { Fail 'new executable name is incorrect' }
+          if (Test-Path $exe) { Fail 'old executable remains after upgrade' }
+          Note 'executable rename and replacement: PASS'
           $procAfter = ProcName $exeAfter
           $exeHashAfter = (Get-FileHash $exeAfter -Algorithm SHA256).Hash.ToLower()
           Note "installed exe sha256 after: $exeHashAfter"

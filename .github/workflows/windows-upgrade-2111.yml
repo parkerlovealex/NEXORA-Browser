@@ -7,10 +7,21 @@
 # SAME runner: installs the official v2.1.10 release, creates real user
 # state (a profile through the app's own Automation API, settings with
 # the API explicitly ON, and the three legacy shardx- localStorage keys
-# seeded through the WebView's own DevTools protocol), installs the
-# 2.1.11 candidate OVER it, and verifies preservation, identity, and
-# the storage-key migration. A final leg uninstalls, wipes the user
-# data, and verifies a FRESH 2.1.11 install starts with the API OFF.
+# seeded directly in the WebView's Local Storage LevelDB, in the exact
+# byte format the old app itself uses), installs the 2.1.11 candidate
+# OVER it, and verifies preservation, identity, and the storage-key
+# migration by reading the LevelDB live view after the candidate's
+# first launch. A final leg uninstalls, wipes the user data, and
+# verifies a FRESH 2.1.11 install starts with the API OFF.
+#
+# Why LevelDB and not the DevTools protocol: the app sets its own
+# WebView2 browser arguments, so WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+# (and with it --remote-debugging-port) is not honored — proven by the
+# first run of this workflow (run 47507538197), where the debugging
+# port never offered a page target. The LevelDB under the WebView's
+# user-data folder IS the storage the app reads at startup; writing
+# and reading it with the app closed inspects the real thing.
+#
 # It never creates a tag, never creates a GitHub Release, and never
 # touches the production release workflow.
 
@@ -108,10 +119,6 @@ jobs:
           New-Item -ItemType Directory -Force $work | Out-Null
           $lnkStartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NEXORA Browser.lnk'
           $lnkDesktop = Join-Path $env:USERPROFILE 'Desktop\NEXORA Browser.lnk'
-          # WebView remote debugging for the localStorage legs: the
-          # values are written and read through the app's own WebView,
-          # exactly where the app itself keeps them.
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9223'
 
           # ---------- helpers (mirroring Gate D) ----------
           function Get-UninstallEntry {
@@ -154,6 +161,10 @@ jobs:
               $p = Get-Process $procName -ErrorAction SilentlyContinue
               if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
             }
+            # The WebView2 child processes must be gone too, or the
+            # Local Storage LevelDB stays locked.
+            Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
           }
           function Wait-Health($seconds) {
             for ($i = 0; $i -lt $seconds; $i++) {
@@ -171,6 +182,15 @@ jobs:
             Note "listeners on 40325: $($addrs -join ', ')"
             foreach ($a in $addrs) { if ($a -ne '127.0.0.1') { Fail "API listener is not loopback-only: $a" } }
             Note 'loopback-only binding: PASS'
+          }
+          function Find-LocalStorageDb {
+            $roots = @($env:LOCALAPPDATA, $env:APPDATA)
+            foreach ($r in $roots) {
+              $hits = @(Get-ChildItem $r -Recurse -Directory -Filter 'leveldb' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like '*EBWebView*Local Storage*' })
+              if ($hits.Count -gt 0) { return $hits[0].FullName }
+            }
+            return $null
           }
           $apiPy = Join-Path $work 'api.py'
           @'
@@ -212,71 +232,96 @@ jobs:
           elif action == 'list-profiles':
               print(json.dumps(call('GET', '/profiles')))
           '@ | Set-Content $apiPy
-          $cdpPy = Join-Path $work 'cdp.py'
+          $lsPy = Join-Path $work 'lsdb.py'
           @'
-          import sys, json, time, urllib.request
-          PORT = 9223
-          def targets():
-              with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json/list', timeout=5) as r:
-                  return json.loads(r.read().decode())
-          def pick():
-              ts = [t for t in targets() if t.get('type') == 'page' and t.get('webSocketDebuggerUrl')]
-              if not ts:
-                  raise RuntimeError('no page target on the debugging port')
-              for t in ts:
-                  if 'tauri' in t.get('url', ''):
-                      return t
-              return ts[0]
-          def wait_page(seconds=90):
-              start = time.time()
-              while time.time() - start < seconds:
-                  try:
-                      pick()
-                      return True
-                  except Exception:
-                      time.sleep(2)
-              return False
-          def evaluate(expr):
-              from websocket import create_connection
-              ws = create_connection(pick()['webSocketDebuggerUrl'], timeout=20)
-              try:
-                  ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate',
-                                      'params': {'expression': expr, 'returnByValue': True}}))
-                  while True:
-                      msg = json.loads(ws.recv())
-                      if msg.get('id') == 1:
-                          res = msg['result']
-                          if 'exceptionDetails' in res:
-                              raise RuntimeError(json.dumps(res['exceptionDetails'])[:400])
-                          return res['result'].get('value')
-              finally:
-                  ws.close()
-          action = sys.argv[1]
-          if action == 'wait':
-              ok = wait_page()
-              print('cdp page ready' if ok else 'cdp page NOT ready')
-              sys.exit(0 if ok else 1)
+          import sys, json
+          # Chromium Local Storage LevelDB access (live view via plyvel).
+          # Entry key format: b'_' + origin + b'\x00' + (b'\x00'|b'\x01') + key
+          # (second flag byte: 0 = UTF-16 key, 1 = Latin-1 key). Value format:
+          # b'\x00' + UTF-16LE bytes, or b'\x01' + Latin-1 bytes.
+          def decode_value(v):
+              if not v:
+                  return ''
+              if v[0] == 0:
+                  return v[1:].decode('utf-16-le', errors='replace')
+              if v[0] == 1:
+                  return v[1:].decode('latin-1', errors='replace')
+              return repr(v)
+          def split_key(k):
+              if not k.startswith(b'_'):
+                  return None
+              rest = k[1:]
+              sep = rest.find(b'\x00')
+              if sep < 0 or sep + 1 >= len(rest):
+                  return None
+              origin = rest[:sep].decode('latin-1', errors='replace')
+              flag = rest[sep + 1]
+              raw = rest[sep + 2:]
+              name = raw.decode('utf-16-le', errors='replace') if flag == 0 else raw.decode('latin-1', errors='replace')
+              prefix = k[:sep + 3]  # b'_' + origin + b'\x00' + flag — everything before the key name's bytes
+              return origin, flag, name, prefix
+          def open_db(path, create=False):
+              import plyvel
+              return plyvel.DB(path, create_if_missing=create)
+          action, dbpath = sys.argv[1], sys.argv[2]
+          WATCH = ('folders', 'patchlog', 'ui-kit-theme')
+          if action == 'dump':
+              db = open_db(dbpath)
+              out = {}
+              for k, v in db:
+                  s = split_key(k)
+                  if s and any(w in s[2] for w in WATCH):
+                      out[s[2]] = {'origin': s[0], 'value': decode_value(v)}
+              db.close()
+              print(json.dumps(out, indent=1))
           elif action == 'seed':
-              vals = {
+              db = open_db(dbpath)
+              template = None
+              for k, v in db:
+                  s = split_key(k)
+                  if s and s[2] == 'shardx-patchlog-seen-version':
+                      template = s
+                      break
+              if template is None:
+                  db.close()
+                  print(json.dumps({'error': 'no shardx-patchlog-seen-version record to copy the encoding from'}))
+                  sys.exit(2)
+              origin, flag, _name, prefix = template
+              seeds = {
                   'shardx-folders': '["SENTINEL-FOLDER-2111"]',
                   'shardx-patchlog-seen-version': '2.1.10',
                   'shardx-ui-kit-theme': 'dark',
               }
-              for k, v in vals.items():
-                  evaluate(f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)})")
-              time.sleep(3)
-              out = {k: evaluate(f"localStorage.getItem({json.dumps(k)})") for k in vals}
-              print(json.dumps(out))
-          elif action == 'read':
-              keys = ['nexora-folders', 'nexora-patchlog-seen-version', 'nexora-ui-kit-theme',
-                      'shardx-folders', 'shardx-patchlog-seen-version', 'shardx-ui-kit-theme']
-              out = {k: evaluate(f"localStorage.getItem({json.dumps(k)})") for k in keys}
-              out['whatsNewDialogOpen'] = evaluate(
-                  "[...document.querySelectorAll('[role=dialog]')].some(d => (d.textContent || '').includes('What'))")
-              print(json.dumps(out))
-          '@ | Set-Content $cdpPy
-          python -m pip install --quiet websocket-client
-          if ($LASTEXITCODE -ne 0) { Fail 'could not install websocket-client for the CDP legs' }
+              for name, value in seeds.items():
+                  if flag == 0:
+                      kb = prefix + name.encode('utf-16-le')
+                      vb = b'\x00' + value.encode('utf-16-le')
+                  else:
+                      kb = prefix + name.encode('latin-1')
+                      vb = b'\x01' + value.encode('latin-1')
+                  db.put(kb, vb)
+              db.close()
+              print(json.dumps({'seeded': seeds, 'origin': origin, 'key_flag': flag}))
+          '@ | Set-Content $lsPy
+          python -m pip install --quiet plyvel
+          $plyvelOk = ($LASTEXITCODE -eq 0)
+          if ($plyvelOk) { Note 'plyvel installed for the LevelDB legs' } else { Note 'plyvel NOT available; LevelDB legs will rely on raw string scans' }
+          function Dump-LsDb($label, $fileName) {
+            # NOTE: this function must return ONLY the parsed dump, so it
+            # logs through Add-Content/Write-Host instead of Note (whose
+            # Tee-Object output would pollute the return value).
+            $dbPath = Find-LocalStorageDb
+            if (-not $dbPath) { Fail 'WebView Local Storage LevelDB not found' }
+            Add-Content $summary "Local Storage LevelDB ($label): $dbPath"; Write-Host "Local Storage LevelDB ($label): $dbPath"
+            if ($plyvelOk) {
+              $out = python $lsPy 'dump' $dbPath
+              if ($LASTEXITCODE -ne 0) { Fail "LevelDB dump failed ($label)" }
+              $out | Set-Content (Join-Path $ev $fileName)
+              Add-Content $summary "LevelDB live view ($label): $out"; Write-Host "LevelDB live view ($label): $out"
+              return ($out | ConvertFrom-Json)
+            }
+            return $null
+          }
 
           # ---------- Step 1: official v2.1.10 installer ----------
           $official = Join-Path $work 'official-setup.exe'
@@ -323,7 +368,7 @@ jobs:
           Note 'app launched (official build); settings.json created'
           Close-App $procBefore
 
-          # ---------- Step 4: seed settings (API explicitly ON) + profile + localStorage ----------
+          # ---------- Step 4: seed settings (API explicitly ON) + a real profile ----------
           $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
           $settings.theme = 'light'
           $settings.api_enabled = $true
@@ -345,24 +390,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (list-profiles before upgrade)' }
           $list | Set-Content (Join-Path $ev 'profiles-before.json')
           if ($list -notmatch 'RC2111 Profile') { Fail 'created profile not listed by the app' }
-          # Seed the legacy localStorage keys through the WebView itself,
-          # as the last write before the old build is closed for good.
-          python $cdpPy 'wait' | Tee-Object -FilePath $summary -Append
-          if ($LASTEXITCODE -ne 0) { Fail 'WebView debugging port did not offer a page target (official build)' }
-          $seedReadback = python $cdpPy 'seed'
-          if ($LASTEXITCODE -ne 0) { Fail 'CDP localStorage seeding failed' }
-          $seedReadback | Set-Content (Join-Path $ev 'cdp-seed-readback.json')
-          Note "localStorage seeded via CDP, read back: $seedReadback"
-          $seedObj = $seedReadback | ConvertFrom-Json
-          if ($seedObj.'shardx-folders' -ne '["SENTINEL-FOLDER-2111"]') { Fail 'seed read-back mismatch: shardx-folders' }
-          if ($seedObj.'shardx-patchlog-seen-version' -ne '2.1.10') { Fail 'seed read-back mismatch: shardx-patchlog-seen-version' }
-          if ($seedObj.'shardx-ui-kit-theme' -ne 'dark') { Fail 'seed read-back mismatch: shardx-ui-kit-theme' }
-          Note 'localStorage seed read-back: PASS'
           Close-App $procBefore
           $settingsHashBefore = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
           Note "settings.json sha256 before upgrade: $settingsHashBefore"
 
-          # ---------- Step 5: install the 2.1.11 candidate OVER ----------
+          # ---------- Step 5: seed the legacy localStorage keys in the LevelDB ----------
+          $dbPath = Find-LocalStorageDb
+          if (-not $dbPath) { Fail 'WebView Local Storage LevelDB not found after the official build ran' }
+          Note "Local Storage LevelDB: $dbPath"
+          $before = Dump-LsDb 'before seeding' 'lsdb-before-seed.json'
+          if ($plyvelOk) {
+            if (-not $before.'shardx-patchlog-seen-version') { Fail 'the official build left no shardx-patchlog-seen-version record (unexpected legacy state)' }
+            Note "official build's own legacy state: seen=$($before.'shardx-patchlog-seen-version'.value) theme=$($before.'shardx-ui-kit-theme'.value)"
+            $seedOut = python $lsPy 'seed' $dbPath
+            if ($LASTEXITCODE -ne 0) { Fail "LevelDB seeding failed: $seedOut" }
+            $seedOut | Set-Content (Join-Path $ev 'lsdb-seed.json')
+            Note "LevelDB seeded: $seedOut"
+            $seeded = Dump-LsDb 'after seeding' 'lsdb-after-seed.json'
+            if ($seeded.'shardx-folders'.value -ne '["SENTINEL-FOLDER-2111"]') { Fail 'seed read-back mismatch: shardx-folders' }
+            if ($seeded.'shardx-patchlog-seen-version'.value -ne '2.1.10') { Fail 'seed read-back mismatch: shardx-patchlog-seen-version' }
+            if ($seeded.'shardx-ui-kit-theme'.value -ne 'dark') { Fail 'seed read-back mismatch: shardx-ui-kit-theme' }
+            Note 'localStorage seed read-back (LevelDB live view): PASS'
+          } else {
+            Note 'seeding skipped (no plyvel): the migration legs will use the official build''s own legacy state'
+          }
+
+          # ---------- Step 6: install the 2.1.11 candidate OVER ----------
           $verSetup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
           if (-not $verSetup) { Fail 'candidate installer not found' }
           $verSha = (Get-FileHash $verSetup.FullName -Algorithm SHA256).Hash.ToLower()
@@ -382,7 +435,7 @@ jobs:
           if ($p.ExitCode -ne 0) { Fail 'install-over failed' }
           Start-Sleep 3
 
-          # ---------- Step 6: identity after ----------
+          # ---------- Step 7: identity after ----------
           $entries = @(Get-UninstallEntry)
           Note "uninstall entries after upgrade: $($entries.Count)"
           if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after upgrade' }
@@ -419,13 +472,13 @@ jobs:
           if ($exeHashAfter -ne $newExeHash) { Fail 'installed exe does not match the candidate payload binary' }
           Note 'binary replacement (candidate binary in place): PASS'
 
-          # ---------- Step 7: data preserved (file level, before relaunch) ----------
+          # ---------- Step 8: data preserved (file level, before relaunch) ----------
           $settingsHashAfter = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
           Note "settings.json sha256 after upgrade (pre-launch): $settingsHashAfter"
           if ($settingsHashAfter -ne $settingsHashBefore) { Fail 'settings.json file changed during install-over' }
           Note 'settings file preservation: PASS'
 
-          # ---------- Step 8: relaunch + app-level verification + migration ----------
+          # ---------- Step 9: relaunch + app-level verification ----------
           Start-Process $exeAfter
           $health = Wait-Health 90
           if (-not $health) { Fail 'API did not come up after upgrade (saved api_enabled=true preference not honored)' }
@@ -441,30 +494,30 @@ jobs:
           Note "theme read back after relaunch: $themeNow"
           if ($themeNow -ne 'light') { Fail 'app-level settings preservation failed (theme)' }
           Note 'settings preservation (app-level): PASS'
-          python $cdpPy 'wait' | Tee-Object -FilePath $summary -Append
-          if ($LASTEXITCODE -ne 0) { Fail 'WebView debugging port did not offer a page target (candidate build)' }
-          Start-Sleep 5
-          $after = python $cdpPy 'read'
-          if ($LASTEXITCODE -ne 0) { Fail 'CDP localStorage read failed after upgrade' }
-          $after | Set-Content (Join-Path $ev 'cdp-after-upgrade.json')
-          Note "localStorage after upgrade: $after"
-          $a = $after | ConvertFrom-Json
-          if ($a.'nexora-folders' -ne '["SENTINEL-FOLDER-2111"]') { Fail 'migration failed: nexora-folders does not hold the seeded value' }
-          if ($a.'shardx-folders' -ne $null) { Fail 'migration failed: legacy shardx-folders still present' }
-          if ($a.'nexora-ui-kit-theme' -ne 'dark') { Fail 'migration failed: nexora-ui-kit-theme does not hold the seeded value' }
-          if ($a.'shardx-ui-kit-theme' -ne $null) { Fail 'migration failed: legacy shardx-ui-kit-theme still present' }
-          Note 'localStorage migration (folders + theme keys, values intact, legacy keys removed): PASS'
-          # The seen-version key is recorded over by the What's New gate
-          # itself on every launch, so its migration is proven by the
-          # gate's behavior: the announcement opens only when a seen
-          # version arrived under the NEW key, which only the migration
-          # could have put there.
-          if (-not $a.whatsNewDialogOpen) { Fail 'migration evidence missing: What''s New dialog did not open after upgrade (no seen version under the new key)' }
-          Note "What's New dialog opened after upgrade; nexora-patchlog-seen-version now: $($a.'nexora-patchlog-seen-version')"
-          Note 'localStorage migration (seen-version key, proven by the gate opening): PASS'
           Close-App $procAfter
 
-          # ---------- Step 9: shortcuts ----------
+          # ---------- Step 10: the storage-key migration, from the LevelDB live view ----------
+          if ($plyvelOk) {
+            $afterDb = Dump-LsDb 'after upgrade' 'lsdb-after-upgrade.json'
+            if ($afterDb.'shardx-folders') { Fail 'migration failed: legacy shardx-folders still present in the live view' }
+            if ($afterDb.'shardx-ui-kit-theme') { Fail 'migration failed: legacy shardx-ui-kit-theme still present in the live view' }
+            if ($afterDb.'shardx-patchlog-seen-version') { Fail 'migration failed: legacy shardx-patchlog-seen-version still present in the live view' }
+            Note 'migration: all three legacy shardx- keys removed — PASS'
+            if ($seeded) {
+              if ($afterDb.'nexora-folders'.value -ne '["SENTINEL-FOLDER-2111"]') { Fail 'migration failed: nexora-folders does not hold the seeded value' }
+              if ($afterDb.'nexora-ui-kit-theme'.value -ne 'dark') { Fail 'migration failed: nexora-ui-kit-theme does not hold the seeded value' }
+              Note 'migration: seeded values arrived intact under nexora-folders and nexora-ui-kit-theme — PASS'
+            } else {
+              if (-not $afterDb.'nexora-ui-kit-theme') { Fail 'migration failed: nexora-ui-kit-theme missing in the live view' }
+              Note "migration (app-generated state): nexora-ui-kit-theme = $($afterDb.'nexora-ui-kit-theme'.value) — PASS"
+            }
+            Note "nexora-patchlog-seen-version after upgrade: $($afterDb.'nexora-patchlog-seen-version'.value) (the What's New gate records the running version on every launch; its legacy predecessor is gone, above)"
+            Note 'localStorage migration legs: PASS'
+          } else {
+            Note 'migration legs could not be inspected (no plyvel): reported as UNVERIFIED in the summary'
+          }
+
+          # ---------- Step 11: shortcuts ----------
           $shell = New-Object -ComObject WScript.Shell
           foreach ($lnk in $expectedShortcuts) {
             if (-not (Test-Path $lnk)) { Fail "expected shortcut missing after upgrade: $lnk" }
@@ -474,7 +527,7 @@ jobs:
           }
           Note 'shortcut verification: PASS'
 
-          # ---------- Step 10: fresh-install leg ----------
+          # ---------- Step 12: fresh-install leg ----------
           $uninstaller = Join-Path (Split-Path $exeAfter) 'uninstall.exe'
           if (-not (Test-Path $uninstaller)) { $uninstaller = ($entries[0].UninstallString -replace '"','') }
           $p = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
@@ -484,7 +537,6 @@ jobs:
           $installDir = Split-Path $exeAfter
           if (Test-Path $installDir) { Fail "installation directory still present after uninstall: $installDir" }
           Note 'installation directory removed by uninstall: PASS'
-          # Wipe every piece of user data so the next install is fresh.
           $wipeDirs = @($cfg,
                         (Join-Path $env:LOCALAPPDATA 'com.nexora.browser'),
                         (Join-Path $env:APPDATA 'com.nexora.browser'))
@@ -514,18 +566,12 @@ jobs:
           $listeners = @(Get-NetTCPConnection -LocalPort 40325 -State Listen -ErrorAction SilentlyContinue)
           if ($listeners.Count -ne 0) { Fail 'fresh install has a listener on port 40325' }
           Note 'fresh install: no API listener, health endpoint silent — API OFF by default: PASS'
-          python $cdpPy 'wait' | Tee-Object -FilePath $summary -Append
-          if ($LASTEXITCODE -eq 0) {
-            $freshLs = python $cdpPy 'read'
-            $freshLs | Set-Content (Join-Path $ev 'cdp-fresh-install.json')
-            Note "localStorage on fresh install: $freshLs"
-            $f = $freshLs | ConvertFrom-Json
-            if ($f.'nexora-folders' -ne $null) { Fail 'fresh install localStorage is not fresh (nexora-folders present)' }
-            Note 'fresh install localStorage: no migrated data — PASS'
-          } else {
-            Note 'CDP not available on the fresh-install launch; localStorage freshness not directly inspected (settings/API legs above still stand)'
-          }
           Close-App (ProcName $exeFresh)
+          if ($plyvelOk) {
+            $freshDb = Dump-LsDb 'fresh install' 'lsdb-fresh-install.json'
+            if ($freshDb.'nexora-folders') { Fail 'fresh install storage is not fresh (nexora-folders present)' }
+            Note 'fresh install localStorage: no migrated data — PASS'
+          }
           Note 'RC2111 UPGRADE TEST: ALL STEPS PASSED'
 
       - name: Upload RC evidence

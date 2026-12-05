@@ -5,6 +5,10 @@ import type { MockFolders, MockState, MockTags, StoredProfile } from "./fixtures
 import {
   seed, metaOf, PS_ME, PS_PRODUCTS, PS_AVAILABLE, PS_ACTIVE, PS_TRAFFIC, psUsage,
   PS_COUNTRIES, PS_REGIONS, PS_CITIES, PS_ISPS,
+  seedNm, NM_ME, NM_ACCOUNT, NM_COUNTRIES, NM_REGIONS, NM_CITIES, NM_ISPS, NM_ZIPCODES,
+  NM_CHECK_LOCATIONS, NM_GATEWAY_CAPABILITIES, NM_ISP_CAPABILITIES,
+  NM_STATISTICS_DATA, NM_STATISTICS_REQUESTS, NM_STATISTICS_DOMAINS, NM_EVENT_TYPES,
+  type MockNm,
 } from "./fixtures";
 import { newId, sleep } from "./store";
 import { joinTeamServer, teamHandlers } from "./teamServer";
@@ -367,13 +371,279 @@ function emptyAfterReset(s: MockState, backups: string[]) {
   Object.assign(s, {
     profiles: {}, order: [], proxies: [], snapshots: {}, extensions: [], bookmarks: [], trash: [],
     trashed: {}, trashedAt: {}, fingerprints: s.fingerprints.filter((f) => f.builtin),
-    settings: fresh.settings, api: fresh.api, psKey: "", psOrders: [], automation: [], modules: [], running: {},
+    settings: fresh.settings, api: fresh.api, psKey: "", psOrders: [], nm: fresh.nm, automation: [], modules: [], running: {},
     backup: backups[0],
   });
   delete s.psBalance;
   // tags.json and folders.json go to the backup with the settings.
   delete s.tags;
   delete s.folders;
+}
+
+/** The typed error every nm_* command rejects with, shaped as
+ *  nodemaven.rs serialises NmError. (The bridge flattens a rejection
+ *  to its message — install.ts — which is all the page ever shows;
+ *  the shape is kept so the fixture reads as the Rust one does.) */
+const nmError = (kind: string, message: string, extra: { status?: number; code?: string } = {}) => ({
+  kind,
+  status: extra.status ?? null,
+  code: extra.code ?? null,
+  message,
+  retryable: false,
+  retryAfter: null,
+});
+/** The provider's 403 for a key it does not know, as map_error_response
+ *  types it: invalid_key, the unified code naming it outright. */
+const nmInvalidKey = () => nmError("invalid_key", "Invalid API key", { status: 403, code: "invalid_api_key" });
+const nmNotFound = () => nmError("http", "NodeMaven answered HTTP 404", { status: 404 });
+
+/** The NodeMaven slice of the state, made on first use (as tagsOf). */
+const nmOf = (state: MockState): MockNm => (state.nm ??= seedNm());
+
+/** What nm_validate_key returns: /users/me's facts with the proxy
+ *  password already masked, as parse_users_me builds them. */
+const nmAccountOf = (nm: MockNm) => ({
+  email: NM_ME.email,
+  proxyUsername: NM_ME.proxy_username,
+  proxyPasswordMasked: NM_ME.proxy_password ? "••••••••" : "",
+  hasProxyPassword: !!NM_ME.proxy_password,
+  trafficLeftBytes: NM_ME.data,
+  subscriptionStatus: NM_ME.subscription_status,
+  trafficFrozen: nm.frozen,
+});
+
+/** As nodemaven.rs mask_proxy_passwords: no clear proxy password in
+ *  anything nm_request answers, wherever the payload nests it. Builds
+ *  fresh objects — the state's own rows keep their fixture values. */
+function nmMask(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(nmMask);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = k === "proxy_password" && typeof v === "string" && v ? "••••••••" : nmMask(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** One route of nm_request: its fixture answer, or undefined when the
+ *  operation is outside the approved scope (nodemaven.rs refuses those
+ *  before a request is built; the mock refuses them here). A test fails
+ *  a route on purpose with `window.__nmMockFail = { "GET /x/": n }` —
+ *  the route-granular kin of __shardxMockFail, which can only fail the
+ *  one nm_request command as a whole. */
+function nmRoute(method: string, path: string, query: Args, body: any, ctx: Ctx): unknown {
+  const nm = nmOf(ctx.state);
+  const seg = path.split("/");
+  const paged = <T,>(results: T[]) => ({ results, count: results.length, next: null, previous: null });
+  const stamp = () => new Date().toISOString();
+  switch (`${method} ${path}`) {
+    // Account and identity
+    case "GET /account/": return NM_ACCOUNT;
+    case "GET /account/balance/": return NM_ACCOUNT.balance;
+    case "GET /users/me": return { ...NM_ME, is_traffic_frozen: nm.frozen ? "true" : "false" };
+    // API keys
+    case "GET /api-keys": return { results: nm.apiKeys };
+    case "POST /api-keys": {
+      const created = {
+        id: `key-${newId().slice(0, 6)}`, name: String(body?.name ?? ""), enabled: true,
+        expires_at: (body?.expires_at as string | null) ?? null, created_at: stamp(),
+      };
+      nm.apiKeys.unshift(created); ctx.save();
+      return { ...created, secret: `nmk_test_mock_secret_${created.id}` };
+    }
+    case "POST /api-keys/revoke-all": {
+      const revoked = nm.apiKeys.length;
+      nm.apiKeys = []; ctx.save();
+      return { revoked };
+    }
+    // Locations
+    case "GET /locations/all-doc/": return { documentation: "Mock locations documentation." };
+    case "GET /locations/countries/": return paged(NM_COUNTRIES);
+    case "GET /locations/regions/": return paged(NM_REGIONS[String(query.country__code ?? "")] ?? []);
+    case "GET /locations/cities/": return paged(NM_CITIES[`${String(query.country__code ?? "")}/${String(query.region__code ?? "")}`] ?? []);
+    case "GET /locations/isps/": return { country: String(query.country__code ?? ""), region: String(query.region__code ?? ""), city: String(query.city__code ?? ""), isps: NM_ISPS };
+    case "GET /locations/isps/regions/": {
+      const country = String(query.country__code ?? "");
+      return { country, regions: (NM_REGIONS[country] ?? []).map((r) => ({ code: r.code, name: r.name, isps: NM_ISPS })) };
+    }
+    case "GET /locations/isps/cities/": {
+      const country = String(query.country__code ?? "");
+      const region = String(query.region__code ?? "");
+      return { country, region, cities: (NM_CITIES[`${country}/${region}`] ?? []).map((c) => ({ code: c.code, name: c.name, isps: NM_ISPS })) };
+    }
+    case "GET /locations/zipcodes/": return paged(NM_ZIPCODES);
+    case "GET /locations/zipcodes/regions/": {
+      const country = String(query.country__code ?? "");
+      return { country, regions: (NM_REGIONS[country] ?? []).map((r) => ({ code: r.code, name: r.name, zipcodes: NM_ZIPCODES.filter((z) => z.region === r.code).map((z) => ({ zip: z.zip })) })) };
+    }
+    case "GET /locations/zipcodes/cities/": {
+      const country = String(query.country__code ?? "");
+      const region = String(query.region__code ?? "");
+      return { country, region, cities: (NM_CITIES[`${country}/${region}`] ?? []).map((c) => ({ code: c.code, name: c.name, zipcodes: NM_ZIPCODES.filter((z) => z.city === c.code).map((z) => ({ zip: z.zip })) })) };
+    }
+    // Statistics
+    case "GET /statistics/data/": return NM_STATISTICS_DATA;
+    case "GET /statistics/requests/": return NM_STATISTICS_REQUESTS;
+    case "GET /statistics/domains/": return NM_STATISTICS_DOMAINS;
+    // Sub-users (the provider's envelope: success + payload)
+    case "GET /sub-users/": return { success: true, payload: nm.subUsers, errors: {}, description: "" };
+    case "POST /sub-users/": {
+      const user = {
+        id: `sub-${newId().slice(0, 6)}`,
+        proxy_username: String(body?.proxy_username ?? ""),
+        proxy_password: String(body?.proxy_password ?? ""),
+        is_default_user: false,
+        is_traffic_limited: !!body?.is_traffic_limited,
+        used_traffic: 0,
+        traffic_limit: typeof body?.traffic_limit === "number" ? body.traffic_limit : 0,
+      };
+      nm.subUsers.push(user); ctx.save();
+      return { success: true, payload: user, errors: {}, description: "" };
+    }
+    case "PUT /sub-users/": {
+      const user = nm.subUsers.find((u) => u.id === String(body?.id ?? ""));
+      if (!user) throw nmNotFound();
+      if (typeof body?.proxy_username === "string") user.proxy_username = body.proxy_username;
+      if (typeof body?.proxy_password === "string") user.proxy_password = body.proxy_password;
+      if (body?.is_traffic_limited !== undefined && body?.is_traffic_limited !== null) user.is_traffic_limited = !!body.is_traffic_limited;
+      if (body?.traffic_limit !== undefined) user.traffic_limit = body.traffic_limit ?? 0;
+      if (typeof body?.used_traffic === "number") user.used_traffic = body.used_traffic;
+      ctx.save();
+      return { success: true, payload: user, errors: {}, description: "" };
+    }
+    case "DELETE /sub-users/": {
+      nm.subUsers = nm.subUsers.filter((u) => u.id !== String(query.id ?? ""));
+      ctx.save();
+      return null;
+    }
+    case "POST /sub-users/reset/usage": {
+      const ids = new Set(((body?.ids as unknown[]) ?? []).map(String));
+      for (const u of nm.subUsers) if (ids.has(u.id)) u.used_traffic = 0;
+      ctx.save();
+      return { success: true, payload: nm.subUsers.filter((u) => ids.has(u.id)), errors: {}, description: "" };
+    }
+    // IP whitelist
+    case "GET /whitelist/ips": return paged(nm.whitelist);
+    case "POST /whitelist/ip/upsert": {
+      const id = typeof body?.id === "string" && body.id ? body.id : `wl-${newId().slice(0, 6)}`;
+      const row = {
+        id,
+        ip: String(body?.ip ?? ""),
+        name: typeof body?.name === "string" ? body.name : undefined,
+        protocol: String(body?.protocol ?? "HTTP"),
+        type: (body?.type as "residential" | "mobile") ?? "residential",
+        ttl: typeof body?.ttl === "number" ? body.ttl : 0,
+        number_of_proxies: typeof body?.ports_count === "number" ? body.ports_count : 1,
+        country_code: (body?.country as string) ?? null,
+        region_code: (body?.region as string) ?? null,
+        city_code: (body?.city as string) ?? null,
+        isp_code: (body?.isp as string) ?? null,
+        user_id: "owner",
+        updated: stamp(),
+        created: stamp(),
+        sticky: !!body?.sticky,
+        is_duplicated: false,
+        quality_filter_enabled: !!body?.quality_filter_enabled,
+      };
+      const at = nm.whitelist.findIndex((w) => w.id === id);
+      if (at >= 0) nm.whitelist[at] = { ...nm.whitelist[at], ...row, created: nm.whitelist[at].created };
+      else nm.whitelist.unshift(row);
+      ctx.save();
+      return { message: "Whitelist entry saved" };
+    }
+    // Webhooks
+    case "GET /webhooks/event-types": return { results: NM_EVENT_TYPES };
+    case "GET /webhooks": return { results: nm.webhooks };
+    case "POST /webhooks": {
+      const hook = {
+        id: `wh-${newId().slice(0, 6)}`,
+        url: String(body?.url ?? ""),
+        events: (body?.events as string[]) ?? [],
+        description: String(body?.description ?? ""),
+        enabled: body?.enabled !== false,
+        config: body?.config as never,
+        last_delivery: null,
+        created_at: stamp(),
+      };
+      nm.webhooks.unshift(hook); ctx.save();
+      return { ...hook, secret: `whsec_mock_${hook.id}` };
+    }
+    // Proxy configuration and checks
+    case "GET /proxy-capabilities/":
+      return String(query.product ?? "residential") === "isp"
+        ? NM_ISP_CAPABILITIES
+        : { ...NM_GATEWAY_CAPABILITIES, product: String(query.product ?? "residential") };
+    case "POST /proxy-checks/location": {
+      const targeting = (body?.config?.targeting ?? {}) as Record<string, string | undefined>;
+      const loc = NM_CHECK_LOCATIONS[String(targeting.country ?? "").toLowerCase()] ?? NM_CHECK_LOCATIONS.us;
+      return {
+        status: "ok", exit_ip: "203.0.113.25", observed: loc, location_match: true, mismatched: [],
+        isp: loc.isp, proxy_type: String(body?.config?.proxy_type ?? "residential"),
+        latency_ms: 42, checked_at: stamp(), error_code: null, error_message: null,
+      };
+    }
+    // Notifications
+    case "GET /notifications/": return nm.notifications;
+    // AI Brand Visibility / LLM
+    case "GET /llm/balance/": return { balance: nm.llmBalance };
+    case "POST /llm/submit/": {
+      const request_id = `llm-${newId().slice(0, 8)}`;
+      const location = ((body?.locations as Record<string, string | undefined>[]) ?? [])[0] ?? {};
+      const results = ((body?.questions as string[]) ?? []).flatMap((question) =>
+        ((body?.platforms as string[]) ?? []).map((platform) => ({
+          id: `${request_id}-${newId().slice(0, 4)}`, request_id, platform, question,
+          country: String(location.country ?? ""), region: String(location.region ?? ""), city: String(location.city ?? ""),
+          status: "success" as const, raw_response: "Mock visibility answer.", created: stamp(), updated: stamp(),
+        })));
+      const batch = { request_id, results };
+      nm.llmBatches[request_id] = batch; ctx.save();
+      return batch;
+    }
+  }
+  // Routes with an id segment.
+  if (seg[1] === "api-keys" && seg.length === 3 && seg[2]) {
+    const found = nm.apiKeys.find((k) => k.id === seg[2]);
+    if (method === "GET") { if (!found) throw nmNotFound(); return found; }
+    if (method === "DELETE") { nm.apiKeys = nm.apiKeys.filter((k) => k.id !== seg[2]); ctx.save(); return null; }
+  }
+  if (seg[1] === "whitelist" && seg[2] === "ip" && seg.length === 4 && seg[3]) {
+    const found = nm.whitelist.find((w) => w.id === seg[3]);
+    if (method === "GET") { if (!found) throw nmNotFound(); return found; }
+    if (method === "DELETE") { nm.whitelist = nm.whitelist.filter((w) => w.id !== seg[3]); ctx.save(); return { message: "Whitelist entry deleted" }; }
+  }
+  if (seg[1] === "webhooks" && seg.length === 3 && seg[2]) {
+    const found = nm.webhooks.find((w) => w.id === seg[2]);
+    if (method === "GET") { if (!found) throw nmNotFound(); return found; }
+    if (method === "PUT") {
+      if (!found) throw nmNotFound();
+      found.url = String(body?.url ?? found.url);
+      found.events = (body?.events as string[]) ?? found.events;
+      found.description = String(body?.description ?? found.description);
+      found.enabled = body?.enabled !== false;
+      found.config = body?.config as never;
+      ctx.save();
+      return found;
+    }
+    if (method === "DELETE") { nm.webhooks = nm.webhooks.filter((w) => w.id !== seg[2]); ctx.save(); return null; }
+  }
+  if (seg[1] === "webhooks" && seg.length === 4 && seg[3] === "rotate-secret" && method === "POST") {
+    const found = nm.webhooks.find((w) => w.id === seg[2]);
+    if (!found) throw nmNotFound();
+    return { id: found.id, secret: `whsec_mock_rotated_${found.id}`, previous_secret_valid_until: "2026-09-01T13:00:00.000Z" };
+  }
+  if (seg[1] === "notifications" && seg.length === 3 && seg[2] && method === "DELETE") {
+    nm.notifications = nm.notifications.filter((n) => (n.id ?? n.notification_id) !== seg[2]);
+    ctx.save();
+    return null;
+  }
+  if (seg[1] === "llm" && seg[2] === "results" && seg.length === 5 && seg[3] && method === "GET") {
+    const batch = nm.llmBatches[seg[3]];
+    if (!batch) throw nmNotFound();
+    return batch;
+  }
+  return undefined;
 }
 
 export const handlers: Record<string, Handler> = {
@@ -1221,6 +1491,46 @@ export const handlers: Record<string, Handler> = {
   ps_regions: ({ countryCode }) => ({ results: PS_REGIONS[String(countryCode).toUpperCase()] ?? [] }),
   ps_cities: ({ regionCode }) => ({ results: PS_CITIES[String(regionCode)] ?? [] }),
   ps_resi_isps: () => ({ results: PS_ISPS }),
+
+  // ---- NodeMaven account (nodemaven.rs) ---------------------------------------
+  // The key is write-only here as there: it lands in the state as the
+  // vault's stand-in, and no command hands it back — nm_key_status
+  // reports presence and the masked hint, as key_status does. A key
+  // the mock does not recognise (not nmk_…) is refused at validation,
+  // as the provider refuses it with a 403.
+  nm_set_key: ({ key }, ctx) => {
+    const k = String(key ?? "").trim();
+    if (!k) throw nmError("invalid_input", "the API key is empty");
+    nmOf(ctx.state).key = k; ctx.save(); return null;
+  },
+  nm_key_status: (_a, { state }) => {
+    const k = nmOf(state).key;
+    return k ? { present: true, hint: k.length >= 4 ? `••••${k.slice(-4)}` : "••••" } : { present: false, hint: null };
+  },
+  nm_delete_key: (_a, ctx) => { nmOf(ctx.state).key = ""; ctx.save(); return null; },
+  nm_validate_key: async (_a, { state }) => {
+    await sleep(300);
+    const nm = nmOf(state);
+    if (!nm.key) throw nmError("no_key", "no NodeMaven API key is stored");
+    if (!nm.key.startsWith("nmk_")) throw nmInvalidKey();
+    return nmAccountOf(nm);
+  },
+  nm_request: async ({ method, path, query, body }, ctx) => {
+    const nm = nmOf(ctx.state);
+    if (!nm.key) throw nmError("no_key", "no NodeMaven API key is stored");
+    if (!nm.key.startsWith("nmk_")) throw nmInvalidKey();
+    // `window.__nmMockFail = { "GET /x/": n }`: the next n calls of that
+    // route fail, as the provider failing that one call.
+    const fails = (window as { __nmMockFail?: Record<string, number> }).__nmMockFail;
+    const route = `${String(method)} ${String(path)}`;
+    if (fails?.[route]) {
+      fails[route]--;
+      throw nmError("api", `Mock failure: ${route}`, { status: 500 });
+    }
+    const out = nmRoute(String(method), String(path), query ?? {}, body, ctx);
+    if (out === undefined) throw nmError("invalid_input", "the NodeMaven operation is outside the approved scope");
+    return nmMask(out);
+  },
 
   // ---- automation ---------------------------------------------------------------
   automation_available: () => true,

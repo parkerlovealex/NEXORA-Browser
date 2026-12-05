@@ -50,6 +50,26 @@ test("the fixtures hold no live-looking secrets or addresses", async ({ page }) 
   }
   const me = (await invoke(page, "ps_me")) as { email: string };
   expect(me.email).toBe("you@example.com");
+  // The NodeMaven fixtures follow the same rule: no key stored at
+  // first, mock passwords, documentation addresses only.
+  expect(s.nm.key).toBe("");
+  for (const u of s.nm.subUsers) expect(u.proxy_password).toMatch(/^mock-pass-/);
+  for (const w of s.nm.webhooks) expect(w.url).toMatch(/^https:\/\/example\.com\//);
+});
+
+test("the NodeMaven commands keep the key write-only and mask proxy passwords, as nodemaven.rs does", async ({ page }) => {
+  await openApp(page);
+  expect(await invoke(page, "nm_key_status")).toEqual({ present: false, hint: null });
+  await invoke(page, "nm_set_key", { key: "nmk_test_mock_00000000000000000000abcd" });
+  expect(await invoke(page, "nm_key_status")).toEqual({ present: true, hint: "••••abcd" });
+  const account = (await invoke(page, "nm_validate_key")) as { email: string; proxyPasswordMasked: string };
+  expect(account.email).toBe("owner@example.com");
+  expect(account.proxyPasswordMasked).toBe("••••••••");
+  const subs = (await invoke(page, "nm_request", { method: "GET", path: "/sub-users/" })) as { payload: { proxy_password: string }[] };
+  for (const u of subs.payload) expect(u.proxy_password).toBe("••••••••");
+  await expect(invoke(page, "nm_request", { method: "GET", path: "/not-an-operation" })).rejects.toThrow("outside the approved scope");
+  await invoke(page, "nm_delete_key");
+  expect(await invoke(page, "nm_key_status")).toEqual({ present: false, hint: null });
 });
 
 test("profile commands from the app announce no store change, and a clone is named as the backend names it", async ({ page }) => {

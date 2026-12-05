@@ -18,6 +18,7 @@ import type { TrashEntry } from "../../entities/trash/model/types";
 import type { Settings, ApiInfo } from "../../entities/settings/model/types";
 import type { ModuleInfo, Project } from "../../entities/automation/model/types";
 import type { PsOrder, PsProduct, PsActiveProxy } from "../../entities/proxyshard/model/types";
+import type { NmApiKey, NmLlmBatch, NmNotification, NmSubUser, NmWebhook, NmWhitelistIp } from "../../entities/nodemaven/model/operations";
 
 /** Bump when the seed changes shape so stale localStorage state is dropped. */
 export const SEED_VERSION = 7;
@@ -110,6 +111,8 @@ export type MockState = {
   api: ApiInfo;
   psKey: string;
   psOrders: PsOrder[];
+  /** The NodeMaven account (the nm_* commands' state). */
+  nm?: MockNm;
   /** As tags.rs keeps them; absent until the first write or import. */
   tags?: MockTags;
   /** As folders.rs keeps them; absent until the first write or import. */
@@ -657,6 +660,167 @@ function extraTrash(): TrashEntry[] {
   }));
 }
 
+// ---- NodeMaven --------------------------------------------------------------
+//
+// The nm_* commands' fixtures (nodemaven.rs is the real thing). The key
+// rests in the mock state as the OS vault's stand-in — write-only to the
+// app, exactly as there: nm_key_status reports presence and a masked
+// hint, and nothing hands the key back. Shapes mirror the provider's
+// API as the typed client declares it (entities/nodemaven/model/
+// operations.ts), and the Rust layer's habits are kept: proxy passwords
+// are masked before a response crosses to the page, and a key the mock
+// does not recognise is refused the way the provider's 403 is (the
+// typed invalid_key error). No key is stored at first: the section
+// opens on its setup card, as on a machine that never connected.
+
+export type MockNm = {
+  /** The stored key; "" is none, as the vault with no entry. */
+  key: string;
+  /** /users/me's is_traffic_frozen, for the frozen-account state. */
+  frozen: boolean;
+  subUsers: NmSubUser[];
+  apiKeys: NmApiKey[];
+  whitelist: NmWhitelistIp[];
+  webhooks: NmWebhook[];
+  notifications: NmNotification[];
+  llmBalance: number;
+  llmBatches: Record<string, NmLlmBatch>;
+};
+
+/** GET /users/me as the provider sends it: the proxy password in clear
+ *  text. It never reaches the page so — nm_validate_key and nm_request
+ *  mask it on the way out, as Rust does. */
+export const NM_ME = {
+  proxy_username: "owner_example_com",
+  proxy_password: "mock-pass-owner",
+  email: "owner@example.com",
+  data: 5 * GB,
+  subscription_status: "active",
+  is_traffic_frozen: "false",
+};
+
+export const NM_ACCOUNT = {
+  traffic_allowed: true,
+  reason_code: "ok",
+  reason: "",
+  subscription: { status: "active", plan_name: "Residential 20 GB", enabled: true, valid_until: "2027-01-01T00:00:00.000Z" },
+  restrictions: [] as { code: string; detail: string }[],
+  balance: { traffic_remaining: 5 * GB, updated_at: "2026-09-01T00:00:00.000Z" },
+};
+
+export const NM_COUNTRIES = [
+  { code: "us", name: "United States" },
+  { code: "de", name: "Germany" },
+  { code: "jp", name: "Japan" },
+];
+
+export const NM_REGIONS: Record<string, { code: string; name: string; country: string }[]> = {
+  us: [
+    { code: "california", name: "California", country: "us" },
+    { code: "texas", name: "Texas", country: "us" },
+  ],
+  de: [{ code: "bavaria", name: "Bavaria", country: "de" }],
+  jp: [{ code: "kanto", name: "Kanto", country: "jp" }],
+};
+
+/** By "country/region", as the drill-down asks one level at a time. */
+export const NM_CITIES: Record<string, { code: string; name: string; country: string; region: string }[]> = {
+  "us/california": [
+    { code: "los_angeles", name: "Los Angeles", country: "us", region: "california" },
+    { code: "san_francisco", name: "San Francisco", country: "us", region: "california" },
+  ],
+  "us/texas": [{ code: "austin", name: "Austin", country: "us", region: "texas" }],
+  "de/bavaria": [{ code: "munich", name: "Munich", country: "de", region: "bavaria" }],
+  "jp/kanto": [{ code: "tokyo", name: "Tokyo", country: "jp", region: "kanto" }],
+};
+
+export const NM_ISPS = [
+  { code: "mock-isp", name: "Mock ISP" },
+  { code: "example-net", name: "Example Net" },
+];
+
+export const NM_ZIPCODES = [{ zip: "90001", country: "us", region: "california", city: "los_angeles" }];
+
+/** Where a check of each country's plain configuration comes out. */
+export const NM_CHECK_LOCATIONS: Record<string, { country: string; region: string; city: string; isp: string }> = {
+  us: { country: "United States", region: "California", city: "Los Angeles", isp: "Mock ISP" },
+  de: { country: "Germany", region: "Bavaria", city: "Munich", isp: "Mock ISP" },
+  jp: { country: "Japan", region: "Kanto", city: "Tokyo", isp: "Mock ISP" },
+};
+
+export const NM_GATEWAY_CAPABILITIES = {
+  protocols: ["http", "socks5"],
+  session_modes: ["rotating", "sticky", "no_rotation"],
+  targeting_levels: ["country", "region", "city", "isp", "zipcode"],
+  ttl_seconds: { min: 60, max: 86400 },
+};
+
+export const NM_ISP_CAPABILITIES = {
+  product: "isp",
+  protocols: ["http", "socks5"],
+  plans: [{ id: 1, duration_days: 30, name: "ISP 30 days", description: "Static ISP addresses" }],
+  locations: [{ name: "United States", value: "us", quantity: 74 }],
+};
+
+export const NM_STATISTICS_DATA = { labels: ["30-08-2026", "31-08-2026", "01-09-2026"], data: [1 * GB, 2 * GB, 0.5 * GB] };
+export const NM_STATISTICS_REQUESTS = { labels: ["30-08-2026", "31-08-2026", "01-09-2026"], data: [1200, 2400, 900] };
+export const NM_STATISTICS_DOMAINS = {
+  data: [
+    { domain_name: "example.com", requests: 800, data: 1 * GB },
+    { domain_name: "cdn.example.net", requests: 300, data: 0.5 * GB },
+  ],
+};
+
+export const NM_EVENT_TYPES = [
+  { type: "balance.low", category: "account", description: "Balance is low", config_fields: [] as never[] },
+  { type: "subscription.expired", category: "account", description: "Subscription expired", config_fields: [] as never[] },
+];
+
+const NM_SUB_USERS: NmSubUser[] = [
+  { id: "sub-1", proxy_username: "owner_example_com", proxy_password: "mock-pass-owner", is_default_user: true, is_traffic_limited: false, used_traffic: 1 * GB, traffic_limit: 0 },
+  { id: "sub-2", proxy_username: "shop_helper_1", proxy_password: "mock-pass-helper", is_default_user: false, is_traffic_limited: true, used_traffic: 0.5 * GB, traffic_limit: 10 * GB },
+];
+
+const NM_API_KEYS: NmApiKey[] = [
+  { id: "key-1", name: "CI worker", enabled: true, expires_at: null, created_at: "2026-08-01T00:00:00.000Z" },
+];
+
+const NM_WHITELIST: NmWhitelistIp[] = [
+  {
+    id: "wl-1", ip: "203.0.113.10", name: "Office", protocol: "HTTP", type: "residential", ttl: 86400,
+    number_of_proxies: 1, country_code: "US", region_code: null, city_code: null, isp_code: null,
+    user_id: "owner", updated: "2026-08-15T00:00:00.000Z", created: "2026-08-15T00:00:00.000Z",
+    sticky: false, is_duplicated: false, quality_filter_enabled: false,
+  },
+];
+
+const NM_WEBHOOKS: NmWebhook[] = [
+  {
+    id: "wh-1", url: "https://example.com/hooks/nodemaven", events: ["balance.low"], description: "Low balance alerts",
+    enabled: true, last_delivery: { at: "2026-08-31T10:00:00.000Z", status: "success", response_code: 200 },
+    created_at: "2026-08-01T00:00:00.000Z",
+  },
+];
+
+const NM_NOTIFICATIONS: NmNotification[] = [
+  { id: "nt-1", title: "Your traffic is running low", created_at: "2026-08-30T09:00:00.000Z" },
+  { id: "nt-2", title: "New locations are available", created_at: "2026-08-28T09:00:00.000Z" },
+];
+
+export function seedNm(): MockNm {
+  return {
+    key: "",
+    frozen: false,
+    subUsers: NM_SUB_USERS.map((u) => ({ ...u })),
+    apiKeys: NM_API_KEYS.map((k) => ({ ...k })),
+    whitelist: NM_WHITELIST.map((w) => ({ ...w })),
+    webhooks: NM_WEBHOOKS.map((w) => ({ ...w })),
+    notifications: NM_NOTIFICATIONS.map((n) => ({ ...n })),
+    llmBalance: 250,
+    llmBatches: {},
+  };
+}
+
 /** `window.__shardxMockEmpty = true`, set before load: a fresh install, with
  *  no profiles, proxies, trash, bookmarks or extensions (the library stays). */
 const emptyInstall = () => !!(window as { __shardxMockEmpty?: boolean }).__shardxMockEmpty;
@@ -717,6 +881,7 @@ export function seed(): MockState {
     api: { enabled: true, port: 40325, base_url: "http://127.0.0.1:40325", token: "shx_mock_00000000000000000000000000" },
     psKey: "psk_test_mock_000000000000000000000000",
     psOrders: PS_ORDERS.map((o) => ({ ...o })),
+    nm: seedNm(),
     automation: AUTOMATION,
     modules: MODULES,
     running,

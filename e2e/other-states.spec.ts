@@ -1,61 +1,128 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openApp, pressCreate } from "./support/app";
 
-// React runs a development effect twice; a production build runs it once.
-const EFFECT_RUNS = process.env.E2E_BUILT === "1" ? 1 : 2;
-
 const fail = (page: Page, cmds: Record<string, number>) => page.addInitScript((c) => { (window as unknown as { __shardxMockFail: Record<string, number> }).__shardxMockFail = c; }, cmds);
-type Mock = { state: { psKey: string; psOrders: { product_name: string }[] }; save: () => void };
+const failRoutes = (page: Page, routes: Record<string, number>) => page.addInitScript((r) => { (window as unknown as { __nmMockFail: Record<string, number> }).__nmMockFail = r; }, routes);
 
-// The ProxyShard state tests below are fixme: they drove the retired
-// section through the mock backend's ps_* states. The NodeMaven page
-// reads nm_* commands, which the mock does not fixture yet; its state
-// tests belong with that fixture work, not with the section swap.
+// ---- NodeMaven states ---------------------------------------------------------
+// The ProxyShard state tests that stood here drove the retired section
+// through the mock's ps_* states; the NodeMaven equivalents stand below,
+// over the nm_* fixtures (src/dev/mock/handlers.ts). The mapping, test
+// for test: no-key → "no key says what a key gives"; validation failure
+// → "a validation that fails says why, and validating again fixes it"; a card
+// that fails to load → the sub-users and (in nodemaven.spec.ts) the
+// statistics Refresh tests; the Chinese failure → "the setup card is
+// Chinese under a Chinese UI"; the residential-only account →
+// "an account with nothing in it shows empty states, not errors";
+// saving a new key → "saving a new key after a failure clears the
+// failure". Two old tests have no equivalent and were not replaced: the
+// orders status filter's stale-answer race and its switch-from-error
+// reload — the NodeMaven panels load whole lists with no status filter,
+// so there is no filtered answer to land stale; what they guarded (a
+// failure offers a way back, an empty result says so) is covered by the
+// Refresh and empty-state tests here.
 
-test.fixme("ProxyShard: no key says what a key gives", async ({ page }) => {
+type NmMock = {
+  state: { nm: { key: string; frozen: boolean; subUsers: unknown[]; apiKeys: unknown[]; whitelist: unknown[]; webhooks: unknown[]; notifications: unknown[] } };
+  save: () => void;
+};
+const GOOD_KEY = "nmk_test_mock_00000000000000000000abcd";
+
+/** Connects through the setup card, as a user pasting a key does. */
+async function connectViaCard(page: Page, key = GOOD_KEY) {
+  const setup = page.locator("[data-nm-key-setup]");
+  await setup.getByLabel("NodeMaven API key").fill(key);
+  await setup.getByRole("button", { name: "Save key" }).click();
+  await expect(page.locator("[data-details='nodemaven-account']")).toBeVisible();
+}
+
+test("NodeMaven: no key says what a key gives", async ({ page }) => {
   await openApp(page, { section: "nodemaven" });
-  await page.evaluate(() => { const m = (window as unknown as { __shardxMock: Mock }).__shardxMock; m.state.psKey = ""; m.save(); });
-  await page.reload();
-  // The key card is the page, and says what the key is for (F32).
-  await expect(page.locator("[data-ps-key-setup]").getByRole("heading", { name: "Connect your ShardX account" })).toBeVisible();
+  const setup = page.locator("[data-nm-key-setup]");
+  await expect(setup.getByRole("heading", { name: "Connect NodeMaven" })).toBeVisible();
+  await expect(setup).toContainText("secure credential vault");
+  await expect(page.locator("[data-nm-panel]")).toHaveCount(0);
 });
 
-test.fixme("ProxyShard: a key that fails says why, and Check again fixes it", async ({ page }) => {
-  await fail(page, { ps_me: 1 });
+test("NodeMaven: a validation that fails says why, and validating again fixes it", async ({ page }) => {
+  // The first validation of the saved key fails, as a provider hiccup.
+  await fail(page, { nm_validate_key: 1 });
   await openApp(page, { section: "nodemaven" });
-  // The injected failure is not a rejection: ProxyShard was out of reach (PC-127).
-  await expect(page.getByText("Couldn’t reach ShardX")).toBeVisible();
-  await expect(page.locator("[data-ps-key-state]").getByText("Mock failure: ps_me")).toBeVisible();
-  await page.getByRole("button", { name: "Check again" }).click();
-  await expect(page.getByText("Couldn’t reach ShardX")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
+  await connectViaCard(page);
+  await expect(page.getByRole("alert").filter({ hasText: "Mock failure: nm_validate_key" })).toBeVisible();
+  const account = page.locator("[data-details='nodemaven-account']");
+  await page.getByRole("button", { name: "Check key" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Mock failure: nm_validate_key" })).toHaveCount(0);
+  await expect(account.locator("[data-detail='email'] [data-detail-value]")).toHaveText("owner@example.com");
 });
 
-test.fixme("ProxyShard: orders that fail to load offer Retry; a status with none offers Show all", async ({ page }) => {
-  // Two cards read ps_orders on the page (the shop reads them when its
-  // dialog opens), each EFFECT_RUNS times: all of those calls fail.
-  await fail(page, { ps_orders: 2 * EFFECT_RUNS });
+test("NodeMaven: a panel that fails to load offers Refresh", async ({ page }) => {
+  await failRoutes(page, { "GET /sub-users/": 1 });
   await openApp(page, { section: "nodemaven" });
-  const orders = page.locator("[data-ps-card='orders']");
-  await expect(orders.getByText("Couldn’t load orders")).toBeVisible();
-  await orders.getByRole("button", { name: "Retry" }).click();
-  await expect(orders.getByText("Couldn’t load orders")).toHaveCount(0);
-  await orders.getByRole("combobox", { name: "Status" }).click();
-  await page.getByRole("option", { name: "On hold", exact: true }).click();
-  await expect(page.getByText("No on hold datacenter or ISP orders")).toBeVisible();
-  await page.getByRole("button", { name: "Show all" }).click();
-  await expect(page.getByText("No on hold datacenter or ISP orders")).toHaveCount(0);
+  await connectViaCard(page);
+  const subs = page.locator("[data-nm-panel='sub-users']");
+  await expect(subs.getByRole("alert")).toHaveText("Mock failure: GET /sub-users/");
+  await subs.getByRole("button", { name: "Refresh" }).click();
+  await expect(subs).toContainText("shop_helper_1");
+  await expect(subs.getByRole("alert")).toHaveCount(0);
 });
 
-test.fixme("ProxyShard: the shop that fails to load offers Retry", async ({ page }) => {
-  await fail(page, { ps_products: 1 });
+test("NodeMaven: the setup card is Chinese under a Chinese UI", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("shardx.lang", "zh"));
   await openApp(page, { section: "nodemaven" });
-  // The shop is a dialog now (F33): it loads when it opens.
-  await page.getByRole("button", { name: "Buy proxies" }).click();
-  const dialog = page.getByRole("dialog", { name: "Buy proxies" });
-  await expect(dialog.getByText("Couldn’t load the shop")).toBeVisible();
-  await dialog.getByRole("button", { name: "Retry" }).click();
-  await expect(dialog.getByText("Couldn’t load the shop")).toHaveCount(0);
+  const setup = page.locator("[data-nm-key-setup]");
+  await expect(setup.getByRole("heading", { name: "连接 NodeMaven" })).toBeVisible();
+  await expect(setup.getByRole("button", { name: "保存密钥" })).toBeVisible();
+});
+
+test("NodeMaven: an account with nothing in it shows empty states, not errors", async ({ page }) => {
+  await openApp(page, { section: "nodemaven" });
+  await connectViaCard(page);
+  await page.evaluate(() => {
+    const m = (window as unknown as { __shardxMock: NmMock }).__shardxMock;
+    m.state.nm.subUsers = [];
+    m.state.nm.apiKeys = [];
+    m.state.nm.whitelist = [];
+    m.state.nm.webhooks = [];
+    m.state.nm.notifications = [];
+    m.save();
+  });
+  for (const id of ["sub-users", "api-keys", "whitelist", "webhooks", "notifications"]) {
+    await page.locator(`[data-nm-panel='${id}']`).getByRole("button", { name: "Refresh" }).click();
+  }
+  await expect(page.locator("[data-nm-panel='sub-users']")).toContainText("No sub-users yet.");
+  await expect(page.locator("[data-nm-panel='api-keys']")).toContainText("No API sub-keys yet.");
+  await expect(page.locator("[data-nm-panel='whitelist']")).toContainText("No whitelisted IPs yet.");
+  await expect(page.locator("[data-nm-panel='webhooks']")).toContainText("No webhooks yet.");
+  await expect(page.locator("[data-nm-panel='notifications']")).toContainText("No notifications.");
+  await expect(page.locator("[data-nm-panel] [role='alert']")).toHaveCount(0);
+});
+
+test("NodeMaven: a frozen account says its traffic is frozen", async ({ page }) => {
+  await openApp(page, { section: "nodemaven" });
+  await connectViaCard(page);
+  await page.evaluate(() => {
+    const m = (window as unknown as { __shardxMock: NmMock }).__shardxMock;
+    m.state.nm.frozen = true;
+    m.save();
+  });
+  const account = page.locator("[data-details='nodemaven-account']");
+  await page.getByRole("button", { name: "Check key" }).click();
+  await expect(account.locator("[data-detail='frozen'] [data-detail-value]")).toHaveText("Yes");
+});
+
+test("NodeMaven: saving a new key after a failure clears the failure", async ({ page }) => {
+  await openApp(page, { section: "nodemaven" });
+  await connectViaCard(page, "not-a-real-key-0000");
+  await expect(page.getByRole("alert").filter({ hasText: "Invalid API key" })).toBeVisible();
+  await expect(page.locator("[data-nm-panel]")).toHaveCount(0);
+  const account = page.locator("[data-details='nodemaven-account']");
+  await page.getByRole("button", { name: "Change key" }).click();
+  await page.getByLabel("New NodeMaven API key").fill(GOOD_KEY);
+  await page.getByRole("button", { name: "Save key" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Invalid API key" })).toHaveCount(0);
+  await expect(account.locator("[data-detail='email'] [data-detail-value]")).toHaveText("owner@example.com");
+  await expect(page.locator("[data-nm-panel='generator']")).toBeVisible();
 });
 
 test("Profile Peek: a form that fails to load says so, Retry loads it, and the next profile loads", async ({ page }) => {
@@ -113,62 +180,4 @@ test("Assign proxies with no proxies points to the Proxies page", async ({ page 
   await expect(page.getByRole("dialog")).toContainText("No proxies yet");
   await page.getByRole("dialog").getByRole("button", { name: "Go to proxies" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Proxies");
-});
-
-test.fixme("in Chinese", async ({ page }) => {
-  await fail(page, { ps_me: 1 });
-  await page.addInitScript(() => localStorage.setItem("shardx.lang", "zh"));
-  await openApp(page, { section: "nodemaven" });
-  await expect(page.getByText("无法连接 ShardX")).toBeVisible();
-});
-
-test.fixme("ProxyShard: a residential-only account isn't told it has no orders", async ({ page }) => {
-  await openApp(page, { section: "nodemaven" });
-  await page.evaluate(() => { const m = (window as unknown as { __shardxMock: Mock }).__shardxMock; m.state.psOrders = m.state.psOrders.filter((o) => /Residential/.test(o.product_name)); m.save(); });
-  await page.reload();
-  const orders = page.locator("[data-ps-card='orders']");
-  await expect(orders.getByText("No active datacenter or ISP orders")).toBeVisible();
-  await orders.getByRole("button", { name: "Show all" }).click();
-  await expect(orders.getByText("No datacenter or ISP orders yet")).toBeVisible();
-});
-
-test.fixme("ProxyShard: a slow answer for the old status never lands under the new one", async ({ page }) => {
-  await openApp(page, { section: "nodemaven" });
-  const orders = page.locator("[data-ps-card='orders']");
-  // A row's actions show on hover (F33, the list recipe).
-  await orders.locator("[data-row-id]").first().hover();
-  await expect(orders.getByRole("button", { name: /Renew|Add to proxies/ }).first()).toBeVisible();
-  const setSlow = (ms: number) => page.evaluate((v) => { (window as unknown as { __shardxMockSlow: Record<string, number> }).__shardxMockSlow = { ps_orders: v }; }, ms);
-  await setSlow(1500);
-  await orders.getByRole("button", { name: "Refresh" }).click();
-  await setSlow(0);
-  await orders.getByRole("combobox", { name: "Status" }).click();
-  await page.getByRole("option", { name: "On hold", exact: true }).click();
-  await expect(orders.getByText("No on hold datacenter or ISP orders")).toBeVisible();
-  await page.waitForTimeout(1800);
-  await expect(orders.getByText("No on hold datacenter or ISP orders")).toBeVisible();
-  expect(await orders.getByRole("button", { name: /Add to proxies/ }).count()).toBe(0);
-});
-
-test.fixme("ProxyShard: switching the status straight from an orders error loads again", async ({ page }) => {
-  await fail(page, { ps_orders: 2 * EFFECT_RUNS });
-  await openApp(page, { section: "nodemaven" });
-  const orders = page.locator("[data-ps-card='orders']");
-  await expect(orders.getByText("Couldn’t load orders")).toBeVisible();
-  await orders.getByRole("combobox", { name: "Status" }).click();
-  await page.getByRole("option", { name: "All", exact: true }).click();
-  await expect(orders.getByText("Couldn’t load orders")).toHaveCount(0);
-  await orders.locator("[data-row-id]").first().hover();
-  await expect(orders.getByRole("button", { name: /Add to proxies/ }).first()).toBeVisible();
-});
-
-test.fixme("ProxyShard: saving a new key after a failure clears the failure", async ({ page }) => {
-  await fail(page, { ps_me: 1 });
-  await openApp(page, { section: "nodemaven" });
-  await expect(page.getByText("Couldn’t reach ShardX")).toBeVisible();
-  const key = page.getByLabel(/API key/).first();
-  await key.fill("psk_live_new_key_0000000000000000");
-  await key.press("Enter");
-  await expect(page.getByText("Couldn’t reach ShardX")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
 });

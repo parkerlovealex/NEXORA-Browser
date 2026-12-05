@@ -273,7 +273,7 @@ fn map_error_response(status: u16, body: &str) -> NmError {
 #[derive(Debug, Deserialize)]
 struct UsersMe {
     proxy_username: String,
-    proxy_password: <redacted>
+    proxy_password: String,
     email: String,
     /// Traffic left, in bytes.
     data: i64,

@@ -30,6 +30,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # The check binary sits in the app package, so building it
+      # compiles the package's dependency graph, Tauri included:
+      # Linux needs the same system libraries rust-check installs.
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the vault check binary
         working-directory: src-tauri

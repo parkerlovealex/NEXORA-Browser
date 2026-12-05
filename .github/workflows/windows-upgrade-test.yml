@@ -279,8 +279,21 @@ jobs:
           $verSha = (Get-FileHash $verSetup.FullName -Algorithm SHA256).Hash.ToLower()
           Note "verification installer: $($verSetup.Name) sha256: $verSha"
           if (-not (Test-Path $rawExe)) { Fail 'raw binary nexora-browser.exe not produced by the build' }
-          $newExeHash = (Get-FileHash $rawExe -Algorithm SHA256).Hash.ToLower()
-          Note "newly built binary sha256: $newExeHash"
+          # The hash reference is the executable AS PACKED in the NSIS
+          # installer (the Tauri-processed binary), not the raw Cargo
+          # output: the bundler resource-edits the binary before packing,
+          # and the installer extracts its payload byte-for-byte.
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) { Fail '7-Zip not found on the runner' }
+          $payloadDir = Join-Path $work 'payload'
+          & $sevenZip x $verSetup.FullName "-o$payloadDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { Fail 'failed to extract the verification installer payload' }
+          $payloadExes = @(Get-ChildItem $payloadDir -Recurse -Filter 'nexora-browser.exe')
+          if ($payloadExes.Count -eq 0) { Fail 'nexora-browser.exe not found in the installer payload' }
+          if ($payloadExes.Count -gt 1) { Fail 'multiple nexora-browser.exe candidates in the installer payload' }
+          $payloadExe = $payloadExes[0]
+          $newExeHash = (Get-FileHash $payloadExe.FullName -Algorithm SHA256).Hash.ToLower()
+          Note "installer payload exe: $($payloadExe.Name) size: $($payloadExe.Length) sha256: $newExeHash"
           $p = Start-Process $verSetup.FullName -ArgumentList '/S' -Wait -PassThru
           Note "install-over exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { Fail 'install-over was rejected (same-version limitation) — stopping per Gate D condition C' }

@@ -190,7 +190,10 @@ jobs:
               with urllib.request.urlopen(req, timeout=30) as r:
                   return json.loads(r.read().decode())
           if action == 'create-profile':
-              fp = call('GET', '/fingerprint/new')
+              fp_response = call('GET', '/fingerprint/new')
+              fp = fp_response.get('fingerprint') if isinstance(fp_response, dict) else None
+              if not isinstance(fp, dict) or not fp:
+                  raise RuntimeError('Fingerprint API returned an invalid fingerprint envelope')
               created = call('POST', '/profiles', {'name': 'GateD Profile', 'fingerprint': fp})
               print(json.dumps(created))
           elif action == 'list-profiles':
@@ -305,6 +308,7 @@ jobs:
           if ((Split-Path $iconAfter -Leaf) -ne 'nexora-browser.exe') { Fail 'DisplayIcon does not point at the renamed exe' }
           Note 'DisplayIcon: directory unchanged, exe name updated by the rename — PASS'
           $exeAfter = Find-AppExe $entryAfter
+          if (-not $exeAfter) { Fail 'new installed executable not found after upgrade' }
           Note "installed exe after: $exeAfter"
           # The exe PATH must change — only its file name (that is the
           # rename). The directory must not change, the old file must be

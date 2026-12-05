@@ -232,80 +232,82 @@ jobs:
           elif action == 'list-profiles':
               print(json.dumps(call('GET', '/profiles')))
           '@ | Set-Content $apiPy
-          $lsPy = Join-Path $work 'lsdb.py'
+          $lsJs = Join-Path $work 'lsdb.mjs'
           @'
-          import sys, json
-          # Chromium Local Storage LevelDB access (live view via plyvel).
-          # Entry key format: b'_' + origin + b'\x00' + (b'\x00'|b'\x01') + key
-          # (second flag byte: 0 = UTF-16 key, 1 = Latin-1 key). Value format:
-          # b'\x00' + UTF-16LE bytes, or b'\x01' + Latin-1 bytes.
-          def decode_value(v):
-              if not v:
-                  return ''
-              if v[0] == 0:
-                  return v[1:].decode('utf-16-le', errors='replace')
-              if v[0] == 1:
-                  return v[1:].decode('latin-1', errors='replace')
-              return repr(v)
-          def split_key(k):
-              if not k.startswith(b'_'):
-                  return None
-              rest = k[1:]
-              sep = rest.find(b'\x00')
-              if sep < 0 or sep + 1 >= len(rest):
-                  return None
-              origin = rest[:sep].decode('latin-1', errors='replace')
-              flag = rest[sep + 1]
-              raw = rest[sep + 2:]
-              name = raw.decode('utf-16-le', errors='replace') if flag == 0 else raw.decode('latin-1', errors='replace')
-              prefix = k[:sep + 3]  # b'_' + origin + b'\x00' + flag — everything before the key name's bytes
-              return origin, flag, name, prefix
-          def open_db(path, create=False):
-              import plyvel
-              return plyvel.DB(path, create_if_missing=create)
-          action, dbpath = sys.argv[1], sys.argv[2]
-          WATCH = ('folders', 'patchlog', 'ui-kit-theme')
-          if action == 'dump':
-              db = open_db(dbpath)
-              out = {}
-              for k, v in db:
-                  s = split_key(k)
-                  if s and any(w in s[2] for w in WATCH):
-                      out[s[2]] = {'origin': s[0], 'value': decode_value(v)}
-              db.close()
-              print(json.dumps(out, indent=1))
-          elif action == 'seed':
-              db = open_db(dbpath)
-              template = None
-              for k, v in db:
-                  s = split_key(k)
-                  if s and s[2] == 'shardx-patchlog-seen-version':
-                      template = s
-                      break
-              if template is None:
-                  db.close()
-                  print(json.dumps({'error': 'no shardx-patchlog-seen-version record to copy the encoding from'}))
-                  sys.exit(2)
-              origin, flag, _name, prefix = template
-              seeds = {
-                  'shardx-folders': '["SENTINEL-FOLDER-2111"]',
-                  'shardx-patchlog-seen-version': '2.1.10',
-                  'shardx-ui-kit-theme': 'dark',
-              }
-              for name, value in seeds.items():
-                  if flag == 0:
-                      kb = prefix + name.encode('utf-16-le')
-                      vb = b'\x00' + value.encode('utf-16-le')
-                  else:
-                      kb = prefix + name.encode('latin-1')
-                      vb = b'\x01' + value.encode('latin-1')
-                  db.put(kb, vb)
-              db.close()
-              print(json.dumps({'seeded': seeds, 'origin': origin, 'key_flag': flag}))
-          '@ | Set-Content $lsPy
-          python -m pip install --quiet plyvel
-          $plyvelOk = ($LASTEXITCODE -eq 0)
-          if ($plyvelOk) { Note 'plyvel installed for the LevelDB legs' } else { Note 'plyvel NOT available; LevelDB legs will rely on raw string scans' }
+          import { ClassicLevel } from 'classic-level';
+          // Chromium Local Storage LevelDB access (live view via classic-level).
+          // Entry key format: '_' + origin + 0x00 + (0x00|0x01) + key bytes
+          // (flag byte: 0 = UTF-16 key, 1 = Latin-1 key). Value format:
+          // 0x00 + UTF-16LE bytes, or 0x01 + Latin-1 bytes.
+          function decodeValue(v) {
+            if (!v || v.length === 0) return '';
+            if (v[0] === 0) return v.subarray(1).toString('utf16le');
+            if (v[0] === 1) return v.subarray(1).toString('latin1');
+            return 'hex:' + v.toString('hex');
+          }
+          function splitKey(k) {
+            if (k[0] !== 0x5f) return null; // '_'
+            const rest = k.subarray(1);
+            const sep = rest.indexOf(0);
+            if (sep < 0 || sep + 1 >= rest.length) return null;
+            const origin = rest.subarray(0, sep).toString('latin1');
+            const flag = rest[sep + 1];
+            const raw = rest.subarray(sep + 2);
+            const name = flag === 0 ? raw.toString('utf16le') : raw.toString('latin1');
+            const prefix = k.subarray(0, sep + 3); // '_' + origin + 0x00 + flag
+            return { origin, flag, name, prefix };
+          }
+          const WATCH = ['folders', 'patchlog', 'ui-kit-theme'];
+          const action = process.argv[2];
+          const dbpath = process.argv[3];
+          const db = new ClassicLevel(dbpath, { keyEncoding: 'buffer', valueEncoding: 'buffer' });
+          await db.open();
+          if (action === 'dump') {
+            const out = {};
+            for await (const [k, v] of db.iterator()) {
+              const s = splitKey(k);
+              if (s && WATCH.some((w) => s.name.includes(w))) out[s.name] = { origin: s.origin, value: decodeValue(v) };
+            }
+            await db.close();
+            console.log(JSON.stringify(out));
+          } else if (action === 'seed') {
+            let template = null;
+            for await (const [k] of db.iterator()) {
+              const s = splitKey(k);
+              if (s && s.name === 'shardx-patchlog-seen-version') { template = s; break; }
+            }
+            if (!template) {
+              await db.close();
+              console.log(JSON.stringify({ error: 'no shardx-patchlog-seen-version record to copy the encoding from' }));
+              process.exit(2);
+            }
+            const seeds = {
+              'shardx-folders': '["SENTINEL-FOLDER-2111"]',
+              'shardx-patchlog-seen-version': '2.1.10',
+              'shardx-ui-kit-theme': 'dark',
+            };
+            for (const [name, value] of Object.entries(seeds)) {
+              const kb = template.flag === 0
+                ? Buffer.concat([template.prefix, Buffer.from(name, 'utf16le')])
+                : Buffer.concat([template.prefix, Buffer.from(name, 'latin1')]);
+              const vb = template.flag === 0
+                ? Buffer.concat([Buffer.from([0]), Buffer.from(value, 'utf16le')])
+                : Buffer.concat([Buffer.from([1]), Buffer.from(value, 'latin1')]);
+              await db.put(kb, vb);
+            }
+            await db.close();
+            console.log(JSON.stringify({ seeded: seeds, origin: template.origin, key_flag: template.flag }));
+          }
+          '@ | Set-Content $lsJs
+          npm --prefix $work install classic-level --no-save --silent
+          $lsOk = ($LASTEXITCODE -eq 0)
+          if ($lsOk) {
+            Push-Location $work
+            node -e "const { ClassicLevel } = require('classic-level'); if (typeof ClassicLevel !== 'function') process.exit(1); console.log('classic-level loads')"
+            if ($LASTEXITCODE -ne 0) { $lsOk = $false }
+            Pop-Location
+          }
+          if ($lsOk) { Note 'classic-level installed for the LevelDB legs' } else { Note 'classic-level NOT available; LevelDB legs cannot be inspected' }
           function Dump-LsDb($label, $fileName) {
             # NOTE: this function must return ONLY the parsed dump, so it
             # logs through Add-Content/Write-Host instead of Note (whose
@@ -313,8 +315,8 @@ jobs:
             $dbPath = Find-LocalStorageDb
             if (-not $dbPath) { Fail 'WebView Local Storage LevelDB not found' }
             Add-Content $summary "Local Storage LevelDB ($label): $dbPath"; Write-Host "Local Storage LevelDB ($label): $dbPath"
-            if ($plyvelOk) {
-              $out = python $lsPy 'dump' $dbPath
+            if ($lsOk) {
+              $out = node $lsJs 'dump' $dbPath
               if ($LASTEXITCODE -ne 0) { Fail "LevelDB dump failed ($label)" }
               $out | Set-Content (Join-Path $ev $fileName)
               Add-Content $summary "LevelDB live view ($label): $out"; Write-Host "LevelDB live view ($label): $out"
@@ -399,20 +401,33 @@ jobs:
           if (-not $dbPath) { Fail 'WebView Local Storage LevelDB not found after the official build ran' }
           Note "Local Storage LevelDB: $dbPath"
           $before = Dump-LsDb 'before seeding' 'lsdb-before-seed.json'
-          if ($plyvelOk) {
+          if ($lsOk) {
             if (-not $before.'shardx-patchlog-seen-version') { Fail 'the official build left no shardx-patchlog-seen-version record (unexpected legacy state)' }
             Note "official build's own legacy state: seen=$($before.'shardx-patchlog-seen-version'.value) theme=$($before.'shardx-ui-kit-theme'.value)"
-            $seedOut = python $lsPy 'seed' $dbPath
-            if ($LASTEXITCODE -ne 0) { Fail "LevelDB seeding failed: $seedOut" }
+            # Back the whole LevelDB up before writing to it with a
+            # second LevelDB implementation; restore it if the seed
+            # does not verify, so the test never measures our own
+            # corruption instead of the app.
+            $lsBackup = Join-Path $work 'lsdb-backup'
+            Copy-Item $dbPath $lsBackup -Recurse -Force
+            Note "LevelDB backed up to $lsBackup"
+            $seedOut = node $lsJs 'seed' $dbPath
+            if ($LASTEXITCODE -ne 0) {
+              Remove-Item $dbPath -Recurse -Force; Copy-Item $lsBackup $dbPath -Recurse -Force
+              Fail "LevelDB seeding failed (backup restored): $seedOut"
+            }
             $seedOut | Set-Content (Join-Path $ev 'lsdb-seed.json')
             Note "LevelDB seeded: $seedOut"
             $seeded = Dump-LsDb 'after seeding' 'lsdb-after-seed.json'
-            if ($seeded.'shardx-folders'.value -ne '["SENTINEL-FOLDER-2111"]') { Fail 'seed read-back mismatch: shardx-folders' }
-            if ($seeded.'shardx-patchlog-seen-version'.value -ne '2.1.10') { Fail 'seed read-back mismatch: shardx-patchlog-seen-version' }
-            if ($seeded.'shardx-ui-kit-theme'.value -ne 'dark') { Fail 'seed read-back mismatch: shardx-ui-kit-theme' }
+            if ($seeded.'shardx-folders'.value -ne '["SENTINEL-FOLDER-2111"]' -or
+                $seeded.'shardx-patchlog-seen-version'.value -ne '2.1.10' -or
+                $seeded.'shardx-ui-kit-theme'.value -ne 'dark') {
+              Remove-Item $dbPath -Recurse -Force; Copy-Item $lsBackup $dbPath -Recurse -Force
+              Fail 'seed read-back mismatch (backup restored)'
+            }
             Note 'localStorage seed read-back (LevelDB live view): PASS'
           } else {
-            Note 'seeding skipped (no plyvel): the migration legs will use the official build''s own legacy state'
+            Note 'seeding skipped (no LevelDB tooling): the migration legs cannot be inspected this run'
           }
 
           # ---------- Step 6: install the 2.1.11 candidate OVER ----------
@@ -497,7 +512,7 @@ jobs:
           Close-App $procAfter
 
           # ---------- Step 10: the storage-key migration, from the LevelDB live view ----------
-          if ($plyvelOk) {
+          if ($lsOk) {
             $afterDb = Dump-LsDb 'after upgrade' 'lsdb-after-upgrade.json'
             if ($afterDb.'shardx-folders') { Fail 'migration failed: legacy shardx-folders still present in the live view' }
             if ($afterDb.'shardx-ui-kit-theme') { Fail 'migration failed: legacy shardx-ui-kit-theme still present in the live view' }
@@ -514,7 +529,7 @@ jobs:
             Note "nexora-patchlog-seen-version after upgrade: $($afterDb.'nexora-patchlog-seen-version'.value) (the What's New gate records the running version on every launch; its legacy predecessor is gone, above)"
             Note 'localStorage migration legs: PASS'
           } else {
-            Note 'migration legs could not be inspected (no plyvel): reported as UNVERIFIED in the summary'
+            Note 'migration legs could not be inspected (no LevelDB tooling): reported as UNVERIFIED in the summary'
           }
 
           # ---------- Step 11: shortcuts ----------
@@ -567,7 +582,7 @@ jobs:
           if ($listeners.Count -ne 0) { Fail 'fresh install has a listener on port 40325' }
           Note 'fresh install: no API listener, health endpoint silent — API OFF by default: PASS'
           Close-App (ProcName $exeFresh)
-          if ($plyvelOk) {
+          if ($lsOk) {
             $freshDb = Dump-LsDb 'fresh install' 'lsdb-fresh-install.json'
             if ($freshDb.'nexora-folders') { Fail 'fresh install storage is not fresh (nexora-folders present)' }
             Note 'fresh install localStorage: no migrated data — PASS'

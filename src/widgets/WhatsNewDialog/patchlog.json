@@ -1,6 +1,34 @@
 {
   "releases": [
     {
+      "version": "2.1.11",
+      "date": "2026-12-05",
+      "entries": [
+        {
+          "id": "nexora-identity-catalog",
+          "title": "A refreshed identity and a stronger catalog",
+          "lead": "NEXORA Browser now carries its own name, icon and application identity throughout, the automation API starts off on new installations, and catalog updates are discovered, verified and applied more safely.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "list",
+              "items": [
+                "The NEXORA name and ghost icon now appear throughout the app, and the installed program itself carries the NEXORA identity.",
+                "The automation API is disabled by default on a fresh installation. If you had already turned it on, your saved choice is preserved.",
+                "Catalog discovery now accepts both the current and the unified catalog release formats, and rejects anything that matches neither.",
+                "Every catalog update is verified against its signature, checksums and internal dataset checksum before it is stored, and is applied as one whole release: a failed update changes nothing, and rolling back restores the previous release exactly."
+              ]
+            },
+            {
+              "type": "p",
+              "text": "Please install this update with the standard setup installer."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.10",
       "date": "2026-12-03",
       "entries": [

@@ -45,9 +45,9 @@ test("WN-02/WN-04 upgrade: the dialog opens on the current release, with its rea
   await expect(dialog).toBeVisible();
   // The newest release in the log is the one shown first.
   await expect(dialog.getByRole("combobox")).toHaveText(expectedPickerLabels[0]);
-  await expect(dialog.getByText("Catalog Reliability on Windows")).toBeVisible();
+  await expect(dialog.getByText("A refreshed identity and a stronger catalog")).toBeVisible();
   await expect(
-    dialog.getByText("Catalog discovery and the bundled catalog now load reliably on Windows — and a new build-time integrity guard protects every future release against the packaging fault behind it."),
+    dialog.getByText("NEXORA Browser now carries its own name, icon and application identity throughout, the automation API starts off on new installations, and catalog updates are discovered, verified and applied more safely."),
   ).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("wn-upgrade-1280x800.png") });
 });
@@ -108,10 +108,10 @@ test("WN-09 release history: the picker lists every release newest-first, and ol
   await dialog.getByRole("combobox").click();
   await expect(page.getByRole("option")).toHaveText(expectedPickerLabels);
   await page.getByRole("option", { name: expectedPickerLabels[1] }).click();
-  await expect(dialog.getByText("Remote Catalog Updates")).toBeVisible();
+  await expect(dialog.getByText("Catalog Reliability on Windows")).toBeVisible();
   await dialog.getByRole("combobox").click();
   await page.getByRole("option", { name: expectedPickerLabels[2] }).click();
-  await expect(dialog.getByText("Release integrity")).toBeVisible();
+  await expect(dialog.getByText("Remote Catalog Updates")).toBeVisible();
 });
 
 test("the dialog chrome is localized (Russian)", async ({ page }) => {

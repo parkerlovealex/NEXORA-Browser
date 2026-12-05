@@ -53,3 +53,5 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib ua_check && cargo test --manifest-path src-tauri/Cargo.toml --lib save_boundary && cargo test --manifest-path src-tauri/Cargo.toml --lib save_here_boundary
       - name: API default tests (Decision 3B Item 4)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib api_default
+      - name: NodeMaven Stage 1 tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib nodemaven

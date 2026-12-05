@@ -10,6 +10,7 @@ mod mcp_setup;
 mod migrate;
 mod process;
 mod psapi;
+mod nodemaven;
 mod runtime;
 mod ua_check;
 mod settings;
@@ -2277,6 +2278,34 @@ fn ps_set_key(key: String) -> Result<(), String> {
     psapi::set_key(key).map_err(|e| e.to_string())
 }
 
+// ---- NodeMaven account API ----
+//
+// The key is write-only: it lands in the OS credential vault and no
+// command returns it (see nodemaven.rs). There is deliberately no
+// nm_get_key.
+
+#[tauri::command]
+fn nm_set_key(key: String) -> Result<(), nodemaven::NmError> {
+    nodemaven::set_key(&key)
+}
+
+#[tauri::command]
+fn nm_key_status() -> Result<nodemaven::KeyStatus, nodemaven::NmError> {
+    nodemaven::key_status()
+}
+
+#[tauri::command]
+fn nm_delete_key() -> Result<(), nodemaven::NmError> {
+    nodemaven::delete_key()
+}
+
+/// Validate the stored key against GET /users/me; the answer carries
+/// the account facts with the proxy password already masked.
+#[tauri::command]
+async fn nm_validate_key() -> Result<nodemaven::NmAccount, nodemaven::NmError> {
+    nodemaven::validate_key().await
+}
+
 /// Account profile (email, active_orders, wallet_balance cents) — also acts
 /// as the "is the key valid?" probe.
 #[tauri::command]
@@ -2913,6 +2942,10 @@ pub fn run() {
             api_regenerate_token,
             ps_get_key,
             ps_set_key,
+            nm_set_key,
+            nm_key_status,
+            nm_delete_key,
+            nm_validate_key,
             ps_me,
             ps_orders,
             ps_order,

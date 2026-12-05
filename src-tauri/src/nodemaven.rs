@@ -25,7 +25,7 @@
 // response body, because bodies can carry credentials.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::time::Duration;
 
 const BASE: &str = "https://api.nodemaven.com/api/v2/base";
@@ -181,9 +181,169 @@ fn auth_header_value(key: &str) -> String {
 }
 
 async fn get_json(base: &str, key: &str, path: &str) -> Result<Value, NmError> {
+    request_with(base, key, "GET", path, None, None).await
+}
+
+/// The generic authenticated transport for the Stage 2 panels. The
+/// frontend names an operation; the key is loaded here and never
+/// crosses back. Only the 44 in-scope operations are routable:
+/// checkout, the purchasable catalog and the Scraping Browser
+/// eligibility check are refused before a request is built.
+pub async fn request(
+    method: &str,
+    path: &str,
+    query: Option<Map<String, Value>>,
+    body: Option<Value>,
+) -> Result<Value, NmError> {
+    let key = load_key()?;
+    request_with(BASE, &key, method, path, query, body).await
+}
+
+fn validate_route(method: &str, path: &str) -> Result<reqwest::Method, NmError> {
+    let method = match method {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "DELETE" => reqwest::Method::DELETE,
+        _ => {
+            return Err(NmError::new(
+                NmErrorKind::InvalidInput,
+                "unsupported NodeMaven request method",
+            ))
+        }
+    };
+    if !path.starts_with('/')
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains("..")
+        || path.contains('\\')
+    {
+        return Err(NmError::new(
+            NmErrorKind::InvalidInput,
+            "invalid NodeMaven request path",
+        ));
+    }
+    let seg: Vec<&str> = path.split('/').collect();
+    let one_id = |prefix: &[&str]| {
+        seg.len() == prefix.len() + 1
+            && seg[..prefix.len()] == *prefix
+            && !seg[prefix.len()].is_empty()
+    };
+    let allowed = match (method.as_str(), path) {
+        ("GET", "/account/") | ("GET", "/account/balance/") | ("GET", "/users/me") => true,
+        ("GET", "/api-keys") | ("POST", "/api-keys") | ("POST", "/api-keys/revoke-all") => true,
+        ("GET", "/locations/all-doc/")
+        | ("GET", "/locations/countries/")
+        | ("GET", "/locations/regions/")
+        | ("GET", "/locations/cities/")
+        | ("GET", "/locations/isps/")
+        | ("GET", "/locations/isps/regions/")
+        | ("GET", "/locations/isps/cities/")
+        | ("GET", "/locations/zipcodes/")
+        | ("GET", "/locations/zipcodes/regions/")
+        | ("GET", "/locations/zipcodes/cities/") => true,
+        ("GET", "/statistics/data/")
+        | ("GET", "/statistics/requests/")
+        | ("GET", "/statistics/domains/") => true,
+        ("GET", "/sub-users/")
+        | ("POST", "/sub-users/")
+        | ("PUT", "/sub-users/")
+        | ("DELETE", "/sub-users/")
+        | ("POST", "/sub-users/reset/usage") => true,
+        ("GET", "/whitelist/ips") | ("POST", "/whitelist/ip/upsert") => true,
+        ("GET", "/webhooks")
+        | ("POST", "/webhooks")
+        | ("GET", "/webhooks/event-types") => true,
+        ("GET", "/proxy-capabilities/") | ("POST", "/proxy-checks/location") => true,
+        ("GET", "/notifications/") => true,
+        ("POST", "/llm/submit/") | ("GET", "/llm/balance/") => true,
+        _ => {
+            (method == reqwest::Method::GET || method == reqwest::Method::DELETE)
+                && one_id(&["", "api-keys"])
+                || method == reqwest::Method::GET && one_id(&["", "whitelist", "ip"])
+                || method == reqwest::Method::DELETE && one_id(&["", "whitelist", "ip"])
+                || (method == reqwest::Method::GET
+                    || method == reqwest::Method::PUT
+                    || method == reqwest::Method::DELETE)
+                    && one_id(&["", "webhooks"])
+                || method == reqwest::Method::POST
+                    && seg.len() == 4
+                    && seg[1] == "webhooks"
+                    && !seg[2].is_empty()
+                    && seg[3] == "rotate-secret"
+                || method == reqwest::Method::DELETE && one_id(&["", "notifications"])
+                || method == reqwest::Method::GET
+                    && seg.len() == 5
+                    && seg[1] == "llm"
+                    && seg[2] == "results"
+                    && !seg[3].is_empty()
+                    && seg[4].is_empty()
+        }
+    };
+    if !allowed {
+        return Err(NmError::new(
+            NmErrorKind::InvalidInput,
+            "the NodeMaven operation is outside the approved scope",
+        ));
+    }
+    Ok(method)
+}
+
+fn query_pairs(query: Option<Map<String, Value>>) -> Result<Vec<(String, String)>, NmError> {
+    let mut out = Vec::new();
+    for (name, value) in query.unwrap_or_default() {
+        match value {
+            Value::Null => {}
+            Value::String(v) => out.push((name, v)),
+            Value::Bool(v) => out.push((name, v.to_string())),
+            Value::Number(v) => out.push((name, v.to_string())),
+            _ => {
+                return Err(NmError::new(
+                    NmErrorKind::InvalidInput,
+                    "NodeMaven query values must be text, numbers or booleans",
+                ))
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Proxy passwords are facts the account panels may acknowledge but
+/// never need in clear text. They are masked here, before the value
+/// crosses to JS, wherever the API nests them. Webhook and sub-key
+/// secrets are deliberately untouched: those have their own
+/// show-once flows in the UI.
+fn mask_proxy_passwords(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (name, item) in map.iter_mut() {
+                if name == "proxy_password" {
+                    if item.as_str().is_some_and(|s| !s.is_empty()) {
+                        *item = Value::String(PASSWORD_MASK.to_string());
+                    }
+                } else {
+                    mask_proxy_passwords(item);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_proxy_passwords),
+        _ => {}
+    }
+}
+
+async fn request_with(
+    base: &str,
+    key: &str,
+    method: &str,
+    path: &str,
+    query: Option<Map<String, Value>>,
+    body: Option<Value>,
+) -> Result<Value, NmError> {
+    let method = validate_route(method, path)?;
+    let query = query_pairs(query)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| {
             NmError::new(
@@ -191,10 +351,15 @@ async fn get_json(base: &str, key: &str, path: &str) -> Result<Value, NmError> {
                 format!("could not build the request client: {e}"),
             )
         })?;
-    let resp = client
-        .get(format!("{base}{path}"))
+    let mut req = client
+        .request(method, format!("{base}{path}"))
         .header(reqwest::header::AUTHORIZATION, auth_header_value(key))
         .header(reqwest::header::ACCEPT, "application/json")
+        .query(&query);
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| NmError::new(NmErrorKind::Transport, format!("could not reach NodeMaven: {e}")))?;
@@ -211,12 +376,17 @@ async fn get_json(base: &str, key: &str, path: &str) -> Result<Value, NmError> {
     if !status.is_success() {
         return Err(map_error_response(status.as_u16(), &text));
     }
-    serde_json::from_str(&text).map_err(|_| {
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    let mut value: Value = serde_json::from_str(&text).map_err(|_| {
         NmError::new(
             NmErrorKind::Parse,
             "NodeMaven answered with a body that is not valid JSON",
         )
-    })
+    })?;
+    mask_proxy_passwords(&mut value);
+    Ok(value)
 }
 
 /// Maps an error response onto the typed error, per the OpenAPI
@@ -479,6 +649,66 @@ mod tests {
         assert_eq!(err.message, "NodeMaven answered HTTP 500");
     }
 
+    #[test]
+    fn generic_routes_cover_only_the_approved_scope() {
+        for (method, path) in [
+            ("GET", "/account/"),
+            ("POST", "/api-keys"),
+            ("GET", "/locations/isps/cities/"),
+            ("DELETE", "/sub-users/"),
+            ("POST", "/whitelist/ip/upsert"),
+            ("PUT", "/webhooks/00000000-0000-0000-0000-000000000000"),
+            ("POST", "/webhooks/abc/rotate-secret"),
+            ("DELETE", "/notifications/abc"),
+            ("GET", "/llm/results/abc/"),
+        ] {
+            assert!(validate_route(method, path).is_ok(), "{method} {path}");
+        }
+        for (method, path) in [
+            ("GET", "/products"),
+            ("POST", "/checkout-sessions"),
+            ("GET", "/browser/eligibility/"),
+            ("PATCH", "/sub-users/"),
+            ("GET", "https://example.invalid/users/me"),
+            ("GET", "/users/me?key=secret"),
+        ] {
+            assert_eq!(
+                validate_route(method, path).unwrap_err().kind,
+                NmErrorKind::InvalidInput,
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_query_values_are_scalar_only() {
+        let mut q = Map::new();
+        q.insert("limit".into(), Value::from(50));
+        q.insert("ipv4_only".into(), Value::Bool(true));
+        q.insert("name".into(), Value::String("us".into()));
+        q.insert("empty".into(), Value::Null);
+        let pairs = query_pairs(Some(q)).unwrap();
+        assert!(pairs.contains(&("limit".into(), "50".into())));
+        assert!(pairs.contains(&("ipv4_only".into(), "true".into())));
+        assert!(!pairs.iter().any(|(k, _)| k == "empty"));
+        let mut bad = Map::new();
+        bad.insert("x".into(), Value::Array(vec![]));
+        assert_eq!(query_pairs(Some(bad)).unwrap_err().kind, NmErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn generic_responses_mask_proxy_passwords_at_any_depth() {
+        let mut v: Value = serde_json::from_str(
+            "{\"payload\":{\"proxy_password\":\"Pr0xySecret!42\"},\"secret\":\"keep-me\"}",
+        )
+        .unwrap();
+        mask_proxy_passwords(&mut v);
+        let shown = serde_json::to_string(&v).unwrap();
+        assert!(!shown.contains(PROXY_PASSWORD));
+        assert!(shown.contains(PASSWORD_MASK));
+        assert!(shown.contains("keep-me"), "show-once secrets are not proxy passwords");
+    }
+
     // ---- Over the wire, against a canned local server ----
 
     fn serve_canned(response: Vec<u8>) -> (u16, mpsc::Receiver<String>) {
@@ -550,5 +780,39 @@ mod tests {
         let (port, _rx) = serve_canned(canned("200 OK", b"this is not json"));
         let err = validate_with(&base(port), TEST_KEY).await.unwrap_err();
         assert_eq!(err.kind, NmErrorKind::Parse);
+    }
+
+    #[tokio::test]
+    async fn generic_request_posts_json_and_masks_the_response() {
+        let body = format!(
+            "{{\"success\":true,\"payload\":{{\"proxy_password\":\"{PROXY_PASSWORD}\"}}}}"
+        );
+        let (port, rx) = serve_canned(canned("200 OK", body.as_bytes()));
+        let mut q = Map::new();
+        q.insert("id".into(), Value::String("abc".into()));
+        let out = request_with(
+            &base(port),
+            TEST_KEY,
+            "DELETE",
+            "/sub-users/",
+            Some(q),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!serde_json::to_string(&out).unwrap().contains(PROXY_PASSWORD));
+        let request = rx.recv().unwrap();
+        assert!(request.starts_with("DELETE /sub-users/?id=abc "), "request: {request}");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: x-api-key {TEST_KEY}")));
+    }
+
+    #[tokio::test]
+    async fn generic_request_rejects_out_of_scope_paths_before_the_wire() {
+        let err = request_with(&base(9), TEST_KEY, "GET", "/products", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, NmErrorKind::InvalidInput);
     }
 }

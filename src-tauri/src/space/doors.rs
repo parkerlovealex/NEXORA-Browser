@@ -315,6 +315,7 @@ const RULES: &[(&str, Need)] = &[
     ("nm_key_status", Machine),
     ("nm_delete_key", Machine),
     ("nm_validate_key", Machine),
+    ("nm_request", Machine),
     ("ps_me", Machine),
     ("ps_orders", Machine),
     ("ps_order", Machine),

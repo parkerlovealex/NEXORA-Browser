@@ -2306,6 +2306,20 @@ async fn nm_validate_key() -> Result<nodemaven::NmAccount, nodemaven::NmError> {
     nodemaven::validate_key().await
 }
 
+/// The generic Stage 2 transport: the frontend names one of the
+/// approved NodeMaven operations, and Rust attaches the vault key,
+/// refuses redirects, and masks proxy passwords in the answer. The
+/// key itself is never an argument and never a result.
+#[tauri::command]
+async fn nm_request(
+    method: String,
+    path: String,
+    query: Option<serde_json::Map<String, serde_json::Value>>,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value, nodemaven::NmError> {
+    nodemaven::request(&method, &path, query, body).await
+}
+
 /// Account profile (email, active_orders, wallet_balance cents) — also acts
 /// as the "is the key valid?" probe.
 #[tauri::command]
@@ -2946,6 +2960,7 @@ pub fn run() {
             nm_key_status,
             nm_delete_key,
             nm_validate_key,
+            nm_request,
             ps_me,
             ps_orders,
             ps_order,

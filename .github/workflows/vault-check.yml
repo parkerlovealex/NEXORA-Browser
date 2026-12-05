@@ -1,0 +1,46 @@
+# Native vault verification for the NodeMaven key store (Stage 2):
+# the OS credential store the app writes the API key to must be the
+# platform's native store, never keyring's in-memory mock. The
+# check binary links the same keyring build as the app; process 1
+# writes a sentinel, a fresh process 2 reads it back and deletes
+# it. A store that lives only inside one process (the mock) cannot
+# pass the second step. A hosted runner whose platform store is
+# unavailable fails loudly here instead of falling back.
+name: vault-check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/src/bin/nm_vault_check.rs"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - ".github/workflows/vault-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  vault:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the vault check binary
+        working-directory: src-tauri
+        run: cargo build --bin nm_vault_check
+      - name: Process 1 writes the sentinel
+        shell: bash
+        run: |
+          BIN=src-tauri/target/debug/nm_vault_check
+          [ -f "$BIN.exe" ] && BIN="$BIN.exe"
+          echo "BIN=$BIN" >> "$GITHUB_ENV"
+          "$BIN" set
+      - name: Process 2 (fresh process) reads it back and deletes it
+        shell: bash
+        run: '"$BIN" verify'

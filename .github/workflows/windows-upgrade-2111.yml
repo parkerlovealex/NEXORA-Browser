@@ -519,7 +519,20 @@ jobs:
             if ($afterDb.'shardx-patchlog-seen-version') { Fail 'migration failed: legacy shardx-patchlog-seen-version still present in the live view' }
             Note 'migration: all three legacy shardx- keys removed — PASS'
             if ($seeded) {
-              if ($afterDb.'nexora-folders'.value -ne '["SENTINEL-FOLDER-2111"]') { Fail 'migration failed: nexora-folders does not hold the seeded value' }
+              if ($afterDb.'nexora-folders') { Note 'note: nexora-folders is still in localStorage (the backend hand-over may not have run)' }
+            # nexora-folders is NOT expected to remain in localStorage:
+            # after the rename migration, the app's folder hand-over
+            # (src/shared/lib/handOver.ts; folderStored.ts LEGACY_REGISTRY
+            # = "nexora-folders") moves the registry into the backend and
+            # removes the key. Its landing place is folders.json beside
+            # settings.json (src-tauri space/local/folders.rs).
+            $foldersJson = Join-Path (Split-Path $settingsPath) 'folders.json'
+            if (-not (Test-Path $foldersJson)) { Fail "migration failed: folders.json not found at $foldersJson (the migrated folder registry never reached the backend)" }
+            Copy-Item $foldersJson (Join-Path $ev 'folders-after.json')
+            $registry = @((Get-Content $foldersJson -Raw | ConvertFrom-Json).state.registry)
+            Note "folders.json registry after upgrade: $($registry -join ', ')"
+            if ($registry -notcontains 'SENTINEL-FOLDER-2111') { Fail 'migration failed: the seeded folder did not reach the backend folder registry' }
+            Note 'folder registry migration (shardx-folders -> nexora-folders -> backend folders.json): PASS'
               if ($afterDb.'nexora-ui-kit-theme'.value -ne 'dark') { Fail 'migration failed: nexora-ui-kit-theme does not hold the seeded value' }
               Note 'migration: seeded values arrived intact under nexora-folders and nexora-ui-kit-theme — PASS'
             } else {

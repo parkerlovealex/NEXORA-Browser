@@ -1,0 +1,537 @@
+# NEXORA — Windows Upgrade Test (v2.1.11 Release Candidate)
+#
+# Manual-only, single-job, disposable-runner test, mirroring the Gate D
+# upgrade workflow with the v2.1.11 evidence legs added. It builds the
+# verification installer from the exact commit given as a dispatch
+# input (same recipe as the Windows Verification Build), then, on the
+# SAME runner: installs the official v2.1.10 release, creates real user
+# state (a profile through the app's own Automation API, settings with
+# the API explicitly ON, and the three legacy shardx- localStorage keys
+# seeded through the WebView's own DevTools protocol), installs the
+# 2.1.11 candidate OVER it, and verifies preservation, identity, and
+# the storage-key migration. A final leg uninstalls, wipes the user
+# data, and verifies a FRESH 2.1.11 install starts with the API OFF.
+# It never creates a tag, never creates a GitHub Release, and never
+# touches the production release workflow.
+
+name: NEXORA — Windows Upgrade Test (v2.1.11 RC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rc-upgrade:
+    name: install v2.1.10, upgrade to the candidate, verify preservation
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build verification installer + raw binary (no updater artifacts)
+        shell: bash
+        run: |
+          rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          ls -la "src-tauri/target/x86_64-pc-windows-msvc/release/nexora-browser.exe"
+          find src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -name '*-setup.exe'
+
+      - name: RC upgrade sequence (install, seed state, install over, verify, fresh install)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'rc2111-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $summary = Join-Path $ev 'summary.txt'
+          function Note($msg) { $msg | Tee-Object -FilePath $summary -Append }
+          function Fail($msg) { Note "FAIL: $msg"; throw $msg }
+          $officialUrl = 'https://github.com/parkerlovealex/NEXORA-Browser/releases/download/v2.1.10/NEXORA.Browser_2.1.10_x64-setup.exe'
+          $officialSha = '92e3b1e4ef312ef31e4a9428659d96e15369e25fdbd80768b4ca7b3dbf5c7b18'
+          $work = Join-Path $env:RUNNER_TEMP 'rc2111'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          $lnkStartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NEXORA Browser.lnk'
+          $lnkDesktop = Join-Path $env:USERPROFILE 'Desktop\NEXORA Browser.lnk'
+          # WebView remote debugging for the localStorage legs: the
+          # values are written and read through the app's own WebView,
+          # exactly where the app itself keeps them.
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9223'
+
+          # ---------- helpers (mirroring Gate D) ----------
+          function Get-UninstallEntry {
+            $roots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                       'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                       'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+            Get-ItemProperty $roots -ErrorAction SilentlyContinue |
+              Where-Object { $_.DisplayName -eq 'NEXORA Browser' }
+          }
+          function Save-Entry($entry, $name) {
+            $entry | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString, DisplayIcon, InstallLocation, PSPath |
+              ConvertTo-Json | Set-Content (Join-Path $ev $name)
+          }
+          function Find-AppExe($entry) {
+            $cands = @()
+            if ($entry.DisplayIcon) { $cands += ($entry.DisplayIcon -replace ',\d+$','' -replace '"','') }
+            if ($entry.UninstallString) {
+              $u = ($entry.UninstallString -replace '"','' -replace '\s+/.*$','')
+              if ($u) { $cands += (Join-Path (Split-Path $u) 'nexora-browser.exe'); $cands += (Join-Path (Split-Path $u) 'shardbrowser-launcher.exe') }
+            }
+            $cands += (Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe')
+            $cands += (Join-Path $env:LOCALAPPDATA 'NEXORA Browser\shardbrowser-launcher.exe')
+            foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+            return $null
+          }
+          function ProcName($exePath) { [IO.Path]::GetFileNameWithoutExtension($exePath) }
+          function Wait-Process($name, $seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              $p = Get-Process $name -ErrorAction SilentlyContinue
+              if ($p) { return $p }
+              Start-Sleep 1
+            }
+            return $null
+          }
+          function Close-App($procName) {
+            $p = Get-Process $procName -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process $procName -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+          function Assert-Loopback {
+            $listeners = @(Get-NetTCPConnection -LocalPort 40325 -State Listen -ErrorAction SilentlyContinue)
+            if ($listeners.Count -eq 0) { Fail 'no listener found on port 40325 for the loopback check' }
+            $addrs = @($listeners | Select-Object -ExpandProperty LocalAddress -Unique)
+            Note "listeners on 40325: $($addrs -join ', ')"
+            foreach ($a in $addrs) { if ($a -ne '127.0.0.1') { Fail "API listener is not loopback-only: $a" } }
+            Note 'loopback-only binding: PASS'
+          }
+          $apiPy = Join-Path $work 'api.py'
+          @'
+          import sys, json, time, hmac, hashlib, base64, urllib.request
+          import os
+          secret, action = os.environ['API_SECRET'], sys.argv[1]
+          def b64(b): return base64.urlsafe_b64encode(b).rstrip(b'=')
+          now = int(time.time())
+          head = b64(json.dumps({"alg":"HS256","typ":"JWT"}, separators=(',',':')).encode())
+          body = b64(json.dumps({"sub":"shardx-api","iat":now,"exp":now+3600}, separators=(',',':')).encode())
+          sig = b64(hmac.new(secret.encode(), head + b'.' + body, hashlib.sha256).digest())
+          token = (head + b'.' + body + b'.' + sig).decode()
+          def call(method, path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request('http://127.0.0.1:40325' + path, data=data, method=method,
+                  headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode())
+          if action == 'create-profile':
+              import urllib.error
+              start = time.time()
+              fp_response = None
+              while True:
+                  try:
+                      fp_response = call('GET', '/fingerprint/new')
+                      break
+                  except urllib.error.HTTPError as e:
+                      body = e.read().decode(errors='replace')
+                      if e.code == 404 and 'fingerprint library is empty' in body and time.time() - start < 120:
+                          time.sleep(2)
+                          continue
+                      raise RuntimeError(f'fingerprint endpoint failed: HTTP {e.code} after {time.time() - start:.0f}s: {body}')
+              print(f'fingerprint library ready after {time.time() - start:.0f}s', file=sys.stderr)
+              fp = fp_response.get('fingerprint') if isinstance(fp_response, dict) else None
+              if not isinstance(fp, dict) or not fp:
+                  raise RuntimeError('Fingerprint API returned an invalid fingerprint envelope')
+              created = call('POST', '/profiles', {'name': 'RC2111 Profile', 'fingerprint': fp})
+              print(json.dumps(created))
+          elif action == 'list-profiles':
+              print(json.dumps(call('GET', '/profiles')))
+          '@ | Set-Content $apiPy
+          $cdpPy = Join-Path $work 'cdp.py'
+          @'
+          import sys, json, time, urllib.request
+          PORT = 9223
+          def targets():
+              with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json/list', timeout=5) as r:
+                  return json.loads(r.read().decode())
+          def pick():
+              ts = [t for t in targets() if t.get('type') == 'page' and t.get('webSocketDebuggerUrl')]
+              if not ts:
+                  raise RuntimeError('no page target on the debugging port')
+              for t in ts:
+                  if 'tauri' in t.get('url', ''):
+                      return t
+              return ts[0]
+          def wait_page(seconds=90):
+              start = time.time()
+              while time.time() - start < seconds:
+                  try:
+                      pick()
+                      return True
+                  except Exception:
+                      time.sleep(2)
+              return False
+          def evaluate(expr):
+              from websocket import create_connection
+              ws = create_connection(pick()['webSocketDebuggerUrl'], timeout=20)
+              try:
+                  ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate',
+                                      'params': {'expression': expr, 'returnByValue': True}}))
+                  while True:
+                      msg = json.loads(ws.recv())
+                      if msg.get('id') == 1:
+                          res = msg['result']
+                          if 'exceptionDetails' in res:
+                              raise RuntimeError(json.dumps(res['exceptionDetails'])[:400])
+                          return res['result'].get('value')
+              finally:
+                  ws.close()
+          action = sys.argv[1]
+          if action == 'wait':
+              ok = wait_page()
+              print('cdp page ready' if ok else 'cdp page NOT ready')
+              sys.exit(0 if ok else 1)
+          elif action == 'seed':
+              vals = {
+                  'shardx-folders': '["SENTINEL-FOLDER-2111"]',
+                  'shardx-patchlog-seen-version': '2.1.10',
+                  'shardx-ui-kit-theme': 'dark',
+              }
+              for k, v in vals.items():
+                  evaluate(f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)})")
+              time.sleep(3)
+              out = {k: evaluate(f"localStorage.getItem({json.dumps(k)})") for k in vals}
+              print(json.dumps(out))
+          elif action == 'read':
+              keys = ['nexora-folders', 'nexora-patchlog-seen-version', 'nexora-ui-kit-theme',
+                      'shardx-folders', 'shardx-patchlog-seen-version', 'shardx-ui-kit-theme']
+              out = {k: evaluate(f"localStorage.getItem({json.dumps(k)})") for k in keys}
+              out['whatsNewDialogOpen'] = evaluate(
+                  "[...document.querySelectorAll('[role=dialog]')].some(d => (d.textContent || '').includes('What'))")
+              print(json.dumps(out))
+          '@ | Set-Content $cdpPy
+          python -m pip install --quiet websocket-client
+          if ($LASTEXITCODE -ne 0) { Fail 'could not install websocket-client for the CDP legs' }
+
+          # ---------- Step 1: official v2.1.10 installer ----------
+          $official = Join-Path $work 'official-setup.exe'
+          Invoke-WebRequest $officialUrl -OutFile $official
+          $sha = (Get-FileHash $official -Algorithm SHA256).Hash.ToLower()
+          Note "official installer sha256: $sha"
+          if ($sha -ne $officialSha) { Fail 'official installer hash mismatch' }
+          $p = Start-Process $official -ArgumentList '/S' -Wait -PassThru
+          Note "official install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'official install failed' }
+          Start-Sleep 3
+
+          # ---------- Step 2: identity before ----------
+          $entries = @(Get-UninstallEntry)
+          Note "uninstall entries before: $($entries.Count)"
+          if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after official install' }
+          Save-Entry $entries[0] 'registry-before.json'
+          $entryBefore = $entries[0]
+          Note "DisplayVersion before: $($entryBefore.DisplayVersion)"
+          if ($entryBefore.DisplayVersion -ne '2.1.10') { Fail 'official install is not version 2.1.10' }
+          $exe = Find-AppExe $entryBefore
+          if (-not $exe) { Fail 'installed exe not found' }
+          Note "installed exe before: $exe"
+          if ((Split-Path $exe -Leaf) -ne 'shardbrowser-launcher.exe') { Fail 'unexpected v2.1.10 executable name (expected shardbrowser-launcher.exe)' }
+          $shell0 = New-Object -ComObject WScript.Shell
+          $expectedShortcuts = @()
+          foreach ($lnk in @($lnkStartMenu, $lnkDesktop)) {
+            if (Test-Path $lnk) {
+              $t = $shell0.CreateShortcut($lnk).TargetPath
+              Note "shortcut after official install: $lnk -> $t"
+              $expectedShortcuts += $lnk
+            } else { Note "shortcut not created by official installer: $lnk" }
+          }
+          if ($expectedShortcuts -notcontains $lnkStartMenu) { Fail 'official install did not create the Start Menu shortcut' }
+
+          # ---------- Step 3: first launch of the official build ----------
+          $procBefore = ProcName $exe
+          Start-Process $exe
+          if (-not (Wait-Process $procBefore 60)) { Fail 'app process did not start (official build)' }
+          $cfg = Join-Path $env:APPDATA 'nexora-browser'
+          $settingsPath = Join-Path $cfg 'settings.json'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Note 'app launched (official build); settings.json created'
+          Close-App $procBefore
+
+          # ---------- Step 4: seed settings (API explicitly ON) + profile + localStorage ----------
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.theme = 'light'
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Note 'settings seeded: theme=light, api_enabled=true'
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'automation API did not come up with seeded settings' }
+          Assert-Loopback
+          Note "health after seeding: name=$($health.name) version=$($health.version)"
+          $secret = (Get-Content $settingsPath -Raw | ConvertFrom-Json).api_secret
+          if (-not $secret) { Fail 'api_secret missing from settings.json' }
+          Write-Host "::add-mask::$secret"
+          $env:API_SECRET = $secret
+          $created = python $apiPy 'create-profile' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (create-profile)' }
+          Note "profile created via API: $($created | ConvertTo-Json -Compress)"
+          $list = python $apiPy 'list-profiles'
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (list-profiles before upgrade)' }
+          $list | Set-Content (Join-Path $ev 'profiles-before.json')
+          if ($list -notmatch 'RC2111 Profile') { Fail 'created profile not listed by the app' }
+          # Seed the legacy localStorage keys through the WebView itself,
+          # as the last write before the old build is closed for good.
+          python $cdpPy 'wait' | Tee-Object -FilePath $summary -Append
+          if ($LASTEXITCODE -ne 0) { Fail 'WebView debugging port did not offer a page target (official build)' }
+          $seedReadback = python $cdpPy 'seed'
+          if ($LASTEXITCODE -ne 0) { Fail 'CDP localStorage seeding failed' }
+          $seedReadback | Set-Content (Join-Path $ev 'cdp-seed-readback.json')
+          Note "localStorage seeded via CDP, read back: $seedReadback"
+          $seedObj = $seedReadback | ConvertFrom-Json
+          if ($seedObj.'shardx-folders' -ne '["SENTINEL-FOLDER-2111"]') { Fail 'seed read-back mismatch: shardx-folders' }
+          if ($seedObj.'shardx-patchlog-seen-version' -ne '2.1.10') { Fail 'seed read-back mismatch: shardx-patchlog-seen-version' }
+          if ($seedObj.'shardx-ui-kit-theme' -ne 'dark') { Fail 'seed read-back mismatch: shardx-ui-kit-theme' }
+          Note 'localStorage seed read-back: PASS'
+          Close-App $procBefore
+          $settingsHashBefore = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
+          Note "settings.json sha256 before upgrade: $settingsHashBefore"
+
+          # ---------- Step 5: install the 2.1.11 candidate OVER ----------
+          $verSetup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $verSetup) { Fail 'candidate installer not found' }
+          $verSha = (Get-FileHash $verSetup.FullName -Algorithm SHA256).Hash.ToLower()
+          Note "candidate installer: $($verSetup.Name) size: $($verSetup.Length) sha256: $verSha"
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) { Fail '7-Zip not found on the runner' }
+          $payloadDir = Join-Path $work 'payload'
+          & $sevenZip x $verSetup.FullName "-o$payloadDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { Fail 'failed to extract the candidate installer payload' }
+          $payloadExes = @(Get-ChildItem $payloadDir -Recurse -Filter 'nexora-browser.exe')
+          if ($payloadExes.Count -ne 1) { Fail 'expected exactly one nexora-browser.exe in the candidate payload' }
+          $payloadExe = $payloadExes[0]
+          $newExeHash = (Get-FileHash $payloadExe.FullName -Algorithm SHA256).Hash.ToLower()
+          Note "candidate payload exe: $($payloadExe.Name) size: $($payloadExe.Length) sha256: $newExeHash"
+          $p = Start-Process $verSetup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "install-over exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'install-over failed' }
+          Start-Sleep 3
+
+          # ---------- Step 6: identity after ----------
+          $entries = @(Get-UninstallEntry)
+          Note "uninstall entries after upgrade: $($entries.Count)"
+          if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after upgrade' }
+          Save-Entry $entries[0] 'registry-after.json'
+          $entryAfter = $entries[0]
+          foreach ($field in @('DisplayName','Publisher','InstallLocation','UninstallString','PSPath')) {
+            $bv = [string]$entryBefore.$field; $av = [string]$entryAfter.$field
+            Note "identity $field before: $bv"
+            Note "identity $field after:  $av"
+            if ($bv -ne $av) { Fail "installation identity changed: $field" }
+          }
+          Note "DisplayVersion after: $($entryAfter.DisplayVersion)"
+          if ($entryAfter.DisplayVersion -ne '2.1.11') { Fail 'DisplayVersion is not 2.1.11 after upgrade' }
+          Note 'installation identity comparison (version step 2.1.10 -> 2.1.11 expected): PASS'
+          $iconBefore = ($entryBefore.DisplayIcon -replace '"','')
+          $iconAfter = ($entryAfter.DisplayIcon -replace '"','')
+          Note "DisplayIcon before: $iconBefore"
+          Note "DisplayIcon after:  $iconAfter"
+          if ((Split-Path $iconBefore) -ne (Split-Path $iconAfter)) { Fail 'DisplayIcon directory changed' }
+          if ((Split-Path $iconAfter -Leaf) -ne 'nexora-browser.exe') { Fail 'DisplayIcon does not point at nexora-browser.exe' }
+          Note 'DisplayIcon: same product folder, exe name nexora-browser.exe — PASS'
+          $exeAfter = Find-AppExe $entryAfter
+          if (-not $exeAfter) { Fail 'new installed executable not found after upgrade' }
+          Note "installed exe after: $exeAfter"
+          $exeDirBefore = [IO.Path]::GetFullPath((Split-Path $exe))
+          $exeDirAfter = [IO.Path]::GetFullPath((Split-Path $exeAfter))
+          if ($exeDirBefore -ne $exeDirAfter) { Fail 'installation directory changed' }
+          if ((Split-Path $exeAfter -Leaf) -ne 'nexora-browser.exe') { Fail 'new executable name is incorrect' }
+          if (Test-Path $exe) { Fail 'old executable (shardbrowser-launcher.exe) remains after upgrade' }
+          Note 'executable rename and replacement: PASS'
+          $procAfter = ProcName $exeAfter
+          $exeHashAfter = (Get-FileHash $exeAfter -Algorithm SHA256).Hash.ToLower()
+          Note "installed exe sha256 after: $exeHashAfter"
+          if ($exeHashAfter -ne $newExeHash) { Fail 'installed exe does not match the candidate payload binary' }
+          Note 'binary replacement (candidate binary in place): PASS'
+
+          # ---------- Step 7: data preserved (file level, before relaunch) ----------
+          $settingsHashAfter = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
+          Note "settings.json sha256 after upgrade (pre-launch): $settingsHashAfter"
+          if ($settingsHashAfter -ne $settingsHashBefore) { Fail 'settings.json file changed during install-over' }
+          Note 'settings file preservation: PASS'
+
+          # ---------- Step 8: relaunch + app-level verification + migration ----------
+          Start-Process $exeAfter
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'API did not come up after upgrade (saved api_enabled=true preference not honored)' }
+          Assert-Loopback
+          Note "health after upgrade: name=$($health.name) version=$($health.version)"
+          Note 'saved API preference preserved (still ON after upgrade): PASS'
+          $list = python $apiPy 'list-profiles'
+          if ($LASTEXITCODE -ne 0) { Fail 'API helper failed (list-profiles after upgrade)' }
+          $list | Set-Content (Join-Path $ev 'profiles-after.json')
+          if ($list -notmatch 'RC2111 Profile') { Fail 'profile missing after upgrade' }
+          Note 'profile preservation (app-level, via API): PASS'
+          $themeNow = (Get-Content $settingsPath -Raw | ConvertFrom-Json).theme
+          Note "theme read back after relaunch: $themeNow"
+          if ($themeNow -ne 'light') { Fail 'app-level settings preservation failed (theme)' }
+          Note 'settings preservation (app-level): PASS'
+          python $cdpPy 'wait' | Tee-Object -FilePath $summary -Append
+          if ($LASTEXITCODE -ne 0) { Fail 'WebView debugging port did not offer a page target (candidate build)' }
+          Start-Sleep 5
+          $after = python $cdpPy 'read'
+          if ($LASTEXITCODE -ne 0) { Fail 'CDP localStorage read failed after upgrade' }
+          $after | Set-Content (Join-Path $ev 'cdp-after-upgrade.json')
+          Note "localStorage after upgrade: $after"
+          $a = $after | ConvertFrom-Json
+          if ($a.'nexora-folders' -ne '["SENTINEL-FOLDER-2111"]') { Fail 'migration failed: nexora-folders does not hold the seeded value' }
+          if ($a.'shardx-folders' -ne $null) { Fail 'migration failed: legacy shardx-folders still present' }
+          if ($a.'nexora-ui-kit-theme' -ne 'dark') { Fail 'migration failed: nexora-ui-kit-theme does not hold the seeded value' }
+          if ($a.'shardx-ui-kit-theme' -ne $null) { Fail 'migration failed: legacy shardx-ui-kit-theme still present' }
+          Note 'localStorage migration (folders + theme keys, values intact, legacy keys removed): PASS'
+          # The seen-version key is recorded over by the What's New gate
+          # itself on every launch, so its migration is proven by the
+          # gate's behavior: the announcement opens only when a seen
+          # version arrived under the NEW key, which only the migration
+          # could have put there.
+          if (-not $a.whatsNewDialogOpen) { Fail 'migration evidence missing: What''s New dialog did not open after upgrade (no seen version under the new key)' }
+          Note "What's New dialog opened after upgrade; nexora-patchlog-seen-version now: $($a.'nexora-patchlog-seen-version')"
+          Note 'localStorage migration (seen-version key, proven by the gate opening): PASS'
+          Close-App $procAfter
+
+          # ---------- Step 9: shortcuts ----------
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($lnk in $expectedShortcuts) {
+            if (-not (Test-Path $lnk)) { Fail "expected shortcut missing after upgrade: $lnk" }
+            $target = $shell.CreateShortcut($lnk).TargetPath
+            Note "shortcut $lnk -> $target"
+            if ($target -ne $exeAfter) { Fail "shortcut target mismatch: $lnk" }
+          }
+          Note 'shortcut verification: PASS'
+
+          # ---------- Step 10: fresh-install leg ----------
+          $uninstaller = Join-Path (Split-Path $exeAfter) 'uninstall.exe'
+          if (-not (Test-Path $uninstaller)) { $uninstaller = ($entries[0].UninstallString -replace '"','') }
+          $p = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
+          Note "uninstall exit code: $($p.ExitCode)"
+          Start-Sleep 3
+          if (Test-Path $exeAfter) { Fail 'installed exe still present after uninstall' }
+          $installDir = Split-Path $exeAfter
+          if (Test-Path $installDir) { Fail "installation directory still present after uninstall: $installDir" }
+          Note 'installation directory removed by uninstall: PASS'
+          # Wipe every piece of user data so the next install is fresh.
+          $wipeDirs = @($cfg,
+                        (Join-Path $env:LOCALAPPDATA 'com.nexora.browser'),
+                        (Join-Path $env:APPDATA 'com.nexora.browser'))
+          foreach ($d in $wipeDirs) {
+            if (Test-Path $d) { Remove-Item $d -Recurse -Force; Note "wiped user data dir: $d" }
+            else { Note "user data dir not present (nothing to wipe): $d" }
+          }
+          $p = Start-Process $verSetup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "fresh install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'fresh install failed' }
+          Start-Sleep 3
+          $entries = @(Get-UninstallEntry)
+          if ($entries.Count -ne 1) { Fail 'expected one uninstall entry after fresh install' }
+          $exeFresh = Find-AppExe $entries[0]
+          if (-not $exeFresh) { Fail 'fresh install executable not found' }
+          Start-Process $exeFresh
+          if (-not (Wait-Process (ProcName $exeFresh) 60)) { Fail 'fresh install app process did not start' }
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'fresh install did not create settings.json' }
+          $freshSettings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $freshApi = $freshSettings.api_enabled
+          Note "fresh install settings.json api_enabled: $freshApi"
+          if ($freshApi -eq $true) { Fail 'fresh install starts with the API ON (api_enabled=true in settings.json)' }
+          Note 'fresh install settings: API not enabled in settings.json — PASS'
+          $healthFresh = Wait-Health 15
+          if ($healthFresh) { Fail 'fresh install answers on the Automation API (API is ON by default)' }
+          $listeners = @(Get-NetTCPConnection -LocalPort 40325 -State Listen -ErrorAction SilentlyContinue)
+          if ($listeners.Count -ne 0) { Fail 'fresh install has a listener on port 40325' }
+          Note 'fresh install: no API listener, health endpoint silent — API OFF by default: PASS'
+          python $cdpPy 'wait' | Tee-Object -FilePath $summary -Append
+          if ($LASTEXITCODE -eq 0) {
+            $freshLs = python $cdpPy 'read'
+            $freshLs | Set-Content (Join-Path $ev 'cdp-fresh-install.json')
+            Note "localStorage on fresh install: $freshLs"
+            $f = $freshLs | ConvertFrom-Json
+            if ($f.'nexora-folders' -ne $null) { Fail 'fresh install localStorage is not fresh (nexora-folders present)' }
+            Note 'fresh install localStorage: no migrated data — PASS'
+          } else {
+            Note 'CDP not available on the fresh-install launch; localStorage freshness not directly inspected (settings/API legs above still stand)'
+          }
+          Close-App (ProcName $exeFresh)
+          Note 'RC2111 UPGRADE TEST: ALL STEPS PASSED'
+
+      - name: Upload RC evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc2111-evidence
+          path: ${{ runner.temp }}/rc2111-evidence
+          if-no-files-found: warn

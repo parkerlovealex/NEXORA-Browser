@@ -38,10 +38,16 @@ jobs:
 
       - name: Verify checked-out commit
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
         run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
           actual=$(git rev-parse HEAD)
           echo "checked out: $actual"
-          if [ "$actual" != "${{ inputs.commit_sha }}" ]; then
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
             echo "::error::checkout is not the approved commit"
             exit 1
           fi
@@ -98,6 +104,9 @@ jobs:
           $officialSha = '92e3b1e4ef312ef31e4a9428659d96e15369e25fdbd80768b4ca7b3dbf5c7b18'
           $work = Join-Path $env:RUNNER_TEMP 'gate-d'
           New-Item -ItemType Directory -Force $work | Out-Null
+          $rawExe = 'src-tauri/target/x86_64-pc-windows-msvc/release/nexora-browser.exe'
+          $lnkStartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NEXORA Browser.lnk'
+          $lnkDesktop = Join-Path $env:USERPROFILE 'Desktop\NEXORA Browser.lnk'
 
           # ---------- helpers ----------
           function Get-UninstallEntry {
@@ -108,7 +117,7 @@ jobs:
               Where-Object { $_.DisplayName -eq 'NEXORA Browser' }
           }
           function Save-Entry($entry, $name) {
-            $entry | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString, DisplayIcon, InstallLocation |
+            $entry | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString, DisplayIcon, InstallLocation, PSPath |
               ConvertTo-Json | Set-Content (Join-Path $ev $name)
           }
           function Find-AppExe($entry) {
@@ -194,10 +203,23 @@ jobs:
           Note "uninstall entries before: $($entries.Count)"
           if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after official install' }
           Save-Entry $entries[0] 'registry-before.json'
-          $exe = Find-AppExe $entries[0]
+          $entryBefore = $entries[0]
+          $exe = Find-AppExe $entryBefore
           if (-not $exe) { Fail 'installed exe not found' }
           Note "installed exe before: $exe"
-          Copy-Item $exe (Join-Path $ev 'exe-before.marker') -ErrorAction SilentlyContinue
+          $exeHashBefore = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          Note "installed exe sha256 before: $exeHashBefore"
+          # The official install defines the expected shortcut set.
+          $shell0 = New-Object -ComObject WScript.Shell
+          $expectedShortcuts = @()
+          foreach ($lnk in @($lnkStartMenu, $lnkDesktop)) {
+            if (Test-Path $lnk) {
+              $t = $shell0.CreateShortcut($lnk).TargetPath
+              Note "shortcut after official install: $lnk -> $t"
+              $expectedShortcuts += $lnk
+            } else { Note "shortcut not created by official installer: $lnk" }
+          }
+          if ($expectedShortcuts -notcontains $lnkStartMenu) { Fail 'official install did not create the Start Menu shortcut' }
 
           # ---------- Step 3: first launch ----------
           Start-Process $exe
@@ -242,6 +264,9 @@ jobs:
           if (-not $verSetup) { Fail 'verification installer not found' }
           $verSha = (Get-FileHash $verSetup.FullName -Algorithm SHA256).Hash.ToLower()
           Note "verification installer: $($verSetup.Name) sha256: $verSha"
+          if (-not (Test-Path $rawExe)) { Fail 'raw binary nexora-browser.exe not produced by the build' }
+          $newExeHash = (Get-FileHash $rawExe -Algorithm SHA256).Hash.ToLower()
+          Note "newly built binary sha256: $newExeHash"
           $p = Start-Process $verSetup.FullName -ArgumentList '/S' -Wait -PassThru
           Note "install-over exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { Fail 'install-over was rejected (same-version limitation) — stopping per Gate D condition C' }
@@ -252,9 +277,22 @@ jobs:
           Note "uninstall entries after upgrade: $($entries.Count)"
           if ($entries.Count -ne 1) { Fail 'expected exactly one uninstall entry after upgrade' }
           Save-Entry $entries[0] 'registry-after.json'
-          $exeAfter = Find-AppExe $entries[0]
+          $entryAfter = $entries[0]
+          foreach ($field in @('DisplayName','Publisher','DisplayVersion','InstallLocation','DisplayIcon','UninstallString','PSPath')) {
+            $bv = [string]$entryBefore.$field; $av = [string]$entryAfter.$field
+            Note "identity $field before: $bv"
+            Note "identity $field after:  $av"
+            if ($bv -ne $av) { Fail "installation identity changed: $field" }
+          }
+          Note 'installation identity comparison: PASS'
+          $exeAfter = Find-AppExe $entryAfter
           Note "installed exe after: $exeAfter"
           if ($exeAfter -ne $exe) { Fail 'installed exe path changed' }
+          $exeHashAfter = (Get-FileHash $exeAfter -Algorithm SHA256).Hash.ToLower()
+          Note "installed exe sha256 after: $exeHashAfter"
+          if ($exeHashAfter -ne $newExeHash) { Fail 'installed exe does not match the newly built binary' }
+          if ($exeHashAfter -eq $exeHashBefore) { Fail 'installed exe was not replaced (hash unchanged)' }
+          Note 'binary replacement (new binary in place, old binary gone): PASS'
 
           # ---------- Step 7: data preserved (file level, before relaunch) ----------
           $settingsHashAfter = (Get-FileHash $settingsPath -Algorithm SHA256).Hash.ToLower()
@@ -277,24 +315,19 @@ jobs:
           if ($themeNow -ne 'light') { Fail 'app-level settings preservation failed (theme)' }
           Note 'settings preservation (app-level): PASS'
 
-          # ---------- Step 9: shortcuts ----------
+          # ---------- Step 9: shortcuts (the official install's set is required) ----------
           $shell = New-Object -ComObject WScript.Shell
-          $lnks = @(
-            (Join-Path $env:USERPROFILE 'Desktop\NEXORA Browser.lnk'),
-            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NEXORA Browser.lnk')
-          )
-          foreach ($lnk in $lnks) {
-            if (Test-Path $lnk) {
-              $target = $shell.CreateShortcut($lnk).TargetPath
-              Note "shortcut $lnk -> $target"
-              if ($target -ne $exeAfter) { Fail "shortcut target mismatch: $lnk" }
-            } else { Note "shortcut not present (skipped, not failed): $lnk" }
+          foreach ($lnk in $expectedShortcuts) {
+            if (-not (Test-Path $lnk)) { Fail "expected shortcut missing after upgrade: $lnk" }
+            $target = $shell.CreateShortcut($lnk).TargetPath
+            Note "shortcut $lnk -> $target"
+            if ($target -ne $exeAfter) { Fail "shortcut target mismatch: $lnk" }
           }
+          Note 'shortcut verification: PASS'
 
           # ---------- Step 10: portable (raw renamed binary) ----------
           Close-App
-          $portable = 'src-tauri/target/x86_64-pc-windows-msvc/release/nexora-browser.exe'
-          if (-not (Test-Path $portable)) { Fail 'raw binary nexora-browser.exe not produced by the build' }
+          $portable = $rawExe
           Note "raw binary present: $portable"
           Start-Process (Resolve-Path $portable)
           if (-not (Wait-Process 'nexora-browser' 60)) { Fail 'portable process did not start' }
@@ -312,6 +345,9 @@ jobs:
           Note "uninstall exit code: $($p.ExitCode)"
           Start-Sleep 3
           if (Test-Path $exeAfter) { Fail 'installed exe still present after uninstall' }
+          $installDir = Split-Path $exeAfter
+          if (Test-Path $installDir) { Fail "installation directory still present after uninstall: $installDir" }
+          Note 'installation directory removed by uninstall: PASS'
           $entries = @(Get-UninstallEntry)
           Note "uninstall entries after uninstall: $($entries.Count)"
           if ($entries.Count -ne 0) { Fail 'uninstall entry remained after uninstall' }

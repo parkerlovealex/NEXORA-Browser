@@ -364,7 +364,13 @@ async fn request_with(
         .await
         .map_err(|e| NmError::new(NmErrorKind::Transport, format!("could not reach NodeMaven: {e}")))?;
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
     if status.is_redirection() {
+        log_response_shape(method.as_str(), path, status.as_u16(), content_type.as_deref(), None);
         let mut err = NmError::new(
             NmErrorKind::Redirect,
             "NodeMaven answered with a redirect, which authenticated requests never follow",
@@ -373,6 +379,7 @@ async fn request_with(
         return Err(err);
     }
     let text = resp.text().await.unwrap_or_default();
+    log_response_shape(method.as_str(), path, status.as_u16(), content_type.as_deref(), Some(&text));
     if !status.is_success() {
         return Err(map_error_response(status.as_u16(), &text));
     }
@@ -387,6 +394,127 @@ async fn request_with(
     })?;
     mask_proxy_passwords(&mut value);
     Ok(value)
+}
+
+// ---- DIAGNOSTIC BUILD ONLY: response-shape logging ----
+//
+// This build exists to identify which real NodeMaven response shape
+// crashes the section's render. It appends one line per answered
+// request to `nodemaven-shapes.log` in the app's config dir. A line
+// carries only the route pattern (identifier segments replaced by
+// `{id}`), the HTTP status, the content type, the body's top-level
+// JSON type and — for objects — its top-level key NAMES, sorted. For
+// `/account/` it additionally records whether `subscription` and
+// `restrictions` are missing, null, or their actual JSON kind. It
+// never records a value: no key material, no usernames, no addresses,
+// no response content of any kind. Best-effort throughout: every
+// failure is ignored and the request path is unaffected. The file is
+// never transmitted anywhere; it leaves the machine only if the
+// owner sends it.
+
+/// The route with every non-literal segment replaced by `{id}`, so
+/// no account identifier (a sub-user id, a key id, a notification id)
+/// can appear in the log.
+fn route_pattern(path: &str) -> String {
+    const LITERALS: &[&str] = &[
+        "account", "all-doc", "api-keys", "balance", "cities", "countries", "data", "domains",
+        "event-types", "ip", "isps", "llm", "location", "locations", "me", "notifications",
+        "proxy-capabilities", "proxy-checks", "regions", "requests", "reset", "results",
+        "revoke-all", "rotate-secret", "statistics", "sub-users", "submit", "upsert", "usage",
+        "users", "webhooks", "whitelist",
+    ];
+    path.split('/')
+        .map(|seg| {
+            if seg.is_empty() || LITERALS.contains(&seg) {
+                seg.to_string()
+            } else {
+                "{id}".to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The top-level JSON kind of a value, plus its sorted key names
+/// when it is an object.
+fn shape_of(value: &Value) -> (&'static str, Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<String> = map.keys().cloned().collect();
+            keys.sort();
+            ("object", keys)
+        }
+        Value::Array(_) => ("array", Vec::new()),
+        Value::String(_) => ("string", Vec::new()),
+        Value::Number(_) => ("number", Vec::new()),
+        Value::Bool(_) => ("bool", Vec::new()),
+        Value::Null => ("null", Vec::new()),
+    }
+}
+
+/// One field's presence and kind, without its value: "missing",
+/// "null", "object", "array", or "other:<kind>".
+fn field_shape(map: &Map<String, Value>, name: &str) -> String {
+    match map.get(name) {
+        None => "missing".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Object(_)) => "object".to_string(),
+        Some(Value::Array(_)) => "array".to_string(),
+        Some(other) => format!("other:{}", shape_of(other).0),
+    }
+}
+
+fn log_response_shape(
+    method: &str,
+    path: &str,
+    status: u16,
+    content_type: Option<&str>,
+    body: Option<&str>,
+) {
+    let (ty, keys, account_extra) = match body {
+        None => ("redirect", Vec::new(), String::new()),
+        Some(text) if text.trim().is_empty() => ("empty", Vec::new(), String::new()),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(value) => {
+                let (ty, keys) = shape_of(&value);
+                let extra = if path == "/account/" {
+                    match &value {
+                        Value::Object(map) => format!(
+                            " subscription={} restrictions={}",
+                            field_shape(map, "subscription"),
+                            field_shape(map, "restrictions")
+                        ),
+                        _ => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
+                (ty, keys, extra)
+            }
+            Err(_) => ("non-json", Vec::new(), String::new()),
+        },
+    };
+    let keys_part = if keys.is_empty() { "-".to_string() } else { keys.join(",") };
+    let line = format!(
+        "{} {} status={} content_type={} type={} keys={}{}\n",
+        method,
+        route_pattern(path),
+        status,
+        content_type.unwrap_or("-"),
+        ty,
+        keys_part,
+        account_extra
+    );
+    let Some(dir) = dirs::config_dir().map(|d| d.join("nexora-browser")) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("nodemaven-shapes.log"))
+    {
+        use std::io::Write as _;
+        let _ = f.write_all(line.as_bytes());
+    }
 }
 
 /// Maps an error response onto the typed error, per the OpenAPI

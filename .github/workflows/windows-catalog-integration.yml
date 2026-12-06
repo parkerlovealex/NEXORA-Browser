@@ -140,7 +140,7 @@ jobs:
           function Bad($msg) { Write-Host "::error::$msg"; $script:fail = $true }
 
           $pub = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
-          if ($pub -ne 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVGRTg4NjY0RUQ3RDhEQ0YKUldRRk44dzZ3cWlhZUxhajdLZ2h3d096bWhmRzl6cUVHcHByRDZIdXRndGxob0FwWnJvS3F3K3MK') {
+          if ($pub -ne 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVGRTg4NjY0RUQ3RDhEQ0YKUldUUGpYM3RaSWJvWHhpVjNvVmZQWk5zaDZZT0lLZ2Y3MEQ5NGZzcjdtZDlkNitFa0pKd0lBejYK') {
             Bad 'tauri.conf.json updater pubkey is not the production NEXORA key'
           }
           $manifestPath = 'src-tauri/resources/catalog/2026.11.28.3/manifest.json'

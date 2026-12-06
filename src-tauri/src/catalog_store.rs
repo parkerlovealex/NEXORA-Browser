@@ -540,6 +540,7 @@ fn validate_grouped_impl(
 /// object must carry exactly `meta` and `devices`; records are
 /// consumed one at a time, so memory stays bounded by one record.
 fn grouped_structure<R: Read>(reader: &mut R, expected_schema_version: u64) -> Result<u64, ()> {
+    use serde::Deserializer as _;
     let mut de = serde_json::Deserializer::from_reader(reader);
     let count = de
         .deserialize_map(GroupedDocVisitor { expected_schema_version })

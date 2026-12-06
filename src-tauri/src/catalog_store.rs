@@ -658,9 +658,78 @@ fn check_grouped_meta(meta: &serde_json::Value, expected_schema_version: u64) ->
     Some(total)
 }
 
+/// A provenance URL as the dataset's sources carry it: an
+/// http(s) string with a non-empty host and no whitespace.
+fn valid_provenance_url(value: &serde_json::Value) -> bool {
+    let Some(s) = value.as_str() else {
+        return false;
+    };
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let host_len = rest
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(rest.len());
+    host_len > 0
+}
+
+/// A valid ISO calendar date (YYYY-MM-DD) with real month/day
+/// ranges, leap years included.
+fn valid_release_date(value: &serde_json::Value) -> bool {
+    if value.is_null() {
+        return true;
+    }
+    let Some(s) = value.as_str() else {
+        return false;
+    };
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |lo: usize, hi: usize| -> Option<u32> {
+        let mut n: u32 = 0;
+        for &c in &b[lo..hi] {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            n = n * 10 + u32::from(c - b'0');
+        }
+        Some(n)
+    };
+    let (Some(year), Some(month), Some(day)) = (num(0, 4), num(5, 7), num(8, 10)) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
 /// One device record's binding invariants, exactly as the real
 /// document uses them: the nine fields, their types, the tier, and
 /// a non-empty unique slug (returned for the uniqueness check).
+/// The inner shapes of `os`, `sources` and `release_date` follow
+/// the dataset's own schema (database/SCHEMA.md): `os` carries
+/// {family, version, codename, go_edition, raw} with `family` from
+/// the schema's controlled vocabulary; `sources` entries are
+/// provenance objects {name, url, urls} (never plain strings) and
+/// at least one entry per record must carry a provenance URL — a
+/// name-only entry (e.g. a LineageOS lineage note) is valid only
+/// alongside one; `release_date` is an ISO calendar date or null.
 fn check_grouped_record(record: &serde_json::Value) -> Option<String> {
     let obj = record.as_object()?;
     const KEYS: [&str; 9] = [
@@ -691,7 +760,7 @@ fn check_grouped_record(record: &serde_json::Value) -> Option<String> {
     if slug.is_empty() {
         return None;
     }
-    if !obj.get("release_date")?.is_string() {
+    if !valid_release_date(obj.get("release_date")?) {
         return None;
     }
     if !obj.get("hardware")?.is_object() {
@@ -700,25 +769,87 @@ fn check_grouped_record(record: &serde_json::Value) -> Option<String> {
     if obj.get("tier")?.as_str()? != GROUPED_INDEX_TIER {
         return None;
     }
+    // Sources: a non-empty array of provenance OBJECTS only (plain
+    // strings are not accepted). Each entry is {name, url, urls}
+    // with no other keys and a non-empty name; `url`/`urls`, when
+    // present, must carry valid provenance URLs. At least one
+    // entry in the record must carry a provenance URL.
     let sources = obj.get("sources")?.as_array()?;
-    if sources.is_empty() || !sources.iter().all(|s| s.is_string()) {
+    if sources.is_empty() {
         return None;
     }
+    let mut record_has_url = false;
+    for entry in sources {
+        let entry = entry.as_object()?;
+        if entry.is_empty() {
+            return None;
+        }
+        if !entry
+            .keys()
+            .all(|k| k == "name" || k == "url" || k == "urls")
+        {
+            return None;
+        }
+        let name = entry.get("name")?.as_str()?;
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(url) = entry.get("url") {
+            if !valid_provenance_url(url) {
+                return None;
+            }
+            record_has_url = true;
+        }
+        if let Some(urls) = entry.get("urls") {
+            let urls = urls.as_array()?;
+            if urls.is_empty() || !urls.iter().all(valid_provenance_url) {
+                return None;
+            }
+            record_has_url = true;
+        }
+    }
+    if !record_has_url {
+        return None;
+    }
+    // OS: exactly the documented key set; `family` is required and
+    // must come from the schema's controlled vocabulary (SCHEMA
+    // rule 9). The remaining fields follow their documented
+    // types/nullability: version/codename/raw are strings or null
+    // (never empty placeholders), go_edition is a boolean or null.
+    // There is no `os.name` in the schema; it is never required.
+    const OS_KEYS: [&str; 5] = ["family", "version", "codename", "go_edition", "raw"];
+    const OS_FAMILIES: [&str; 8] = [
+        "Android",
+        "iOS",
+        "HarmonyOS",
+        "Feature phone",
+        "Windows Mobile",
+        "Symbian",
+        "BlackBerry OS",
+        "Unknown",
+    ];
     let os = obj.get("os")?.as_object()?;
-    if !os
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(|s| !s.is_empty())
-        .unwrap_or(false)
-    {
+    if !os.keys().all(|k| OS_KEYS.contains(&k.as_str())) {
         return None;
     }
-    if !os.keys().all(|k| k == "name" || k == "version") {
+    let family = os.get("family")?.as_str()?;
+    if !OS_FAMILIES.contains(&family) {
         return None;
     }
-    match os.get("version") {
+    for key in ["version", "codename", "raw"] {
+        match os.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(v) => {
+                let s = v.as_str()?;
+                if s.is_empty() {
+                    return None;
+                }
+            }
+        }
+    }
+    match os.get("go_edition") {
         None | Some(serde_json::Value::Null) => {}
-        Some(v) if v.is_string() => {}
+        Some(v) if v.is_boolean() => {}
         Some(_) => return None,
     }
     Some(slug.to_string())
@@ -1337,7 +1468,7 @@ mod tests {
                 s.push(',');
             }
             s.push_str(&format!(
-                "{{\"brand\":\"samsung\",\"brand_display\":\"Samsung\",\"hardware\":{{\"codename\":\"x\"}},\"name\":\"Fixture {slug}\",\"os\":{{\"name\":\"Android\",\"version\":\"14\"}},\"release_date\":\"2024-01-01\",\"slug\":\"{slug}\",\"sources\":[\"fixture\"],\"tier\":\"{tier}\"}}"
+                "{{\"brand\":\"samsung\",\"brand_display\":\"Samsung\",\"hardware\":{{\"codename\":\"x\"}},\"name\":\"Fixture {slug}\",\"os\":{{\"family\":\"Android\",\"version\":\"14\",\"codename\":null,\"go_edition\":null,\"raw\":\"Google Android 14\"}},\"release_date\":\"2024-01-01\",\"slug\":\"{slug}\",\"sources\":[{{\"name\":\"techapi\",\"url\":\"https://example.com/devices/{slug}\",\"urls\":[\"https://example.com/devices/{slug}\"]}}],\"tier\":\"{tier}\"}}"
             ));
         }
         s.push_str("]}");
@@ -1425,6 +1556,120 @@ mod tests {
         assert!(validate_grouped_impl(&root, "snapshots", "2026.12.15.1", bytes.len() as u64, &sha256_hex(&bytes), 2)
             .unwrap()
             .is_none());
+    }
+
+    /* ---- Corrected grouped schema contract (Stage 1 amendment) ---- */
+
+    const GOOD_OS: &str = "{\"family\":\"Android\",\"version\":\"14\",\"codename\":null,\"go_edition\":null,\"raw\":\"Google Android 14\"}";
+    const GOOD_SOURCES: &str = "[{\"name\":\"techapi\",\"url\":\"https://example.com/devices/a-1\",\"urls\":[\"https://example.com/devices/a-1\"]}]";
+
+    fn grouped_doc_raw(record: &str) -> Vec<u8> {
+        format!(
+            "{{\"meta\":{{\"artifact\":\"nexora-standard-device-database\",\"version\":1,\"total_devices\":1}},\"devices\":[{record}]}}"
+        )
+        .into_bytes()
+    }
+
+    fn fixture_record(os: &str, release_date: &str, sources: &str) -> String {
+        format!(
+            "{{\"brand\":\"samsung\",\"brand_display\":\"Samsung\",\"hardware\":{{}},\"name\":\"Fixture a-1\",\"os\":{os},\"release_date\":{release_date},\"slug\":\"a-1\",\"sources\":{sources},\"tier\":\"grouped-index\"}}"
+        )
+    }
+
+    #[test]
+    fn grouped_validation_accepts_the_documented_shapes() {
+        let cases: Vec<String> = vec![
+            // Baseline real shape.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", GOOD_SOURCES),
+            // release_date may be null (398 real records carry null).
+            fixture_record(GOOD_OS, "null", GOOD_SOURCES),
+            // Leap day is a real calendar date.
+            fixture_record(GOOD_OS, "\"2024-02-29\"", GOOD_SOURCES),
+            // A name-only secondary entry (the real file's LineageOS
+            // lineage notes) is valid alongside a URL-bearing entry.
+            fixture_record(
+                GOOD_OS,
+                "\"2024-01-01\"",
+                "[{\"name\":\"techapi\",\"url\":\"https://example.com/devices/a-1\"},{\"name\":\"lineageos\"}]",
+            ),
+            // Documented nullability: version/codename null,
+            // go_edition true.
+            fixture_record(
+                "{\"family\":\"Android\",\"version\":null,\"codename\":\"Upside Down Cake\",\"go_edition\":true,\"raw\":\"Google Android\"}",
+                "\"2024-01-01\"",
+                GOOD_SOURCES,
+            ),
+        ];
+        for (i, record) in cases.iter().enumerate() {
+            let root = temp_root(&format!("grouped-shape-ok-{i}"));
+            let bytes = grouped_doc_raw(record);
+            write_grouped(&root, &bytes);
+            assert!(
+                validate_fixture(&root, &bytes).is_some(),
+                "documented shape case {i} must attest"
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_validation_rejects_corrected_schema_deviations() {
+        // Each case passes its OWN size+hash, so only the record
+        // contract can reject it.
+        let cases: Vec<String> = vec![
+            // Missing source URL: no entry carries a provenance URL.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\"}]"),
+            // Empty source name.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"\",\"url\":\"https://example.com/x\"}]"),
+            // Unexpected source property.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"url\":\"https://example.com/x\",\"extra\":1}]"),
+            // Plain-string source entry: objects only.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[\"techapi\"]"),
+            // Empty source object.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{}]"),
+            // Empty URL string.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"url\":\"\"}]"),
+            // Non-URL string in `url`.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"url\":\"not a url\"}]"),
+            // Empty `urls` array.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"urls\":[]}]"),
+            // Non-string element in `urls`.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"urls\":[\"https://example.com/x\",5]}]"),
+            // Sources not an array at all (malformed record).
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "{\"name\":\"techapi\"}"),
+            // Invalid OS family (outside the schema vocabulary).
+            fixture_record("{\"family\":\"BeOS\",\"version\":null,\"codename\":null,\"go_edition\":null,\"raw\":\"BeOS\"}", "\"2024-01-01\"", GOOD_SOURCES),
+            // Empty OS family.
+            fixture_record("{\"family\":\"\",\"version\":null,\"codename\":null,\"go_edition\":null,\"raw\":\"x\"}", "\"2024-01-01\"", GOOD_SOURCES),
+            // OS family missing entirely.
+            fixture_record("{\"version\":\"14\"}", "\"2024-01-01\"", GOOD_SOURCES),
+            // Unexpected OS property (the old assumed `name` key).
+            fixture_record("{\"family\":\"Android\",\"name\":\"Android\",\"version\":\"14\"}", "\"2024-01-01\"", GOOD_SOURCES),
+            // OS version with the wrong type.
+            fixture_record("{\"family\":\"Android\",\"version\":14}", "\"2024-01-01\"", GOOD_SOURCES),
+            // go_edition with the wrong type.
+            fixture_record("{\"family\":\"Android\",\"go_edition\":\"yes\"}", "\"2024-01-01\"", GOOD_SOURCES),
+            // Invalid calendar date.
+            fixture_record(GOOD_OS, "\"2024-02-30\"", GOOD_SOURCES),
+            // Feb 29 on a non-leap year.
+            fixture_record(GOOD_OS, "\"2023-02-29\"", GOOD_SOURCES),
+            // Arbitrary text as release_date.
+            fixture_record(GOOD_OS, "\"not-a-date\"", GOOD_SOURCES),
+            // Empty string as release_date.
+            fixture_record(GOOD_OS, "\"\"", GOOD_SOURCES),
+            // release_date with the wrong type.
+            fixture_record(GOOD_OS, "20240101", GOOD_SOURCES),
+            // release_date in a non-ISO shape.
+            fixture_record(GOOD_OS, "\"2024-1-1\"", GOOD_SOURCES),
+        ];
+        for (i, record) in cases.iter().enumerate() {
+            let root = temp_root(&format!("grouped-shape-bad-{i}"));
+            let bytes = grouped_doc_raw(&record);
+            write_grouped(&root, &bytes);
+            assert!(
+                validate_fixture(&root, &bytes).is_none(),
+                "deviation case {i} must not attest"
+            );
+        }
     }
 
     #[test]

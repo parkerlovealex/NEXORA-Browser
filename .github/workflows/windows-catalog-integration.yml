@@ -49,7 +49,7 @@ jobs:
   catalog-integration:
     name: installed-app catalog integration (5 to 6 and back)
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - name: Checkout the approved commit
         uses: actions/checkout@v4
@@ -356,51 +356,54 @@ jobs:
             Note "state dumped: $label"
           }
 
-          function Dismiss-Onboarding($budgetSeconds) {
-            # The first-run wizard is its own window ('Welcome to
-            # NEXORA Browser', 3 screens) with real UIA buttons; while
-            # it is up, the main window exposes almost nothing to UIA.
-            # Search lessons from this rig's first runs: the wizard
-            # is an owned window - a desktop-root name search misses
-            # it (v3), and a descendants-only search from the app
-            # root misses it when the process main-window handle IS
-            # the wizard (v4). So: enumerate the desktop's top-level
-            # windows, keep this app's, and search each one's whole
-            # SUBTREE (root included); fall back to the app root's
-            # subtree.
-            function Find-Wizard {
-              $desk = $AE::RootElement
-              $wins = @($desk.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
-              foreach ($w in $wins) {
-                $hit = Find-ByName $w 'Welcome to NEXORA Browser'
-                if ($hit.Count -gt 0) { return $hit[0] }
-              }
-              $hit = Find-ByName (Get-Root) 'Welcome to NEXORA Browser'
-              if ($hit.Count -gt 0) { return $hit[0] }
-              return $null
-            }
+          function Wait-Gate($budgetSeconds) {
+            # The first-run gate, handled as ONE loop over the app
+            # root's UIA tree (the only enumeration proven to work
+            # in this app - see Dump-Tree): the engine download and
+            # the onboarding wizard race each other, so each pass
+            # checks for both. If the wizard is up, click its Skip
+            # (or Next) inside its own subtree; if the sidebar's
+            # Settings entry is present, the gate has lifted.
             $deadline = (Get-Date).AddSeconds($budgetSeconds)
-            $acted = $false
+            $wizSeen = $false
             while ((Get-Date) -lt $deadline) {
-              $wiz = Find-Wizard
-              if (-not $wiz) {
-                if ($acted) { Note 'onboarding wizard dismissed' }
-                return $true
+              $root = Get-Root
+              if ($root) {
+                $byName = @{}
+                try { if ($root.Current.Name) { $byName[$root.Current.Name] = $root } } catch {}
+                foreach ($el in (All-Elements $root)) {
+                  try { if ($el.Current.Name) { $byName[$el.Current.Name] = $el } } catch {}
+                }
+                if ($byName.ContainsKey('Welcome to NEXORA Browser')) {
+                  $wiz = $byName['Welcome to NEXORA Browser']
+                  if (-not $wizSeen) { Note 'onboarding wizard found - dismissing'; $wizSeen = $true }
+                  $btn = $null
+                  foreach ($el in (All-Elements $wiz)) {
+                    try { if ($el.Current.Name -eq 'Skip') { $btn = $el; break } } catch {}
+                  }
+                  if (-not $btn) {
+                    foreach ($el in (All-Elements $wiz)) {
+                      try { if ($el.Current.Name -eq 'Next') { $btn = $el; break } } catch {}
+                    }
+                  }
+                  if ($btn) {
+                    if (Invoke-Element $btn) { Note 'onboarding button clicked' }
+                    Start-Sleep 2
+                  }
+                }
+                if ($byName.ContainsKey('Settings')) {
+                  Note 'first-run gate lifted (Settings reachable)'
+                  return $true
+                }
               }
-              if (-not $acted) { Note 'onboarding wizard found - dismissing' }
-              $skip = Find-ByName $wiz 'Skip'
-              if ($skip.Count -gt 0) {
-                if (-not (Invoke-Element $skip[0])) { Fail 'could not invoke onboarding Skip' }
-                $acted = $true; Start-Sleep 2; continue
-              }
-              $next = Find-ByName $wiz 'Next'
-              if ($next.Count -gt 0) {
-                if (-not (Invoke-Element $next[0])) { Fail 'could not invoke onboarding Next' }
-                $acted = $true; Start-Sleep 2; continue
-              }
-              Start-Sleep 2
+              Start-Sleep 3
             }
             return $false
+          }
+          function Dismiss-Onboarding($budgetSeconds) {
+            # Post-restart calls: the wizard should not return, but
+            # if it does, the same gate loop clears it.
+            return Wait-Gate $budgetSeconds
           }
 
           # ---------- navigation ----------
@@ -463,13 +466,11 @@ jobs:
           # while the wizard was modal). Dismiss it, then the main
           # sidebar's Settings entry becomes reachable.
           if (-not (Activate-App)) { Fail 'could not activate the app window on first start' }
-          if (-not (Dismiss-Onboarding 120)) {
-            Save-Shot 'fail-onboarding.png'; Dump-Tree 'uia-onboarding-fail.txt'
-            Fail 'the first-run onboarding wizard could not be dismissed'
+          if (-not (Wait-Gate 1500)) {
+            Save-Shot 'fail-first-run-gate.png'; Dump-Tree 'uia-gate-fail.txt'
+            Fail 'the main UI did not appear (first-run gate did not lift within 1500s)'
           }
-          $gate = Wait-Element 'Settings' 300
-          if (-not $gate) { Save-Shot 'fail-first-run-gate.png'; Dump-Tree 'uia-gate-fail.txt'; Fail 'the main UI did not appear (Settings entry not reachable after onboarding)' }
-          Note 'main UI present (onboarding dismissed, Settings reachable)'
+          Note 'main UI present (first-run gate lifted)'
           Save-Shot 'ui-00-main.png'
 
           # ================= Phase A: bundled 3 -> climb -> 6 -> back to 5 =================

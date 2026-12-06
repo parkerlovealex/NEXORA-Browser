@@ -1,9 +1,10 @@
 //! Vault round-trip check for the NodeMaven key store (Stage 2,
-//! native vault verification). This binary links the same keyring
-//! dependency, with the same explicit platform features, as the
-//! app (see Cargo.toml), and opens an entry under the production
-//! service name with a dedicated check user, so it can never touch
-//! a real API key.
+//! native vault verification). This binary lives in its own package
+//! (tools/nm-vault-check) so the app crate keeps exactly one binary
+//! target; it links the same keyring dependency, with the same
+//! explicit platform features, as the app (see Cargo.toml), and
+//! opens an entry under the production service name with a
+//! dedicated check user, so it can never touch a real API key.
 //!
 //! Two modes, meant to run as two separate processes:
 //!   nm_vault_check set     write the sentinel, read it back in-process

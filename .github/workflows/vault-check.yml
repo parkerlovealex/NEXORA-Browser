@@ -1,11 +1,12 @@
 # Native vault verification for the NodeMaven key store (Stage 2):
 # the OS credential store the app writes the API key to must be the
 # platform's native store, never keyring's in-memory mock. The
-# check binary links the same keyring build as the app; process 1
-# writes a sentinel, a fresh process 2 reads it back and deletes
-# it. A store that lives only inside one process (the mock) cannot
-# pass the second step. A hosted runner whose platform store is
-# unavailable fails loudly here instead of falling back.
+# check binary is a standalone package (tools/nm-vault-check) that
+# links the same keyring build as the app; process 1 writes a
+# sentinel, a fresh process 2 reads it back and deletes it. A store
+# that lives only inside one process (the mock) cannot pass the
+# second step. A hosted runner whose platform store is unavailable
+# fails loudly here instead of falling back.
 name: vault-check
 
 on:
@@ -13,9 +14,8 @@ on:
   push:
     branches: [main]
     paths:
-      - "src-tauri/src/bin/nm_vault_check.rs"
+      - "tools/nm-vault-check/**"
       - "src-tauri/Cargo.toml"
-      - "src-tauri/Cargo.lock"
       - ".github/workflows/vault-check.yml"
 
 permissions:
@@ -30,27 +30,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      # The check binary sits in the app package, so building it
-      # compiles the package's dependency graph, Tauri included:
-      # Linux needs the same system libraries rust-check installs.
-      - name: Install Linux build deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            patchelf
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the vault check binary
-        working-directory: src-tauri
-        run: cargo build --bin nm_vault_check
+        run: cargo build --manifest-path tools/nm-vault-check/Cargo.toml
       - name: Process 1 writes the sentinel
         shell: bash
         run: |
-          BIN=src-tauri/target/debug/nm_vault_check
+          BIN=tools/nm-vault-check/target/debug/nm_vault_check
           [ -f "$BIN.exe" ] && BIN="$BIN.exe"
           echo "BIN=$BIN" >> "$GITHUB_ENV"
           "$BIN" set

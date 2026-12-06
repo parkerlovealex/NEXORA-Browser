@@ -364,6 +364,97 @@ jobs:
           cp -v "$src" "staging/NEXORA-Browser-portable-${{ matrix.label }}.exe"
           ls -la staging/
 
+      # Gate D correction (v2.2.0): a second binary target in the app
+      # crate once made the bundler package the vault-check helper as
+      # the app, and no step noticed. On the Windows leg these
+      # assertions inspect the actual payloads — cargo targets, build
+      # output, the NSIS and MSI contents, the packaged exe's PE
+      # identity and the portable binary — and fail the job before
+      # anything is uploaded.
+      - name: Packaging identity assertions (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($msg) { Write-Host "::error::$msg"; throw $msg }
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectProduct = $conf.productName
+          $expectVersion = $conf.version
+          Write-Host "expected identity: product=$expectProduct version=$expectVersion"
+
+          # (a) The app crate has exactly one binary target, nexora-browser.
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq 'nexora-browser' }
+          if (-not $pkg) { Fail 'cargo metadata: the nexora-browser package was not found' }
+          $bins = @($pkg.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -ExpandProperty name)
+          Write-Host "app binary targets: $($bins -join ', ')"
+          if ($bins.Count -ne 1 -or $bins[0] -ne 'nexora-browser') { Fail "expected exactly one binary target named nexora-browser, found: $($bins -join ', ')" }
+
+          # (b)+(c) The build output holds the app exe and no helper exe.
+          $rel = 'src-tauri/target/${{ matrix.target }}/release'
+          if (-not (Test-Path (Join-Path $rel 'nexora-browser.exe'))) { Fail "app build output missing: $rel/nexora-browser.exe" }
+          $helperHits = @(Get-ChildItem $rel -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue)
+          if ($helperHits.Count -ne 0) { Fail "helper binary present in the app build output: $($helperHits[0].FullName)" }
+          Write-Host 'build output identity: PASS'
+
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) { Fail '7-Zip not found on the runner' }
+          function Assert-PeIdentity($exePath, $label) {
+            $vi = (Get-Item $exePath).VersionInfo
+            Write-Host "${label}: ProductName=$($vi.ProductName) ProductVersion=$($vi.ProductVersion) FileVersion=$($vi.FileVersion)"
+            if ($vi.ProductName -ne $expectProduct) { Fail "$label product name mismatch: '$($vi.ProductName)'" }
+            if ($vi.ProductVersion -ne $expectVersion) { Fail "$label product version mismatch: '$($vi.ProductVersion)'" }
+          }
+
+          # (d)+(e) The NSIS payload.
+          $setup = Get-ChildItem "$rel/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS setup exe produced' }
+          Write-Host "NSIS installer: $($setup.Name) size: $($setup.Length)"
+          # Secondary safeguard only — the identity checks are the proof.
+          if ($setup.Length -lt 5MB) { Fail "NSIS installer is implausibly small: $($setup.Length) bytes" }
+          $nsisDir = Join-Path $env:RUNNER_TEMP 'payload-nsis'
+          & $sevenZip x $setup.FullName "-o$nsisDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { Fail 'failed to extract the NSIS payload' }
+          if (@(Get-ChildItem $nsisDir -Recurse -Filter 'nm_vault_check*').Count -ne 0) { Fail 'nm_vault_check found inside the NSIS payload' }
+          $nsisExes = @(Get-ChildItem $nsisDir -Recurse -Filter 'nexora-browser.exe')
+          if ($nsisExes.Count -ne 1) { Fail "expected exactly one nexora-browser.exe in the NSIS payload, found $($nsisExes.Count)" }
+          Assert-PeIdentity $nsisExes[0].FullName 'NSIS payload exe'
+          Write-Host 'NSIS payload identity: PASS'
+
+          # (d)+(e) The MSI payload.
+          $msi = Get-ChildItem "$rel/bundle/msi/*.msi" | Select-Object -First 1
+          if (-not $msi) { Fail 'no MSI produced' }
+          Write-Host "MSI installer: $($msi.Name) size: $($msi.Length)"
+          $wi = New-Object -ComObject WindowsInstaller.Installer
+          $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @($msi.FullName, 0))
+          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT `FileName` FROM `File`'))
+          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+          $fileNames = @()
+          while ($true) {
+            $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+            if (-not $rec) { break }
+            $fileNames += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @([int]1))
+          }
+          Write-Host "MSI file table: $($fileNames.Count) files"
+          if (@($fileNames | Where-Object { $_ -match 'nm_vault_check' }).Count -ne 0) { Fail 'nm_vault_check found in the MSI file table' }
+          if (@($fileNames | Where-Object { $_ -match 'nexora-browser\.exe' }).Count -eq 0) { Fail 'nexora-browser.exe not found in the MSI file table' }
+          $msiDir = Join-Path $env:RUNNER_TEMP 'payload-msi'
+          $adm = Start-Process msiexec -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$msiDir`"" -Wait -PassThru
+          if ($adm.ExitCode -ne 0) { Fail "MSI administrative install failed: $($adm.ExitCode)" }
+          if (@(Get-ChildItem $msiDir -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue).Count -ne 0) { Fail 'nm_vault_check found inside the MSI payload' }
+          $msiExes = @(Get-ChildItem $msiDir -Recurse -Filter 'nexora-browser.exe')
+          if ($msiExes.Count -ne 1) { Fail "expected exactly one nexora-browser.exe in the MSI payload, found $($msiExes.Count)" }
+          Assert-PeIdentity $msiExes[0].FullName 'MSI payload exe'
+          Write-Host 'MSI payload identity: PASS'
+
+          # (f) The portable binary staged for upload.
+          if (@(Get-ChildItem 'staging' -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue).Count -ne 0) { Fail 'nm_vault_check found among the staged artifacts' }
+          $portable = @(Get-ChildItem 'staging' -Filter 'NEXORA-Browser-portable-*.exe')
+          if ($portable.Count -ne 1) { Fail "expected exactly one portable exe in staging, found $($portable.Count)" }
+          Assert-PeIdentity $portable[0].FullName 'portable exe'
+          Write-Host 'portable identity: PASS'
+          Write-Host 'PACKAGING IDENTITY ASSERTIONS: ALL PASSED'
+
       - name: Upload to workflow artifacts (intermediate)
         uses: actions/upload-artifact@v4
         with:

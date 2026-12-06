@@ -7,6 +7,7 @@ __pycache__/
 /src-tauri/gen/schemas/
 /team-server/target/
 /crates/*/target/
+/tools/nm-vault-check/target/
 # The team server's own state: the SQLite file holds the admin secret and the
 # permission signing key. Never something to commit, from any checkout.
 /team-server/data/

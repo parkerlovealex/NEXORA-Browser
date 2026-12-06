@@ -1,0 +1,17 @@
+[package]
+name = "nm-vault-check"
+version = "0.1.0"
+edition = "2021"
+description = "Vault round-trip check for the NodeMaven key store: a two-process sentinel proving the OS credential store outlives the process. A standalone package, so the app crate keeps exactly one binary target."
+
+# The artifact keeps the historical name: the vault-check workflow
+# and its logs refer to nm_vault_check.
+[[bin]]
+name = "nm_vault_check"
+path = "src/main.rs"
+
+[dependencies]
+# The same keyring build as the app (src-tauri/Cargo.toml): the
+# native store features are explicit — keyring's defaults select
+# none, which would silently fall back to its in-memory mock store.
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }

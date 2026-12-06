@@ -53,6 +53,13 @@ interface CandidateSpec {
   /** The manifest lists the uaCatalog artifact (v2.3.0 Stage 1:
    *  the manifest alone decides — the step offer carries no shape). */
   unified?: boolean;
+  /** The manifest's uaCatalog dataVersion (the dataset's DATA
+   *  REVISION), independent of the release identity: a carried-
+   *  forward dataset retains the earlier revision while the
+   *  dataset's own catalog_version follows the release — the real
+   *  seq-6 shape (v2.3.0 Stage 1, second corrective ruling).
+   *  Defaults to the releaseId (the seq-5 shape). */
+  unifiedDataVersion?: string;
   tamperUnified?: boolean;
   badDatasetChecksum?: boolean;
   omitUnifiedFile?: boolean;
@@ -165,7 +172,7 @@ function buildCandidate(spec: CandidateSpec) {
         ? {
             uaCatalog: {
               file: "unified-catalog.json",
-              dataVersion: spec.releaseId,
+              dataVersion: spec.unifiedDataVersion ?? spec.releaseId,
               schemaVersion: 1,
               sha256: sha256(unifiedDataset),
               sizeBytes: unifiedDataset.length,
@@ -749,6 +756,53 @@ test("a unified release activates, stores the dataset with its sequence, and res
     assert.equal(resolved.result.snapshot.artifacts.uaCatalog?.candidateTemplates, 7);
     assert.equal(resolved.result.snapshot.artifacts.uaCatalog?.deferredTemplates, 2);
   }
+});
+
+test("a unified release with a carried-forward data revision activates and resolves (the seq-6 shape)", async () => {
+  // Unified catalog schema v1 version semantics (second corrective
+  // ruling): the dataset's catalog_version is its release identity
+  // (2026.12.15.1 here); the manifest's dataVersion is the DATA
+  // REVISION, retained from the earlier release that first issued
+  // the unchanged dataset. The two legitimately differ, and both
+  // staging verification and stored-snapshot revalidation (the
+  // resolve below) must accept the pair.
+  const { offer, network } = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+    unifiedDataVersion: "2026.12.02.1",
+  });
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "activated", JSON.stringify(r));
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "remote");
+  assert.equal(resolved.result.ok, true, resolved.result.ok ? "" : resolved.result.error);
+  if (resolved.result.ok) {
+    assert.equal(resolved.result.snapshot.artifacts.uaCatalog?.dataVersion, "2026.12.02.1");
+    assert.equal(resolved.result.snapshot.unifiedCatalog.dataset.catalog_version, "2026.12.15.1");
+  }
+});
+
+test("a unified release whose manifest dataVersion is malformed is rejected", async () => {
+  // The dataVersion equality is gone for schema v1, but its FORMAT
+  // validation is retained: the manifest schema demands a
+  // YYYY.MM.DD.N version value, and a malformed one fails the step
+  // closed with the pointer untouched.
+  const { offer, network } = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    unified: true,
+    unifiedDataVersion: "not-a-version",
+  });
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "rejected", JSON.stringify(r));
+  if (r.status === "rejected") assert.match(r.reason, /dataVersion/);
+  assert.equal(store.pointerCurrent, null);
+  assert.deepEqual(await store.listSnapshots(), []);
 });
 
 test("manifest-first: the signed manifest alone decides the artifact set (v2.3.0 Stage 1)", async () => {

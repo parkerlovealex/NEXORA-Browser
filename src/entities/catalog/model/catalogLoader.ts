@@ -312,7 +312,23 @@ function declaredSchemaVersion(key: "desktop" | "devices" | "uaTemplates", value
  *  recomputed checksum, the dataset's recorded checksum and the
  *  signed manifest entry all three agree — a tampered dataset fails
  *  here even if its file hash was recomputed into a forged manifest,
- *  because the manifest itself is signature-verified upstream. */
+ *  because the manifest itself is signature-verified upstream.
+ *
+ *  Version semantics (unified catalog schema v1): the dataset's
+ *  embedded `catalog_version` is its RELEASE IDENTITY — it must
+ *  equal the manifest's releaseId. The manifest entry's
+ *  `dataVersion` is a separate concept, the underlying DATA
+ *  REVISION: when a release carries an unchanged dataset forward
+ *  under a new release identity, the publisher retains the previous
+ *  data revision (docs/catalog-publishing-contract.md), so the two
+ *  legitimately differ — sequence 6 is exactly that shape
+ *  (catalog_version 2026.12.05.2, dataVersion 2026.12.05.1). The
+ *  entry's dataVersion is therefore NOT equated with
+ *  catalog_version here; it remains format-validated by the
+ *  manifest schema, and the dataset bytes stay authenticated by
+ *  the size/SHA-256/checksum chain above. (The desktop, devices
+ *  and uaTemplates artifacts embed identity and revision as two
+ *  distinct fields and keep both equality checks.) */
 async function validateUnifiedCatalog(
   manifest: Manifest,
   entry: ManifestUaCatalogArtifact,
@@ -352,9 +368,6 @@ async function validateUnifiedCatalog(
   const dataset = root.dataset;
   if (dataset.catalog_version !== manifest.releaseId) {
     return bad(`catalog: ${entry.file} belongs to a different catalog release`);
-  }
-  if (dataset.catalog_version !== entry.dataVersion) {
-    return bad(`catalog: ${entry.file} data version does not match the manifest`);
   }
   if (dataset.schema_version !== entry.schemaVersion) {
     return bad(`catalog: ${entry.file} schema version does not match the manifest`);

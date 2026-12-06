@@ -569,3 +569,51 @@ test("a unified dataset of another release is rejected", async () => {
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /different catalog release/);
 });
+
+/* ---- Publisher contract: schema-v1 data lineage -------------------
+ * docs/catalog-publishing-contract.md is the authoritative contract;
+ * these rows encode its consumer side. For unified catalog schema
+ * v1 the dataset's embedded catalog_version is the RELEASE IDENTITY
+ * (it must equal the manifest's releaseId — the row above), while
+ * the manifest's uaCatalog.dataVersion is the DATA REVISION, which
+ * the publisher retains when a dataset is carried forward
+ * unchanged. The two are independent: every well-formed pairing
+ * below must validate. (withUnified's entryOverrides are what make
+ * the divergent pairings representable at all — the fixture's
+ * default derives dataVersion from catalog_version, the seq-5
+ * shape.) */
+
+test("publisher contract: data revision and release identity are independent for schema v1", async () => {
+  const rows: Array<{ name: string; dataVersion: string }> = [
+    // Initial publication: the data revision is the release's own.
+    { name: "initial publication", dataVersion: REMOTE_ID },
+    // Unchanged dataset carried forward: revision retained.
+    { name: "unchanged dataset carried forward", dataVersion: "2026.12.02.1" },
+    // Identity-only reissue: same consumer shape as carried forward.
+    { name: "identity-only reissue", dataVersion: "2026.12.02.1" },
+    // Dataset content changed: a NEW data revision, still not the
+    // release identity — the consumer must not judge lineage beyond
+    // the value's format.
+    { name: "dataset content changed, new data revision", dataVersion: "2026.12.10.3" },
+  ];
+  for (const row of rows) {
+    const files = withUnified(remoteFiles(REMOTE_ID), unifiedDatasetBytes(REMOTE_ID), {
+      dataVersion: row.dataVersion,
+    });
+    const res = await validateCatalogSnapshot(files);
+    assert.equal(res.ok, true, `${row.name}: ${res.ok ? "" : res.error}`);
+    if (res.ok) assert.equal(res.snapshot.artifacts.uaCatalog?.dataVersion, row.dataVersion);
+  }
+});
+
+test("publisher contract: a malformed manifest dataVersion is still rejected", async () => {
+  // Removing the equality check did not remove the FORMAT check:
+  // the manifest schema validates every artifact's dataVersion as
+  // a YYYY.MM.DD.N version value.
+  const files = withUnified(remoteFiles(REMOTE_ID), unifiedDatasetBytes(REMOTE_ID), {
+    dataVersion: "not-a-version",
+  });
+  const res = await validateCatalogSnapshot(files);
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /dataVersion must be a YYYY\.MM\.DD\.N version value/);
+});

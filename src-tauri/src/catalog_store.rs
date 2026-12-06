@@ -1634,6 +1634,15 @@ mod tests {
             fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"urls\":[]}]"),
             // Non-string element in `urls`.
             fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"urls\":[\"https://example.com/x\",5]}]"),
+            // A malformed URL in a SECOND entry rejects the record
+            // even though the first entry carries a valid URL
+            // (ratified clause, second corrective ruling: malformed
+            // URL fields are never silently ignored just because
+            // another entry is valid).
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"url\":\"https://example.com/x\"},{\"name\":\"other\",\"url\":\"not a url\"}]"),
+            // Same for a malformed element inside a second entry's
+            // `urls` array.
+            fixture_record(GOOD_OS, "\"2024-01-01\"", "[{\"name\":\"techapi\",\"url\":\"https://example.com/x\"},{\"name\":\"other\",\"urls\":[\"https://example.com/y\",\"\"]}]"),
             // Sources not an array at all (malformed record).
             fixture_record(GOOD_OS, "\"2024-01-01\"", "{\"name\":\"techapi\"}"),
             // Invalid OS family (outside the schema vocabulary).

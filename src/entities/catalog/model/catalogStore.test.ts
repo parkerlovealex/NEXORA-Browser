@@ -145,6 +145,46 @@ test("checkNow: an invalid pointer fails closed — the API is never consulted",
   assert.equal(apiCalls, 0);
 });
 
+test("checkNow: a rate-limited failure persists the retry-after moment in the native history", async () => {
+  resetCheckSlice();
+  const writes: Uint8Array[] = [];
+  const historyStore = {
+    readCheckHistory: async () => null,
+    writeCheckHistory: async (bytes: Uint8Array) => {
+      writes.push(bytes);
+    },
+  };
+  const discovery = stubDiscovery({
+    fetchApiLatest: async () => ({
+      status: 403,
+      url: "https://api.github.com/repos/parkerlovealex/NEXORA/releases/latest",
+      body: new ReadableStream<Uint8Array>({
+        start(c) {
+          c.close();
+        },
+      }),
+      headers: {
+        get: (name: string) =>
+          name === "x-ratelimit-remaining"
+            ? "0"
+            : name === "x-ratelimit-reset"
+              ? String(Math.floor(Date.now() / 1000) + 600)
+              : null,
+      },
+    }),
+  });
+  await useCatalogStore.getState().checkNow({ store: throwingStore(), discovery, historyStore });
+  const s = useCatalogStore.getState();
+  assert.equal(s.checkState, "failed");
+  assert.equal(s.checkFailureKind, "rate-limited");
+  assert.ok(s.checkRetryAfterMs !== null && s.checkRetryAfterMs > 500_000);
+  const { parseCheckHistory } = await import("./catalogCheckHistory.ts");
+  const last = parseCheckHistory(writes[writes.length - 1]);
+  assert.equal(last.lastOutcome, "failed");
+  assert.equal(last.discoverySource, "api");
+  assert.ok(last.retryAfterAt !== null && last.retryAfterAt > Date.now());
+});
+
 test("checkNow: concurrent calls share one in-flight check", async () => {
   resetCheckSlice();
   let pointerCalls = 0;

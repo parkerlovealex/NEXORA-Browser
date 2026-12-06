@@ -10,11 +10,20 @@ import {
 } from "./catalogStaging.ts";
 import {
   tauriCatalogStore,
+  tauriCheckHistoryStore,
   tauriDiscoveryFetcher,
   tauriPointerFetcher,
   tauriReleaseListFetcher,
+  type CatalogCheckHistoryStore,
   type CatalogStore,
 } from "./catalogRemoteStore.ts";
+import {
+  migrateLegacyCheckPrefs,
+  parseCheckHistory,
+  serializeCheckHistory,
+  verificationResultForRejection,
+  type CatalogCheckHistory,
+} from "./catalogCheckHistory.ts";
 import {
   CATALOG_PATH_UNAVAILABLE_MESSAGE,
   discoverCatalogUpdate,
@@ -121,6 +130,67 @@ export type CatalogCheckState =
 export interface CatalogCheckDeps {
   store?: CatalogStore | null;
   discovery?: UpdateDiscoveryDeps;
+  historyStore?: CatalogCheckHistoryStore | null;
+}
+
+/** The native check-history record, loaded once per session
+ *  (v2.3.0 Stage 1). Bookkeeping only — see catalogCheckHistory. */
+let checkHistoryCache: CatalogCheckHistory | null = null;
+
+async function ensureCheckHistory(deps?: CatalogCheckDeps): Promise<CatalogCheckHistory> {
+  if (checkHistoryCache !== null) return checkHistoryCache;
+  const hs = deps?.historyStore !== undefined ? deps.historyStore : tauriCheckHistoryStore();
+  let native: CatalogCheckHistory | null = null;
+  if (hs !== null) {
+    try {
+      const bytes = await hs.readCheckHistory();
+      if (bytes !== null) native = parseCheckHistory(bytes);
+    } catch {
+      native = null;
+    }
+  }
+  if (
+    native !== null &&
+    (native.lastAttemptAt !== null || native.lastSuccessfulCheckAt !== null || native.lastOutcome !== null)
+  ) {
+    checkHistoryCache = native;
+    return native;
+  }
+  // No usable native record: migrate the legacy localStorage
+  // prefs (valid timestamps only, nothing fabricated) and persist
+  // the migrated record as the native one.
+  const migrated = migrateLegacyCheckPrefs(readCheckPrefs());
+  checkHistoryCache = migrated;
+  if (hs !== null) {
+    try {
+      await hs.writeCheckHistory(serializeCheckHistory(migrated));
+    } catch {
+      /* bookkeeping must never break a check */
+    }
+  }
+  return migrated;
+}
+
+async function persistCheckHistory(
+  next: CatalogCheckHistory,
+  deps?: CatalogCheckDeps,
+): Promise<void> {
+  checkHistoryCache = next;
+  const hs = deps?.historyStore !== undefined ? deps.historyStore : tauriCheckHistoryStore();
+  if (hs !== null) {
+    try {
+      await hs.writeCheckHistory(serializeCheckHistory(next));
+    } catch {
+      /* bookkeeping must never break a check */
+    }
+  }
+  // Mirror the two legacy timestamps, so a downgrade to the
+  // localStorage era keeps its bookkeeping. The native record is
+  // authoritative whenever it exists; this flows one way only.
+  writeCheckPrefs({
+    lastAttemptAt: next.lastAttemptAt,
+    lastSuccessfulCheckAt: next.lastSuccessfulCheckAt,
+  });
 }
 
 function productionDiscoveryDeps(): UpdateDiscoveryDeps | null {
@@ -168,6 +238,10 @@ type State = {
   load: (deps?: CatalogLoadDeps) => Promise<void>;
 
   checkState: CatalogCheckState;
+  /** The activation pipeline's presentation phase (v2.3.0
+   *  Stage 1): drives the Downloading / Verifying / Update ready /
+   *  Verification failed status states. */
+  activationPhase: "idle" | "downloading" | "verifying" | "ready" | "verification-failed";
   checkReason: string | null;
   /** The classified failure behind a "failed" check (v2.3.0
    *  Stage 1): drives the Temporarily rate limited / Network
@@ -205,6 +279,25 @@ let pendingChain: PendingChain | null = null;
  *  check at a time; every caller shares its promise. */
 let checkInFlight: Promise<void> | null = null;
 
+/** Record a run's verification outcome in the native check
+ *  history (v2.3.0 Stage 1): "verified" on activation, or the
+ *  sanitized class of a verification rejection. Other outcomes
+ *  leave the recorded result standing. */
+async function recordVerificationOutcome(
+  result: Exclude<CatchUpResult, { status: "confirmation-required" }>,
+  deps?: CatalogCheckDeps,
+): Promise<void> {
+  const vr =
+    result.status === "activated"
+      ? ("verified" as const)
+      : result.status === "failed"
+        ? verificationResultForRejection(result.reason)
+        : null;
+  if (vr === null) return;
+  const history = await ensureCheckHistory(deps);
+  await persistCheckHistory({ ...history, lastVerificationResult: vr }, deps);
+}
+
 /** Fold a catch-up run's outcome into the check slice (v2.3.0
  *  Stage 1). Steps the run applied before stopping are reported
  *  as a pending change — they DID activate for the next launch —
@@ -215,6 +308,7 @@ function applyCatchUpOutcome(
   result: Exclude<CatchUpResult, { status: "confirmation-required" }>,
   set: (partial: Partial<State>) => void,
   get: () => State,
+  verificationFailed: boolean,
 ): void {
   if (result.status === "activated") {
     pendingChain = null;
@@ -222,6 +316,7 @@ function applyCatchUpOutcome(
       pendingChange: { kind: "activated", releaseId: result.releaseId },
       offerReleaseId: null,
       confirmation: null,
+      activationPhase: "ready",
     });
     return;
   }
@@ -243,6 +338,7 @@ function applyCatchUpOutcome(
       checkReason: CATALOG_PATH_UNAVAILABLE_MESSAGE,
       offerReleaseId: null,
       confirmation: null,
+      activationPhase: "idle",
     });
     return;
   }
@@ -251,6 +347,7 @@ function applyCatchUpOutcome(
     actionError: result.reason,
     offerReleaseId: null,
     confirmation: null,
+    activationPhase: verificationFailed ? "verification-failed" : "idle",
   });
 }
 
@@ -291,13 +388,19 @@ export const useCatalogStore = create<State>((set, get) => ({
     // Startup check, throttled to one attempt per 24 hours
     // (Amendment D). Silent: the outcome lands in the check slice
     // and is visible in Settings → About Catalog; nothing pops up.
+    // The throttle reads the native check-history record (v2.3.0
+    // Stage 1), migrated from the legacy prefs on first use.
     const store = tauriCatalogStore();
-    if (store !== null && shouldAutoCheck(Date.now(), readCheckPrefs())) {
-      void get().checkNow();
+    if (store !== null) {
+      const history = await ensureCheckHistory();
+      if (shouldAutoCheck(Date.now(), history)) {
+        void get().checkNow();
+      }
     }
   },
 
   checkState: "never",
+  activationPhase: "idle",
   checkReason: null,
   checkFailureKind: null,
   checkRetryAfterMs: null,
@@ -316,10 +419,10 @@ export const useCatalogStore = create<State>((set, get) => ({
       const discovery = deps?.discovery ?? productionDiscoveryDeps();
       if (discovery === null) return;
       const baseline = get().baseline;
-      const prefs = readCheckPrefs();
+      const history = await ensureCheckHistory(deps);
       const attemptAt = Date.now();
-      writeCheckPrefs({ ...prefs, lastAttemptAt: attemptAt });
-      set({ checkState: "checking", checkReason: null, checkFailureKind: null, checkRetryAfterMs: null, actionError: null });
+      await persistCheckHistory({ ...history, lastAttemptAt: attemptAt }, deps);
+      set({ checkState: "checking", checkReason: null, checkFailureKind: null, checkRetryAfterMs: null, actionError: null, activationPhase: "idle" });
       // Discovery orchestration (v2.3.0 Stage 1): pointer first
       // (Pages, then the raw mirror), the API as one bounded
       // fallback — all over the native transports; the webview
@@ -333,6 +436,19 @@ export const useCatalogStore = create<State>((set, get) => ({
       );
       if (outcome.status === "failed") {
         pendingChain = null;
+        await persistCheckHistory(
+          {
+            ...history,
+            lastAttemptAt: attemptAt,
+            lastOutcome: "failed",
+            retryAfterAt:
+              outcome.failure.kind === "rate-limited" && outcome.failure.retryAfterMs !== null
+                ? attemptAt + outcome.failure.retryAfterMs
+                : null,
+            discoverySource: outcome.source,
+          },
+          deps,
+        );
         set({
           checkState: "failed",
           checkReason: outcome.failure.reason,
@@ -343,7 +459,22 @@ export const useCatalogStore = create<State>((set, get) => ({
         return;
       }
       // Every non-failure outcome means the check itself completed.
-      writeCheckPrefs({ lastAttemptAt: attemptAt, lastSuccessfulCheckAt: attemptAt });
+      await persistCheckHistory(
+        {
+          ...history,
+          lastAttemptAt: attemptAt,
+          lastSuccessfulCheckAt: attemptAt,
+          lastOutcome:
+            outcome.status === "up-to-date"
+              ? "up-to-date"
+              : outcome.status === "path-unavailable"
+                ? "path-unavailable"
+                : "update-available",
+          retryAfterAt: null,
+          discoverySource: outcome.source,
+        },
+        deps,
+      );
       if (outcome.status === "up-to-date") {
         pendingChain = null;
         set({
@@ -397,9 +528,10 @@ export const useCatalogStore = create<State>((set, get) => ({
     const chain = pendingChain;
     if (store === null || chain === null) return;
     if (get().pendingChange !== null) return;
-    set({ actionError: null });
+    set({ actionError: null, activationPhase: "downloading" });
     const result = await runCatalogCatchUp(chain.steps.slice(chain.nextIndex), chain.baseline, {
       store,
+      onPhase: (phase) => set({ activationPhase: phase }),
     });
     if (result.status === "confirmation-required") {
       // A removal-bearing step stops the chain for its own
@@ -415,6 +547,7 @@ export const useCatalogStore = create<State>((set, get) => ({
           releaseSequence: result.releaseSequence,
           breakingChanges: result.breakingChanges,
         },
+        activationPhase: "idle",
         ...(result.appliedBaseline.releaseSequence !== chain.baseline.releaseSequence
           ? {
               pendingChange: {
@@ -426,7 +559,13 @@ export const useCatalogStore = create<State>((set, get) => ({
       });
       return;
     }
-    applyCatchUpOutcome(result, set, get);
+    await recordVerificationOutcome(result, deps);
+    applyCatchUpOutcome(
+      result,
+      set,
+      get,
+      result.status === "failed" && verificationResultForRejection(result.reason) !== null,
+    );
   },
 
   confirmUpdate: async (deps?: CatalogCheckDeps) => {
@@ -435,9 +574,10 @@ export const useCatalogStore = create<State>((set, get) => ({
     const chain = pendingChain;
     const confirmation = get().confirmation;
     if (store === null || chain === null || confirmation === null) return;
-    set({ actionError: null });
+    set({ actionError: null, activationPhase: "downloading" });
     const result = await runCatalogCatchUp(chain.steps.slice(chain.nextIndex), chain.baseline, {
       store,
+      onPhase: (phase) => set({ activationPhase: phase }),
       confirmedBreakingChanges: confirmation.breakingChanges,
     });
     if (result.status === "confirmation-required") {
@@ -456,6 +596,7 @@ export const useCatalogStore = create<State>((set, get) => ({
           breakingChanges: result.breakingChanges,
         },
         actionError: "review the removal lists before confirming",
+        activationPhase: "idle",
         ...(result.appliedBaseline.releaseSequence !== chain.baseline.releaseSequence
           ? {
               pendingChange: {
@@ -467,7 +608,13 @@ export const useCatalogStore = create<State>((set, get) => ({
       });
       return;
     }
-    applyCatchUpOutcome(result, set, get);
+    await recordVerificationOutcome(result, deps);
+    applyCatchUpOutcome(
+      result,
+      set,
+      get,
+      result.status === "failed" && verificationResultForRejection(result.reason) !== null,
+    );
   },
 
   cancelConfirmation: () => {

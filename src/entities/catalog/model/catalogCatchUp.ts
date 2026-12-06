@@ -71,6 +71,7 @@ export async function runCatalogCatchUp(
     const result = await stageCatalogUpdate(step, running, {
       store: deps.store,
       slots: deps.slots,
+      onPhase: deps.onPhase,
       confirmedBreakingChanges: i === 0 ? (deps.confirmedBreakingChanges ?? null) : null,
     });
     if (result.status === "activated") {

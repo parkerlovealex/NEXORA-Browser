@@ -68,6 +68,11 @@ export type StageResult =
 export interface StageDeps {
   store: CatalogStore;
   slots?: readonly CatalogPublicKeySlot[];
+  /** Progress phases for the caller's status display (v2.3.0
+   *  Stage 1): "verifying" fires when the downloads are complete
+   *  and whole-snapshot validation begins. Purely presentational —
+   *  the pipeline's decisions never depend on it. */
+  onPhase?: (phase: "verifying") => void;
   /** Phase 5.4.8.4: the removal lists the user explicitly confirmed
    *  for a removal-bearing release, taken from a prior
    *  confirmation-required outcome. The pipeline re-verifies the
@@ -374,6 +379,7 @@ export async function stageCatalogUpdate(
   } catch {
     return reject("catalog data download failed");
   }
+  deps.onPhase?.("verifying");
   let snapshot: Awaited<ReturnType<typeof validateCatalogSnapshot>>;
   try {
     snapshot = await validateCatalogSnapshot({

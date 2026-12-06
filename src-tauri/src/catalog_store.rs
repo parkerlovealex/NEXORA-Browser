@@ -1142,6 +1142,65 @@ pub async fn catalog_store_validate_grouped(
     .map_err(|e| format!("catalog store: grouped validation task failed: {e}"))?
 }
 
+/* ------------------------------------------------------------------ */
+/* Check-history bookkeeping (v2.3.0 Stage 1): the check record      */
+/* moves from webview localStorage into the catalog-store domain,    */
+/* so it survives reinstalls of the webview state and is owned by    */
+/* the same durable store as the catalog itself. It is bookkeeping   */
+/* only — nothing in the trust or activation path reads it.          */
+/* ------------------------------------------------------------------ */
+
+const CHECK_HISTORY_FILE: &str = "check-history.json";
+const CHECK_HISTORY_MAX_BYTES: usize = 4096;
+
+fn read_check_history_impl(root: &Path) -> Result<Option<Vec<u8>>, String> {
+    ensure_root(root)?;
+    let path = root.join(CHECK_HISTORY_FILE);
+    reject_symlink(&path)?;
+    match fs::read(&path) {
+        Ok(bytes) if bytes.len() <= CHECK_HISTORY_MAX_BYTES => Ok(Some(bytes)),
+        // An oversized record is corrupt by definition: report it
+        // as absent so the caller starts from an empty record
+        // instead of trusting malformed bookkeeping.
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => err(format!("catalog store: cannot read check history: {e}")),
+    }
+}
+
+fn write_check_history_impl(root: &Path, bytes: &[u8]) -> Result<(), String> {
+    ensure_root(root)?;
+    if bytes.len() > CHECK_HISTORY_MAX_BYTES {
+        return err("catalog store: check history exceeds its size cap");
+    }
+    // The same single-writer lock and durable ordering as the
+    // pointer commit: temp file -> sync -> rename -> directory sync.
+    let _guard = POINTER_COMMIT_LOCK
+        .lock()
+        .map_err(|_| "catalog store: commit lock poisoned".to_string())?;
+    let path = root.join(CHECK_HISTORY_FILE);
+    reject_symlink(&path)?;
+    let tmp = root.join("check-history.json.tmp");
+    reject_symlink(&tmp)?;
+    write_file_sync(&tmp, bytes)?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("catalog store: cannot replace check history: {e}"))?;
+    sync_dir(root);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn catalog_store_read_check_history() -> Result<Option<Vec<u8>>, String> {
+    let root = store_root()?;
+    read_check_history_impl(&root)
+}
+
+#[tauri::command]
+pub fn catalog_store_write_check_history(bytes: Vec<u8>) -> Result<(), String> {
+    let root = store_root()?;
+    write_check_history_impl(&root, &bytes)
+}
+
 #[tauri::command]
 pub fn catalog_store_read_file(
     area: String,

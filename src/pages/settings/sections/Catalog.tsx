@@ -17,6 +17,8 @@ export function CatalogSection() {
   const source = useCatalogStore((s) => s.source);
   const loaded = useCatalogStore((s) => s.loaded);
   const checkState = useCatalogStore((s) => s.checkState);
+  const activationPhase = useCatalogStore((s) => s.activationPhase);
+  const checkFailureKind = useCatalogStore((s) => s.checkFailureKind);
   const checkReason = useCatalogStore((s) => s.checkReason);
   const offerReleaseId = useCatalogStore((s) => s.offerReleaseId);
   const lastSuccessfulCheckAt = useCatalogStore((s) => s.lastSuccessfulCheckAt);
@@ -42,19 +44,40 @@ export function CatalogSection() {
     void load();
   }, [load]);
 
-  const busy = checkState === "checking";
+  const busy =
+    checkState === "checking" || activationPhase === "downloading" || activationPhase === "verifying";
   const locked = pendingChange !== null;
 
+  // The ruled status vocabulary (v2.3.0 Stage 1): Checking /
+  // Up to date / Update available / Downloading / Verifying /
+  // Update ready (the pending-change block below) / Temporarily
+  // rate limited / Network unavailable / Verification failed —
+  // plus the path-unavailable state, whose ruled sentence is the
+  // checkReason line under the card.
   const statusText =
-    checkState === "checking"
-      ? t("settings.catalog.statusChecking")
-      : checkState === "available"
-        ? t("settings.catalog.statusAvailable", { id: offerReleaseId ?? "" })
-        : checkState === "no-update"
-          ? t("settings.catalog.statusNoUpdate")
-          : checkState === "failed"
-            ? t("settings.catalog.statusFailed")
-            : t("settings.catalog.statusNever");
+    activationPhase === "downloading"
+      ? t("settings.catalog.statusDownloading")
+      : activationPhase === "verifying"
+        ? t("settings.catalog.statusVerifying")
+        : activationPhase === "verification-failed"
+          ? t("settings.catalog.statusVerificationFailed")
+          : checkState === "checking"
+            ? t("settings.catalog.statusChecking")
+            : checkState === "available"
+              ? t("settings.catalog.statusAvailable", { id: offerReleaseId ?? "" })
+              : checkState === "no-update"
+                ? t("settings.catalog.statusNoUpdate")
+                : checkState === "path-unavailable"
+                  ? t("settings.catalog.statusPathUnavailable")
+                  : checkState === "failed"
+                    ? checkFailureKind === "rate-limited"
+                      ? t("settings.catalog.statusRateLimited")
+                      : checkFailureKind === "validation"
+                        ? t("settings.catalog.statusVerificationFailed")
+                        : checkFailureKind === "transport" || checkFailureKind === "http"
+                          ? t("settings.catalog.statusNetwork")
+                          : t("settings.catalog.statusFailed")
+                    : t("settings.catalog.statusNever");
 
   const lastCheckText =
     lastSuccessfulCheckAt === null
@@ -110,7 +133,18 @@ export function CatalogSection() {
           {loaded && baseline ? baseline.releaseSequence : "…"}
         </DetailRow>
         <DetailRow id="catalog-status" label={t("settings.catalog.statusLabel")}>
-          <span className={checkState === "available" ? "text-warning-text" : undefined}>{statusText}</span>
+          <span
+            className={
+              checkState === "available" ||
+              checkState === "failed" ||
+              checkState === "path-unavailable" ||
+              activationPhase === "verification-failed"
+                ? "text-warning-text"
+                : undefined
+            }
+          >
+            {statusText}
+          </span>
         </DetailRow>
         <DetailRow id="catalog-last-check" label={t("settings.catalog.lastCheckLabel")}>
           {lastCheckText}

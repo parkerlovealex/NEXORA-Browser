@@ -72,6 +72,27 @@ export interface CatalogStore {
 const toBytes = (v: number[] | Uint8Array): Uint8Array =>
   v instanceof Uint8Array ? v : Uint8Array.from(v);
 
+/** The native check-history record's transport (v2.3.0 Stage 1):
+ *  raw bytes in and out; the record's shape and vocabulary are
+ *  catalogCheckHistory's business, never the store's. */
+export interface CatalogCheckHistoryStore {
+  readCheckHistory(): Promise<Uint8Array | null>;
+  writeCheckHistory(bytes: Uint8Array): Promise<void>;
+}
+
+export function tauriCheckHistoryStore(): CatalogCheckHistoryStore | null {
+  if (!isTauri()) return null;
+  return {
+    async readCheckHistory() {
+      const v = await invoke<number[] | null>("catalog_store_read_check_history");
+      return v === null ? null : toBytes(v);
+    },
+    async writeCheckHistory(bytes) {
+      await invoke("catalog_store_write_check_history", { bytes: Array.from(bytes) });
+    },
+  };
+}
+
 /** The production store, backed by the Rust catalog-store commands.
  *  Returns null outside the Tauri app (browser dev, unit tests),
  *  where remote catalogs simply do not exist and the bundled catalog

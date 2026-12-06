@@ -3037,6 +3037,8 @@ pub fn run() {
             catalog_store::catalog_store_download,
             catalog_store::catalog_store_download_streamed,
             catalog_store::catalog_store_validate_grouped,
+            catalog_store::catalog_store_read_check_history,
+            catalog_store::catalog_store_write_check_history,
             catalog_store::catalog_store_read_file,
             catalog_store::catalog_store_promote,
             catalog_store::catalog_store_commit_pointer,

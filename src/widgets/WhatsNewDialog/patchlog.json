@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "2.2.0",
+      "date": "2026-12-06",
+      "entries": [
+        {
+          "id": "nodemaven-integration",
+          "title": "NodeMaven Integration",
+          "lead": "The ProxyShard section is now NodeMaven: the proxy account, configuration, sub-users, whitelist, webhooks and statistics are managed in the app, and the API key is kept in the credential vault of the operating system.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "list",
+              "items": [
+                "The ProxyShard section has been replaced by NodeMaven. Saved links and places that pointed at the old section now open NodeMaven instead.",
+                "The account panel shows the NodeMaven account, the subscription state and the remaining traffic, and the proxy generator builds configurations with country, region, city and ISP targeting, with a location check that reports where a configuration will exit before it is used.",
+                "API keys, sub-users and their traffic limits, the IP whitelist and webhooks are managed in the section. A webhook secret is shown once, when the webhook is created or its secret is rotated, and is never stored by the app.",
+                "Usage statistics and account notifications are built into the section.",
+                "AI Brand Visibility is available as an optional panel for NodeMaven LLM queries. It never sends a query on its own: a query goes out only when you submit one.",
+                "The NodeMaven API key is stored in the credential vault of the operating system. The app can use it and report whether one is saved, but never displays it again."
+              ]
+            },
+            {
+              "type": "p",
+              "text": "Please install this update with the standard setup installer."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.11",
       "date": "2026-12-05",
       "entries": [

@@ -233,8 +233,20 @@ jobs:
             try { return $AE::FromHandle($p.MainWindowHandle) } catch { return $null }
           }
           function Find-ByName($root, $name) {
-            $cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $name)
-            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))
+            # Manual enumeration, NOT a Name PropertyCondition search:
+            # this app's WebView2 UIA provider does not match
+            # name-condition searches (five rig runs: every
+            # condition-based lookup returned nothing while plain
+            # TrueCondition enumeration - Dump-Tree, Wait-TextLike -
+            # saw the elements all along). Returns all matches,
+            # the root itself included.
+            $hits = @()
+            if (-not $root) { return $hits }
+            try { if ($root.Current.Name -eq $name) { $hits += $root } } catch {}
+            foreach ($el in (All-Elements $root)) {
+              try { if ($el.Current.Name -eq $name) { $hits += $el } } catch {}
+            }
+            return $hits
           }
           function All-Elements($root) {
             return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
@@ -356,26 +368,15 @@ jobs:
             # windows, keep this app's, and search each one's whole
             # SUBTREE (root included); fall back to the app root's
             # subtree.
-            $nameCond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Welcome to NEXORA Browser')
             function Find-Wizard {
-              $appProc = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Select-Object -First 1
-              if (-not $appProc) { return $null }
               $desk = $AE::RootElement
               $wins = @($desk.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
               foreach ($w in $wins) {
-                try { if ($w.Current.ProcessId -ne $appProc.Id) { continue } } catch { continue }
-                try {
-                  $hit = $w.FindFirst([System.Windows.Automation.TreeScope]::Subtree, $nameCond)
-                  if ($hit) { return $hit }
-                } catch {}
+                $hit = Find-ByName $w 'Welcome to NEXORA Browser'
+                if ($hit.Count -gt 0) { return $hit[0] }
               }
-              $root = Get-Root
-              if ($root) {
-                try {
-                  $hit = $root.FindFirst([System.Windows.Automation.TreeScope]::Subtree, $nameCond)
-                  if ($hit) { return $hit }
-                } catch {}
-              }
+              $hit = Find-ByName (Get-Root) 'Welcome to NEXORA Browser'
+              if ($hit.Count -gt 0) { return $hit[0] }
               return $null
             }
             $deadline = (Get-Date).AddSeconds($budgetSeconds)
@@ -387,14 +388,12 @@ jobs:
                 return $true
               }
               if (-not $acted) { Note 'onboarding wizard found - dismissing' }
-              $skip = @($wiz.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Skip'))))
+              $skip = Find-ByName $wiz 'Skip'
               if ($skip.Count -gt 0) {
                 if (-not (Invoke-Element $skip[0])) { Fail 'could not invoke onboarding Skip' }
                 $acted = $true; Start-Sleep 2; continue
               }
-              $next = @($wiz.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Next'))))
+              $next = Find-ByName $wiz 'Next'
               if ($next.Count -gt 0) {
                 if (-not (Invoke-Element $next[0])) { Fail 'could not invoke onboarding Next' }
                 $acted = $true; Start-Sleep 2; continue

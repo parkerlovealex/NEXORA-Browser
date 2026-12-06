@@ -13,6 +13,12 @@ import {
   type CatalogPointer,
 } from "./catalogPointer.ts";
 import { parseStrictJson } from "./catalogVerify.ts";
+import type { CatalogStepOffer } from "./catalogStaging.ts";
+
+/** The step-offer contract lives with the staging pipeline that
+ *  consumes it; discovery produces it. Re-exported here for this
+ *  module's callers. */
+export type { CatalogStepOffer } from "./catalogStaging.ts";
 
 /** v2.3.0 Stage 1 — update discovery orchestration.
  *
@@ -31,23 +37,6 @@ import { parseStrictJson } from "./catalogVerify.ts";
  *  classified reason. Discovery downloads nothing but the pointer
  *  and metadata; the signed manifest remains the sole trust root
  *  and every step's agreement with it is enforced at activation. */
-
-export interface CatalogStepOffer {
-  releaseTag: string;
-  catalogReleaseId: string;
-  manifestUrl: string;
-  signatureUrl: string;
-  /** The sequence the pointer declares for this step, or null when
-   *  no pointer declared it (API / archival steps). A declared
-   *  sequence must agree with the step's verified manifest at
-   *  activation; an undeclared one is judged by the sequence rule
-   *  alone. */
-  declaredSequence: number | null;
-  /** The pointer's manifest pre-check — carried only by the
-   *  pointer's latest step, the one entry the pointer describes in
-   *  full. */
-  manifestPrecheck: { sizeBytes: number; sha256: string } | null;
-}
 
 export type DiscoverySource = "pages" | "raw" | "api";
 

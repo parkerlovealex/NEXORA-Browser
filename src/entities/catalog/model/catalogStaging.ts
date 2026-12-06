@@ -53,7 +53,17 @@ export type StageResult =
       releaseSequence: number;
       breakingChanges: CatalogBreakingChanges;
     }
-  | { status: "rejected"; reason: string };
+  | {
+      status: "rejected";
+      reason: string;
+      /** Machine-readable rejection class for the one distinction
+       *  callers must make without reading prose (v2.3.0 Stage 1):
+       *  "sequence" marks the sequence-rule rejection — for an
+       *  undeclared (archival) step it means the update path could
+       *  not be established, which the catch-up runner reports as
+       *  path-unavailable rather than as a verification failure. */
+      code?: "sequence";
+    };
 
 export interface StageDeps {
   store: CatalogStore;
@@ -272,9 +282,16 @@ export async function stageCatalogUpdate(
   // too: the active snapshot's, or the bundled one — Amendment A).
   const expected = expectedCandidateSequence(verified.releaseType, baseline.releaseSequence);
   if (manifest.releaseSequence !== expected) {
-    return reject(
-      `release sequence ${manifest.releaseSequence} does not follow ${baseline.releaseSequence} for a ${verified.releaseType} release (expected ${expected})`,
-    );
+    try {
+      await store.discard("staging", offer.catalogReleaseId);
+    } catch {
+      // Cleanup is best-effort; leftover staging is never read.
+    }
+    return {
+      status: "rejected",
+      reason: `release sequence ${manifest.releaseSequence} does not follow ${baseline.releaseSequence} for a ${verified.releaseType} release (expected ${expected})`,
+      code: "sequence",
+    };
   }
   // Removal-bearing releases never activate silently (5.4.8.4): with
   // no confirmation on this run, the outcome is confirmation-required
@@ -385,8 +402,47 @@ export async function stageCatalogUpdate(
   // when the pipeline's Finding B assessment says it is verified-good).
   // A failure here leaves at worst an orphan snapshot, which is never
   // activated merely by existing.
+  //
+  // A snapshot for this release may already be on disk — the
+  // forward update after an explicit rollback is exactly that case
+  // (v2.3.0 Stage 1): promotion never overwrites a snapshot, so the
+  // stored one is judged first. If it fully re-verifies as this
+  // step's release, it IS the snapshot this step would promote —
+  // the duplicate staging is discarded and the swap proceeds. If
+  // it does not re-verify, it is corrupt or foreign: it is
+  // discarded and the freshly verified staging is promoted in its
+  // place. The pointer only ever lands on a snapshot that passed
+  // full verification in this process.
   try {
-    await store.promote(offer.catalogReleaseId);
+    const existingIds = await store.listSnapshots();
+    if (existingIds.includes(offer.catalogReleaseId)) {
+      const stored = await loadRemoteSnapshot(
+        store,
+        {
+          kind: "remote",
+          activeReleaseId: offer.catalogReleaseId,
+          releaseSequence: manifest.releaseSequence,
+          previousReleaseId: null,
+        },
+        slots,
+      );
+      if (stored !== null) {
+        try {
+          await store.discard("staging", offer.catalogReleaseId);
+        } catch {
+          // Best-effort; leftover staging is never read.
+        }
+      } else {
+        try {
+          await store.discard("snapshots", offer.catalogReleaseId);
+        } catch {
+          // Best-effort; promotion below still refuses a survivor.
+        }
+        await store.promote(offer.catalogReleaseId);
+      }
+    } else {
+      await store.promote(offer.catalogReleaseId);
+    }
   } catch {
     return reject("snapshot promotion failed");
   }

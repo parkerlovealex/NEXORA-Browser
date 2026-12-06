@@ -5,19 +5,23 @@ import {
   resolveCatalog,
   rollBackCatalog,
   restoreBundledCatalog,
-  stageCatalogUpdate,
   type CatalogBaseline,
   type CatalogStepOffer,
 } from "./catalogStaging.ts";
 import {
   tauriCatalogStore,
   tauriDiscoveryFetcher,
+  tauriPointerFetcher,
+  tauriReleaseListFetcher,
   type CatalogStore,
 } from "./catalogRemoteStore.ts";
 import {
-  discoverCatalogRelease,
-  type CatalogDiscoveryResult,
-} from "./catalogDiscovery.ts";
+  CATALOG_PATH_UNAVAILABLE_MESSAGE,
+  discoverCatalogUpdate,
+  type UpdateDiscoveryDeps,
+} from "./catalogUpdateDiscovery.ts";
+import { runCatalogCatchUp, type CatchUpResult } from "./catalogCatchUp.ts";
+import type { DiscoveryFailure } from "./catalogDiscovery.ts";
 import type { CatalogBreakingChanges } from "./catalogVerify.ts";
 
 /// The active catalog, resolved once per app run. Resolution prefers
@@ -100,46 +104,33 @@ export function shouldAutoCheck(now: number, prefs: CatalogCheckPrefs): boolean 
   return prefs.lastAttemptAt === null || now - prefs.lastAttemptAt >= AUTO_CHECK_INTERVAL_MS;
 }
 
-export type CatalogCheckState = "never" | "checking" | "no-update" | "available" | "failed";
+export type CatalogCheckState =
+  | "never"
+  | "checking"
+  | "no-update"
+  | "available"
+  | "failed"
+  /** v2.3.0 Stage 1: discovery succeeded but no verified update
+   *  path from the active catalog could be established. A distinct
+   *  state — not a failure — carrying the ruled user-facing
+   *  sentence in checkReason. */
+  | "path-unavailable";
 
-/** Discovery "none" reasons that mean the check itself succeeded and
- *  there is simply no catalog release to offer (Amendment E). Every
- *  other "none" is a failed check whose reason is kept for
- *  troubleshooting. */
-const NO_UPDATE_REASONS = new Set([
-  "latest release is not a catalog release",
-  "latest release is a draft or prerelease",
-]);
+/** Check/activation inputs, injectable for tests. Production passes
+ *  nothing: the Tauri store and the native discovery transports. */
+export interface CatalogCheckDeps {
+  store?: CatalogStore | null;
+  discovery?: UpdateDiscoveryDeps;
+}
 
-export function mapDiscoveryToCheck(
-  result: CatalogDiscoveryResult,
-  activeReleaseId: string | null,
-): { state: CatalogCheckState; offer: CatalogStepOffer | null; reason: string | null } {
-  if (result.status === "offer") {
-    if (activeReleaseId !== null && result.catalogReleaseId === activeReleaseId) {
-      return { state: "no-update", offer: null, reason: null };
-    }
-    // Amendment C: the offer is a candidate ID only. Its sequence and
-    // type are authenticated later, inside the staging pipeline.
-    // (v2.3.0 Stage 1: adapted to the step offer — the API path
-    // declares no sequence and carries no pointer pre-check.)
-    return {
-      state: "available",
-      offer: {
-        releaseTag: result.releaseTag,
-        catalogReleaseId: result.catalogReleaseId,
-        manifestUrl: result.assets.manifest.downloadUrl,
-        signatureUrl: result.assets.signature.downloadUrl,
-        declaredSequence: null,
-        manifestPrecheck: null,
-      },
-      reason: null,
-    };
+function productionDiscoveryDeps(): UpdateDiscoveryDeps | null {
+  const fetchPointer = tauriPointerFetcher();
+  const fetchApiLatest = tauriDiscoveryFetcher();
+  const fetchReleaseList = tauriReleaseListFetcher();
+  if (fetchPointer === null || fetchApiLatest === null || fetchReleaseList === null) {
+    return null;
   }
-  if (NO_UPDATE_REASONS.has(result.reason)) {
-    return { state: "no-update", offer: null, reason: null };
-  }
-  return { state: "failed", offer: null, reason: result.reason };
+  return { fetchPointer, fetchApiLatest, fetchReleaseList };
 }
 
 /* ------------------------------- store ------------------------------- */
@@ -178,22 +169,90 @@ type State = {
 
   checkState: CatalogCheckState;
   checkReason: string | null;
+  /** The classified failure behind a "failed" check (v2.3.0
+   *  Stage 1): drives the Temporarily rate limited / Network
+   *  unavailable / Verification failed presentation. */
+  checkFailureKind: DiscoveryFailure["kind"] | null;
+  checkRetryAfterMs: number | null;
   offerReleaseId: string | null;
   lastSuccessfulCheckAt: number | null;
   confirmation: CatalogConfirmation | null;
   pendingChange: CatalogPendingChange | null;
   actionError: string | null;
-  checkNow: () => Promise<void>;
-  activateUpdate: () => Promise<void>;
-  confirmUpdate: () => Promise<void>;
+  checkNow: (deps?: CatalogCheckDeps) => Promise<void>;
+  activateUpdate: (deps?: CatalogCheckDeps) => Promise<void>;
+  confirmUpdate: (deps?: CatalogCheckDeps) => Promise<void>;
   cancelConfirmation: () => void;
   rollBack: () => Promise<void>;
   restoreBundled: () => Promise<void>;
 };
 
-/** The full discovery offer behind offerReleaseId, kept in memory
- *  only (never persisted, never trusted beyond the pipeline). */
-let pendingOffer: CatalogStepOffer | null = null;
+/** The discovered catch-up chain behind offerReleaseId, kept in
+ *  memory only (never persisted, never trusted beyond the
+ *  pipeline). nextIndex/baseline advance as steps apply, so a
+ *  removal-bearing step's confirmation resumes exactly where the
+ *  chain stopped. */
+interface PendingChain {
+  steps: CatalogStepOffer[];
+  nextIndex: number;
+  baseline: CatalogBaseline;
+  latestReleaseId: string;
+}
+
+let pendingChain: PendingChain | null = null;
+
+/** Concurrent-check deduplication (v2.3.0 Stage 1): one in-flight
+ *  check at a time; every caller shares its promise. */
+let checkInFlight: Promise<void> | null = null;
+
+/** Fold a catch-up run's outcome into the check slice (v2.3.0
+ *  Stage 1). Steps the run applied before stopping are reported
+ *  as a pending change — they DID activate for the next launch —
+ *  never silently absorbed. The confirmation-required outcome is
+ *  handled by the callers (it differs between first run and
+ *  confirmed run) and never reaches here. */
+function applyCatchUpOutcome(
+  result: Exclude<CatchUpResult, { status: "confirmation-required" }>,
+  set: (partial: Partial<State>) => void,
+  get: () => State,
+): void {
+  if (result.status === "activated") {
+    pendingChain = null;
+    set({
+      pendingChange: { kind: "activated", releaseId: result.releaseId },
+      offerReleaseId: null,
+      confirmation: null,
+    });
+    return;
+  }
+  const sessionSequence = get().baseline?.releaseSequence ?? null;
+  const appliedChange =
+    result.appliedBaseline.releaseSequence !== sessionSequence
+      ? {
+          pendingChange: {
+            kind: "activated" as const,
+            releaseId: result.appliedBaseline.releaseId,
+          },
+        }
+      : {};
+  pendingChain = null;
+  if (result.status === "path-unavailable") {
+    set({
+      ...appliedChange,
+      checkState: "path-unavailable",
+      checkReason: CATALOG_PATH_UNAVAILABLE_MESSAGE,
+      offerReleaseId: null,
+      confirmation: null,
+    });
+    return;
+  }
+  set({
+    ...appliedChange,
+    actionError: result.reason,
+    offerReleaseId: null,
+    confirmation: null,
+  });
+}
 
 export const useCatalogStore = create<State>((set, get) => ({
   snapshot: null,
@@ -240,112 +299,189 @@ export const useCatalogStore = create<State>((set, get) => ({
 
   checkState: "never",
   checkReason: null,
+  checkFailureKind: null,
+  checkRetryAfterMs: null,
   offerReleaseId: null,
   lastSuccessfulCheckAt: readCheckPrefs().lastSuccessfulCheckAt,
   confirmation: null,
   pendingChange: null,
   actionError: null,
 
-  checkNow: async () => {
-    const store: CatalogStore | null = tauriCatalogStore();
-    if (store === null || get().checkState === "checking" || get().pendingChange !== null) return;
-    const baseline = get().baseline;
-    const prefs = readCheckPrefs();
-    const attemptAt = Date.now();
-    writeCheckPrefs({ ...prefs, lastAttemptAt: attemptAt });
-    set({ checkState: "checking", checkReason: null, actionError: null });
-    // Production discovery always takes the native transport
-    // (Phase 5.4.8.6 fix): the webview fetch is CSP-blocked in the
-    // installed app. The store check above already returned when
-    // no Tauri store exists, so the native fetcher is present on
-    // every path that reaches here; the throwing stand-in keeps
-    // that guarantee structural rather than assumed — discovery
-    // has no webview-fetch fallback.
-    const fetcher =
-      tauriDiscoveryFetcher() ??
-      (async () => {
-        throw new Error("catalog discovery requires the native transport");
+  checkNow: async (deps?: CatalogCheckDeps) => {
+    if (checkInFlight !== null) return checkInFlight;
+    const run = (async () => {
+      const store: CatalogStore | null =
+        deps?.store !== undefined ? deps.store : tauriCatalogStore();
+      if (store === null || get().pendingChange !== null) return;
+      const discovery = deps?.discovery ?? productionDiscoveryDeps();
+      if (discovery === null) return;
+      const baseline = get().baseline;
+      const prefs = readCheckPrefs();
+      const attemptAt = Date.now();
+      writeCheckPrefs({ ...prefs, lastAttemptAt: attemptAt });
+      set({ checkState: "checking", checkReason: null, checkFailureKind: null, checkRetryAfterMs: null, actionError: null });
+      // Discovery orchestration (v2.3.0 Stage 1): pointer first
+      // (Pages, then the raw mirror), the API as one bounded
+      // fallback — all over the native transports; the webview
+      // fetch is CSP-blocked in the installed app and is never a
+      // discovery path.
+      const outcome = await discoverCatalogUpdate(
+        baseline !== null
+          ? { releaseId: baseline.releaseId, releaseSequence: baseline.releaseSequence }
+          : null,
+        discovery,
+      );
+      if (outcome.status === "failed") {
+        pendingChain = null;
+        set({
+          checkState: "failed",
+          checkReason: outcome.failure.reason,
+          checkFailureKind: outcome.failure.kind,
+          checkRetryAfterMs: outcome.failure.retryAfterMs,
+          offerReleaseId: null,
+        });
+        return;
+      }
+      // Every non-failure outcome means the check itself completed.
+      writeCheckPrefs({ lastAttemptAt: attemptAt, lastSuccessfulCheckAt: attemptAt });
+      if (outcome.status === "up-to-date") {
+        pendingChain = null;
+        set({
+          checkState: "no-update",
+          checkReason: null,
+          offerReleaseId: null,
+          lastSuccessfulCheckAt: attemptAt,
+        });
+        return;
+      }
+      if (outcome.status === "path-unavailable") {
+        pendingChain = null;
+        set({
+          checkState: "path-unavailable",
+          checkReason: CATALOG_PATH_UNAVAILABLE_MESSAGE,
+          offerReleaseId: null,
+          lastSuccessfulCheckAt: attemptAt,
+        });
+        return;
+      }
+      // A chain: activation still needs the baseline the chain was
+      // planned against; without one (no catalog resolved at all)
+      // there is nothing sound to advance from.
+      pendingChain =
+        baseline !== null
+          ? {
+              steps: outcome.steps,
+              nextIndex: 0,
+              baseline,
+              latestReleaseId: outcome.latestReleaseId,
+            }
+          : null;
+      set({
+        checkState: "available",
+        checkReason: null,
+        offerReleaseId: outcome.latestReleaseId,
+        lastSuccessfulCheckAt: attemptAt,
       });
-    const result = await discoverCatalogRelease(fetcher);
-    const mapped = mapDiscoveryToCheck(result, baseline?.releaseId ?? null);
-    if (mapped.state === "failed") {
-      set({ checkState: "failed", checkReason: mapped.reason, offerReleaseId: null });
-      pendingOffer = null;
-      return;
+    })();
+    checkInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (checkInFlight === run) checkInFlight = null;
     }
-    writeCheckPrefs({ lastAttemptAt: attemptAt, lastSuccessfulCheckAt: attemptAt });
-    pendingOffer = mapped.offer;
-    set({
-      checkState: mapped.state,
-      checkReason: null,
-      offerReleaseId: mapped.offer?.catalogReleaseId ?? null,
-      lastSuccessfulCheckAt: attemptAt,
-    });
   },
 
-  activateUpdate: async () => {
-    const store = tauriCatalogStore();
-    const baseline = get().baseline;
-    if (store === null || baseline === null || pendingOffer === null) return;
+  activateUpdate: async (deps?: CatalogCheckDeps) => {
+    const store: CatalogStore | null =
+      deps?.store !== undefined ? deps.store : tauriCatalogStore();
+    const chain = pendingChain;
+    if (store === null || chain === null) return;
     if (get().pendingChange !== null) return;
     set({ actionError: null });
-    const result = await stageCatalogUpdate(pendingOffer, baseline, { store });
-    if (result.status === "activated") {
-      pendingOffer = null;
-      set({
-        pendingChange: { kind: "activated", releaseId: result.releaseId },
-        offerReleaseId: null,
-        confirmation: null,
-      });
-    } else if (result.status === "confirmation-required") {
+    const result = await runCatalogCatchUp(chain.steps.slice(chain.nextIndex), chain.baseline, {
+      store,
+    });
+    if (result.status === "confirmation-required") {
+      // A removal-bearing step stops the chain for its own
+      // authenticated confirmation; steps before it stay applied.
+      pendingChain = {
+        ...chain,
+        nextIndex: chain.nextIndex + result.stepIndex,
+        baseline: result.appliedBaseline,
+      };
       set({
         confirmation: {
           releaseId: result.releaseId,
           releaseSequence: result.releaseSequence,
           breakingChanges: result.breakingChanges,
         },
+        ...(result.appliedBaseline.releaseSequence !== chain.baseline.releaseSequence
+          ? {
+              pendingChange: {
+                kind: "activated" as const,
+                releaseId: result.appliedBaseline.releaseId,
+              },
+            }
+          : {}),
       });
-    } else {
-      pendingOffer = null;
-      set({ actionError: result.reason, offerReleaseId: null });
+      return;
     }
+    applyCatchUpOutcome(result, set, get);
   },
 
-  confirmUpdate: async () => {
-    const store = tauriCatalogStore();
-    const baseline = get().baseline;
+  confirmUpdate: async (deps?: CatalogCheckDeps) => {
+    const store: CatalogStore | null =
+      deps?.store !== undefined ? deps.store : tauriCatalogStore();
+    const chain = pendingChain;
     const confirmation = get().confirmation;
-    if (store === null || baseline === null || pendingOffer === null || confirmation === null) return;
+    if (store === null || chain === null || confirmation === null) return;
     set({ actionError: null });
-    const result = await stageCatalogUpdate(pendingOffer, baseline, {
+    const result = await runCatalogCatchUp(chain.steps.slice(chain.nextIndex), chain.baseline, {
       store,
       confirmedBreakingChanges: confirmation.breakingChanges,
     });
-    if (result.status === "activated") {
-      pendingOffer = null;
-      set({
-        pendingChange: { kind: "activated", releaseId: result.releaseId },
-        offerReleaseId: null,
-        confirmation: null,
-      });
-    } else if (result.status === "confirmation-required") {
-      // The manifest changed between passes; the new authenticated
-      // lists replace the old ones and need a fresh decision.
+    if (result.status === "confirmation-required") {
+      // A later step needs its own confirmation (or the confirmed
+      // step's lists changed): the new authenticated lists replace
+      // the old ones and need a fresh decision.
+      pendingChain = {
+        ...chain,
+        nextIndex: chain.nextIndex + result.stepIndex,
+        baseline: result.appliedBaseline,
+      };
       set({
         confirmation: {
           releaseId: result.releaseId,
           releaseSequence: result.releaseSequence,
           breakingChanges: result.breakingChanges,
         },
-        actionError: "the removal lists changed; review the new lists before confirming",
+        actionError: "review the removal lists before confirming",
+        ...(result.appliedBaseline.releaseSequence !== chain.baseline.releaseSequence
+          ? {
+              pendingChange: {
+                kind: "activated" as const,
+                releaseId: result.appliedBaseline.releaseId,
+              },
+            }
+          : {}),
       });
-    } else {
-      pendingOffer = null;
-      set({ actionError: result.reason, confirmation: null, offerReleaseId: null });
+      return;
     }
+    applyCatchUpOutcome(result, set, get);
   },
 
-  cancelConfirmation: () => set({ confirmation: null, actionError: null }),
+  cancelConfirmation: () => {
+    // Declining a removal-bearing step ends the chain: the steps
+    // after it never apply. Steps already applied stay applied
+    // (their pendingChange, when set, still stands).
+    pendingChain = null;
+    set({
+      confirmation: null,
+      actionError: null,
+      offerReleaseId: null,
+      ...(get().pendingChange === null ? { checkState: "no-update" as const } : {}),
+    });
+  },
 
   rollBack: async () => {
     const store = tauriCatalogStore();

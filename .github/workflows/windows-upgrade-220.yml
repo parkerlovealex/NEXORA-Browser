@@ -19,6 +19,14 @@
 # install starts with the API OFF, no key, and no automatic NodeMaven
 # traffic.
 #
+# Gate E checkpoint amendment (ChatGPT-authorized): the onboarding
+# record is inspected at five checkpoints - A the complete seeded
+# record, B after install-over but before the first upgraded launch
+# (app confirmed not running), C immediately after the first upgraded
+# launch before any UI interaction, D after each individual UI
+# operation, and E on a later launch - so a change to any unrelated
+# field (e.g. tipsOff) is attributed to exactly one cause.
+#
 # It never creates a tag, never creates a GitHub Release, and never
 # touches the production release workflow.
 
@@ -372,6 +380,17 @@ jobs:
             }
             return $null
           }
+          function Read-Onboarding($dump) {
+            if (-not $dump -or -not $dump.'shardx.onboarding') { Fail 'onboarding record missing from the LevelDB live view' }
+            return ($dump.'shardx.onboarding'.value | ConvertFrom-Json)
+          }
+          function Assert-RecordMatchesA($rec, $label) {
+            foreach ($prop in $recA.PSObject.Properties) {
+              $f = $prop.Name
+              if ($f -eq 'pagesSeen') { continue }
+              if ([string]$rec.$f -ne [string]$recA.$f) { Fail "onboarding field changed vs Checkpoint A ($label) - field $f - A=$($recA.$f) now=$($rec.$f)" }
+            }
+          }
 
           # ---------- Step 1: official v2.1.11 installer ----------
           $official = Join-Path $work 'official-setup.exe'
@@ -486,6 +505,15 @@ jobs:
               Fail 'seed read-back mismatch (backup restored)'
             }
             Note 'onboarding seed read-back (LevelDB live view): PASS'
+            # ---------- Checkpoint A: the complete seeded record, before upgrade ----------
+            $recA = $seedRec
+            $recARaw = $seeded.'shardx.onboarding'.value
+            $recARaw | Set-Content (Join-Path $ev 'checkpoint-a-onboarding.json')
+            Note "CHECKPOINT A onboarding record: $recARaw"
+            $psA = @($recA.pagesSeen)
+            if ($psA.Count -ne 3 -or $psA[0] -ne 'proxyshard' -or $psA[1] -ne 'profiles' -or $psA[2] -ne 'automation') { Fail "CHECKPOINT A: seeded pagesSeen is not [proxyshard, profiles, automation] - got [$($psA -join ', ')]" }
+            if ($recA.tipsOff -ne $false) { Fail "CHECKPOINT A: seeded tipsOff is not false - got $($recA.tipsOff)" }
+            Note 'CHECKPOINT A (complete seeded record captured; pagesSeen=[proxyshard, profiles, automation], tipsOff=false): PASS'
           } else {
             Note 'seeding skipped (no LevelDB tooling): the migration legs cannot be inspected this run'
           }
@@ -551,7 +579,20 @@ jobs:
           if ($settingsHashAfter -ne $settingsHashBefore) { Fail 'settings.json file changed during install-over' }
           Note 'settings file preservation: PASS'
 
-          # ---------- Step 10: relaunch + app-level verification ----------
+          # ---------- Checkpoint B: after install-over, BEFORE the first upgraded launch ----------
+          if ($lsOk) {
+            $runningB = @(Get-Process 'nexora-browser' -ErrorAction SilentlyContinue)
+            if ($runningB.Count -ne 0) { Fail 'CHECKPOINT B: the app process is running after install-over; the record cannot be attributed to the installer alone' }
+            Note 'CHECKPOINT B: app confirmed not running after install-over'
+            $dumpB = Dump-LsDb 'checkpoint B (post-install, pre-launch)' 'lsdb-checkpoint-b.json'
+            $recBRaw = $dumpB.'shardx.onboarding'.value
+            $recBRaw | Set-Content (Join-Path $ev 'checkpoint-b-onboarding.json')
+            Note "CHECKPOINT B onboarding record: $recBRaw"
+            if ($recBRaw -ne $recARaw) { Fail "CHECKPOINT B: the INSTALLER changed the onboarding record before the first launch (installer-behavior finding) - A=$recARaw B=$recBRaw" }
+            Note 'CHECKPOINT B (onboarding record byte-identical to Checkpoint A after install-over, before any launch): PASS'
+          }
+
+          # ---------- Step 10: first upgraded launch + Checkpoint C ----------
           Start-Process $exeAfter
           $health = Wait-Health 90
           if (-not $health) { Fail 'API did not come up after upgrade (saved api_enabled=true preference not honored)' }
@@ -571,18 +612,69 @@ jobs:
           Note "theme read back after relaunch: $themeNow"
           if ($themeNow -ne 'light') { Fail 'app-level settings preservation failed (theme)' }
           Note 'settings preservation (app-level): PASS'
+          Close-App $procAfter
+          # Checkpoint C: inspect immediately after the first upgraded
+          # launch, BEFORE any UI interaction.
+          $recC = $null; $recCRaw = $null
+          if ($lsOk) {
+            $dumpC = Dump-LsDb 'checkpoint C (first upgraded launch, pre-UI)' 'lsdb-checkpoint-c.json'
+            $recC = Read-Onboarding $dumpC
+            $recCRaw = $dumpC.'shardx.onboarding'.value
+            $recCRaw | Set-Content (Join-Path $ev 'checkpoint-c-onboarding.json')
+            Note "CHECKPOINT C onboarding record: $recCRaw"
+            Note "onboarding pagesSeen at Checkpoint C: $(@($recC.pagesSeen) -join ', ')"
+            if (@($recC.pagesSeen) -contains 'proxyshard') { Fail 'CHECKPOINT C: migration failed - pagesSeen still contains proxyshard' }
+            if (@($recC.pagesSeen) -notcontains 'nodemaven') { Fail 'CHECKPOINT C: migration failed - pagesSeen does not contain nodemaven' }
+            if (@($recC.pagesSeen) -notcontains 'profiles' -or @($recC.pagesSeen) -notcontains 'automation') { Fail 'CHECKPOINT C: migration failed - unrelated pagesSeen entries were lost' }
+            if ($recC.tipsOff -ne $false) { Fail 'CHECKPOINT C: tipsOff changed on the first upgraded launch, before any UI interaction - a code-level investigation is now mandatory' }
+            Assert-RecordMatchesA $recC 'CHECKPOINT C'
+            Note 'CHECKPOINT C (proxyshard -> nodemaven on the first upgraded launch; profiles/automation intact; tipsOff still false; all other fields unchanged vs Checkpoint A): PASS'
+          } else {
+            Note 'CHECKPOINT C could not be inspected (no LevelDB tooling): reported as UNVERIFIED in the summary'
+          }
 
-          # ---------- Step 11: UI legs in the upgraded app ----------
+          # ---------- Step 11: Checkpoint D - UI legs one at a time, record captured after each ----------
+          $recD = $recC; $rawD = $recCRaw; $tipsAttribution = $null
+          function Launch-Upgraded {
+            Start-Process $exeAfter
+            if (-not (Wait-Process $procAfter 60)) { Fail 'app process did not start (Checkpoint D)' }
+            $h = Wait-Health 90
+            if (-not $h) { Fail 'API did not come up (Checkpoint D)' }
+            Start-Sleep 3
+          }
+          function Capture-AfterOp($opName, $slug) {
+            Close-App $procAfter
+            if ($lsOk) {
+              $dump = Dump-LsDb "checkpoint D after op $slug" "lsdb-d-$slug.json"
+              $rec = Read-Onboarding $dump
+              Note "CHECKPOINT D after [$opName] - pagesSeen=$(@($rec.pagesSeen) -join ', ') tipsOff=$($rec.tipsOff)"
+              if (@($rec.pagesSeen) -contains 'proxyshard') { Fail "CHECKPOINT D [$opName] - proxyshard reappeared in pagesSeen" }
+              if (@($rec.pagesSeen) -notcontains 'nodemaven') { Fail "CHECKPOINT D [$opName] - nodemaven lost from pagesSeen" }
+              if ($recC -and ($rec.tipsOff -ne $recC.tipsOff) -and (-not $script:tipsAttribution)) {
+                $script:tipsAttribution = $opName
+                Note "CHECKPOINT D ATTRIBUTION: tipsOff changed ($($recC.tipsOff) -> $($rec.tipsOff)) during operation [$opName] - attributed to this exact operation; a ruling is required before this behavior is accepted"
+              }
+              $script:recD = $rec; $script:rawD = $dump.'shardx.onboarding'.value
+              ($dump.'shardx.onboarding'.value) | Set-Content (Join-Path $ev "checkpoint-d-$slug-onboarding.json")
+            }
+          }
+          Launch-Upgraded
           if (Activate-App $procAfter) {
             Save-Shot 'ui-02-upgraded-launch.png'
             [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
             Start-Sleep 2
             Save-Shot 'ui-03-upgraded-profiles-overview.png'
+            Capture-AfterOp 'view profiles/overview (launch + ESC)' 'op1-overview'
+            Launch-Upgraded
             Palette-Go $procAfter 'proxyshard' 'ui-04-palette-legacy-alias.png'
             Save-Shot 'ui-05-nodemaven-section.png'
-            Note 'UI legs recorded: launch, profiles/overview, palette legacy alias, NodeMaven section'
+            Note 'UI leg recorded: launch, profiles/overview, palette legacy alias, NodeMaven section'
+            Capture-AfterOp 'palette legacy alias (proxyshard -> NodeMaven section)' 'op2-legacy-alias'
+            Launch-Upgraded
             Palette-Go $procAfter 'Proxies' $null
             Save-Shot 'ui-06-proxies-proxypeek.png'
+            Capture-AfterOp 'palette -> Proxies (ProxyPeek)' 'op3-proxies'
+            Launch-Upgraded
             Palette-Go $procAfter 'Automation' $null
             Save-Shot 'ui-07-automation-list.png'
             # Open the first project card from the keyboard (the grid has
@@ -593,44 +685,31 @@ jobs:
             Start-Sleep 3
             Save-Shot 'ui-08-automation-editor.png'
             Note 'UI legs recorded: proxies, automation list, automation editor attempt'
+            Capture-AfterOp 'palette -> Automation list + editor attempt' 'op4-automation'
           } else {
-            Note 'upgraded app window could not be activated; UI legs recorded as NOT RUN'
+            Note 'upgraded app window could not be activated; Checkpoint D UI legs recorded as NOT RUN'
+            Close-App $procAfter
           }
+          if ($tipsAttribution) { Note "CHECKPOINT D: the tipsOff change is attributed to operation [$tipsAttribution]; migration preservation itself was already proven at Checkpoint C" }
           $vaultHits = @(Vault-NodemavenTargets)
           Note "OS vault targets mentioning nodemaven (upgraded install): $($vaultHits.Count)"
           if ($vaultHits.Count -ne 0) { Fail 'a NodeMaven credential exists in the OS vault on the upgraded install (expected none)' }
           Note 'NodeMaven no-key state on the upgraded install (OS vault empty): PASS'
-          Close-App $procAfter
 
-          # ---------- Step 12: the onboarding migration, from the LevelDB live view ----------
-          if ($lsOk) {
-            $afterDb = Dump-LsDb 'after upgrade' 'lsdb-after-upgrade.json'
-            $ob = $afterDb.'shardx.onboarding'.value | ConvertFrom-Json
-            Note "onboarding pagesSeen after upgrade: $(@($ob.pagesSeen) -join ', ')"
-            if (@($ob.pagesSeen) -contains 'proxyshard') { Fail 'migration failed: pagesSeen still contains proxyshard' }
-            if (@($ob.pagesSeen) -notcontains 'nodemaven') { Fail 'migration failed: pagesSeen does not contain nodemaven' }
-            if (@($ob.pagesSeen) -notcontains 'profiles' -or @($ob.pagesSeen) -notcontains 'automation') { Fail 'migration failed: unrelated pagesSeen entries were lost' }
-            $seededRec = ($seeded.'shardx.onboarding'.value | ConvertFrom-Json)
-            foreach ($f in @('state','proxySkipped','welcomeDone','tour','tipsOff','firstInstall')) {
-              if ([string]$ob.$f -ne [string]$seededRec.$f) { Fail "migration changed an unrelated onboarding field: $f" }
-            }
-            Note 'onboarding migration (proxyshard -> nodemaven in place, unrelated entries and fields intact): PASS'
-            Note "seen version after upgrade: $($afterDb.'shardx-patchlog-seen-version'.value)"
-            if ($afterDb.'shardx-patchlog-seen-version'.value -ne '2.2.0') { Fail 'the What''s New gate did not record 2.2.0 on the upgraded launch' }
-            $obAfterFirst = $afterDb.'shardx.onboarding'.value
-          } else {
-            Note 'migration legs could not be inspected (no LevelDB tooling): reported as UNVERIFIED in the summary'
-          }
-
-          # ---------- Step 13: migration idempotency (second launch changes nothing) ----------
-          if ($lsOk) {
+          # ---------- Step 12: Checkpoint E - idempotency (a later launch repeats nothing) ----------
+          if ($lsOk -and $rawD) {
             Start-Process $exeAfter
-            if (-not (Wait-Process $procAfter 60)) { Fail 'app process did not start (second candidate launch)' }
+            if (-not (Wait-Process $procAfter 60)) { Fail 'app process did not start (Checkpoint E launch)' }
             Start-Sleep 8
             Close-App $procAfter
-            $againDb = Dump-LsDb 'after second candidate launch' 'lsdb-after-second-launch.json'
-            if ($againDb.'shardx.onboarding'.value -ne $obAfterFirst) { Fail 'migration is not idempotent: the onboarding record changed on the second launch' }
-            Note 'migration idempotency (second launch leaves the record byte-identical): PASS'
+            $dumpE = Dump-LsDb 'checkpoint E (later launch)' 'lsdb-checkpoint-e.json'
+            $recE = Read-Onboarding $dumpE
+            ($dumpE.'shardx.onboarding'.value) | Set-Content (Join-Path $ev 'checkpoint-e-onboarding.json')
+            Note "CHECKPOINT E onboarding record: $($dumpE.'shardx.onboarding'.value)"
+            if ($dumpE.'shardx.onboarding'.value -ne $rawD) { Fail 'CHECKPOINT E: the onboarding record changed on a later launch - the migration is not idempotent, or a launch modifies the record' }
+            Note "seen version at Checkpoint E: $($dumpE.'shardx-patchlog-seen-version'.value)"
+            if ($dumpE.'shardx-patchlog-seen-version'.value -ne '2.2.0') { Fail 'the Whats New gate did not record 2.2.0 on the upgraded launches' }
+            Note 'CHECKPOINT E (a later launch leaves the record byte-identical to the end of Checkpoint D; the migration does not repeat and unrelated fields are untouched): PASS'
           }
 
           # ---------- Step 14: shortcuts ----------

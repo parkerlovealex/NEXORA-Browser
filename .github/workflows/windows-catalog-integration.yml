@@ -1,0 +1,493 @@
+# NEXORA — Windows Catalog Integration Test (v2.3.0 Stage 1)
+#
+# Manual-only, single-job, disposable-runner integration test for
+# the catalog pipeline in the INSTALLED application (second
+# corrective ruling, step 7): the owner must be the final
+# confirmation of the sequence 5 → 6 update, not its first
+# integration test. This workflow builds the verification
+# installer from the exact commit given as a dispatch input (the
+# Windows Verification Build recipe, including the catalog
+# integrity guards and the packaging identity assertions),
+# installs it, and drives the real app through the whole catalog
+# journey against the LIVE published catalog releases:
+#
+#   Phase A — reach a sequence-5 active catalog through the app's
+#   own machinery: fresh install (bundled sequence 3) → Check now
+#   → the live pointer offers sequence 6 → Download and activate
+#   (the verified 4→5→6 catch-up) → restart (stored snapshot
+#   reload: sequence 6 active) → Roll back → restart (sequence 5
+#   active). The app is now at the owner's exact starting point.
+#
+#   Phase B — the owner's sequence, rehearsed end to end:
+#   Check now → sequence 6 offered → Download and activate →
+#   restart → sequence 6 active → Check now → no update found →
+#   Roll back → restart → sequence 5 → Check now → Download and
+#   activate → restart → sequence 6 active again.
+#
+# Driving is by UI Automation against the app's own Settings →
+# Catalog section (the same buttons the owner clicks), with a
+# screenshot at every step; state is additionally asserted from
+# the on-disk catalog store (pointer.json, snapshot list,
+# check-history.json) after each transition. It never creates a
+# tag, never creates a GitHub Release, and never touches the
+# production release workflow.
+
+name: NEXORA — Windows Catalog Integration Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  catalog-integration:
+    name: installed-app catalog integration (5 to 6 and back)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Verify catalog integrity (source)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs public/catalog
+
+      - name: Build frontend (catalog guard)
+        run: npm run build
+
+      - name: Verify catalog integrity (dist)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs dist/catalog
+
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/x86_64-pc-windows-msvc" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Build Tauri bundle (no updater artifacts, no signing secrets)
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Packaging identity assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($msg) { Write-Host "::error::$msg"; throw $msg }
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectProduct = $conf.productName
+          $expectVersion = $conf.version
+          Write-Host "expected identity: product=$expectProduct version=$expectVersion"
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq 'nexora-browser' }
+          if (-not $pkg) { Fail 'cargo metadata: the nexora-browser package was not found' }
+          $bins = @($pkg.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -ExpandProperty name)
+          if ($bins.Count -ne 1 -or $bins[0] -ne 'nexora-browser') { Fail "expected exactly one binary target named nexora-browser, found: $($bins -join ', ')" }
+          $rel = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          if (-not (Test-Path (Join-Path $rel 'nexora-browser.exe'))) { Fail "app build output missing: $rel/nexora-browser.exe" }
+          $helperHits = @(Get-ChildItem $rel -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue)
+          if ($helperHits.Count -ne 0) { Fail "helper binary present in the app build output: $($helperHits[0].FullName)" }
+          $setup = Get-ChildItem "$rel/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS setup exe produced' }
+          Write-Host "NSIS installer: $($setup.Name) size: $($setup.Length)"
+          if ($setup.Length -lt 5MB) { Fail "NSIS installer is implausibly small: $($setup.Length) bytes" }
+          Write-Host 'PACKAGING IDENTITY ASSERTIONS: PASS'
+
+      - name: Catalog integration in the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'catalog-integration-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $notes = Join-Path $ev 'notes.txt'
+          function Note($msg) {
+            $line = "[$(Get-Date -Format HH:mm:ss)] $msg"
+            Write-Host $line
+            Add-Content $notes $line
+          }
+          function Fail($msg) {
+            Note "FAIL: $msg"
+            Write-Host "::error::$msg"
+            throw $msg
+          }
+          Note "evidence dir: $ev"
+
+          # ---------- process / window helpers (upgrade-rig pattern) ----------
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32 {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+          }
+          '@
+          function Close-App {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+            Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+          function Activate-App {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($p) {
+                [Win32]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+                [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+                Start-Sleep 1
+                return $true
+              }
+              Start-Sleep 1
+            }
+            return $false
+          }
+          function Save-Shot($name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $path = Join-Path $ev $name
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Note "screenshot saved: $name"
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+
+          # ---------- UI Automation helpers ----------
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $AE = [System.Windows.Automation.AutomationElement]
+          function Get-Root {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if (-not $p) { return $null }
+            try { return $AE::FromHandle($p.MainWindowHandle) } catch { return $null }
+          }
+          function Find-ByName($root, $name) {
+            $cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $name)
+            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))
+          }
+          function All-Elements($root) {
+            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+          }
+          function Dump-Tree($file) {
+            $root = Get-Root
+            if (-not $root) { Add-Content (Join-Path $ev $file) 'no app window'; return }
+            $lines = @()
+            foreach ($el in (All-Elements $root)) {
+              $lines += "$($el.Current.ControlType.ProgrammaticName) | $($el.Current.Name)"
+              if ($lines.Count -gt 3000) { break }
+            }
+            $lines | Set-Content (Join-Path $ev $file)
+            Note "UIA tree dumped: $file ($($lines.Count) elements)"
+          }
+          function Wait-Element($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $els = Find-ByName $root $name
+                if ($els.Count -gt 0) { return $els[0] }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Wait-TextLike($pattern, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  $n = $el.Current.Name
+                  if ($n -and $n -match $pattern) { return $n }
+                }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Invoke-Element($el) {
+            $pat = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            $r = $el.Current.BoundingRectangle
+            if ($r.Width -gt 0 -and $r.Height -gt 0) {
+              $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+              [Win32]::SetCursorPos($x, $y) | Out-Null
+              Start-Sleep -Milliseconds 300
+              [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+              [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+              return $true
+            }
+            return $false
+          }
+          function Click-ByName($name, $timeoutSec) {
+            $el = Wait-Element $name $timeoutSec
+            if (-not $el) { Dump-Tree "uia-missing-$($name -replace '[^A-Za-z0-9]','_').txt"; Fail "UI element not found: $name" }
+            if (-not (Invoke-Element $el)) { Fail "could not invoke UI element: $name" }
+            Note "clicked: $name"
+            Start-Sleep 2
+          }
+          function Wait-Status($pattern, $timeoutSec, $label) {
+            $t = Wait-TextLike $pattern $timeoutSec
+            if (-not $t) {
+              Save-Shot "fail-status-$($label -replace '[^A-Za-z0-9]','_').png"
+              Dump-Tree "uia-fail-$($label -replace '[^A-Za-z0-9]','_').txt"
+              Fail "status not reached within ${timeoutSec}s: $label (pattern: $pattern)"
+            }
+            Note "status reached: $t"
+            return $t
+          }
+
+          # ---------- catalog store state (on-disk assertions) ----------
+          $storeDir = Join-Path $env:APPDATA 'nexora-browser\catalog-store'
+          function Read-Pointer {
+            $f = Join-Path $storeDir 'pointer.json'
+            if (-not (Test-Path $f)) { return $null }
+            try { return (Get-Content $f -Raw | ConvertFrom-Json) } catch { return $null }
+          }
+          function Assert-Pointer($expectId, $expectSeq, $label) {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Read-Pointer
+              if ($p -and $p.activeReleaseId -eq $expectId -and $p.releaseSequence -eq $expectSeq) {
+                Note "pointer OK ($label): active=$($p.activeReleaseId) seq=$($p.releaseSequence) previous=$($p.previousReleaseId)"
+                return
+              }
+              Start-Sleep 2
+            }
+            $raw = $null
+            $f = Join-Path $storeDir 'pointer.json'
+            if (Test-Path $f) { $raw = Get-Content $f -Raw }
+            Fail "pointer mismatch ($label): expected active=$expectId seq=$expectSeq, found: $raw"
+          }
+          function Dump-State($label) {
+            $snap = Join-Path $ev "state-$label.txt"
+            $lines = @("== $label ==")
+            $pf = Join-Path $storeDir 'pointer.json'
+            if (Test-Path $pf) { $lines += "pointer.json: $(Get-Content $pf -Raw)" }
+            $pv = Join-Path $storeDir 'pointer.previous.json'
+            if (Test-Path $pv) { $lines += "pointer.previous.json: $(Get-Content $pv -Raw)" }
+            $snaps = Join-Path $storeDir 'snapshots'
+            if (Test-Path $snaps) { $lines += "snapshots: $((Get-ChildItem $snaps -Directory | Select-Object -ExpandProperty Name) -join ', ')" }
+            $ch = Join-Path $storeDir 'check-history.json'
+            if (Test-Path $ch) { $lines += "check-history.json: $(Get-Content $ch -Raw)"; Copy-Item $ch (Join-Path $ev "check-history-$label.json") }
+            $lines | Set-Content $snap
+            Note "state dumped: $label"
+          }
+
+          # ---------- navigation ----------
+          function Open-CatalogSection {
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+            Click-ByName 'Settings' 90
+            Click-ByName 'Catalog' 90
+            $t = Wait-TextLike 'Device catalog' 90
+            if (-not $t) { Dump-Tree 'uia-catalog-open-fail.txt'; Save-Shot 'fail-catalog-open.png'; Fail 'Catalog section did not open' }
+            Note 'Catalog section open'
+          }
+          function Assert-ActiveCatalog($expectId, $label) {
+            $t = Wait-TextLike "^$([regex]::Escape($expectId))$" 60
+            if (-not $t) { Save-Shot "fail-active-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "active catalog value not shown ($label): expected $expectId" }
+            Note "active catalog shown ($label): $t"
+          }
+          function Restart-App($exe) {
+            Close-App
+            Start-Process $exe
+            $h = Wait-Health 90
+            if (-not $h) { Fail 'health endpoint did not answer after restart' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window after restart' }
+            Note 'app restarted, health OK'
+          }
+
+          # ---------- install ----------
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectVersion = $conf.version
+          $setup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS installer to test' }
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "silent install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'silent install failed' }
+          Start-Sleep 3
+          $exe = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe'
+          if (-not (Test-Path $exe)) { Fail 'installed nexora-browser.exe not found' }
+          Note "installed exe: $exe"
+
+          # First launch: settings.json appears; the first-run gate
+          # downloads the engine in the background meanwhile.
+          Start-Process $exe
+          $settingsPath = Join-Path $env:APPDATA 'nexora-browser\settings.json'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after install' }
+          Note "health: name=$($health.name) version=$($health.version)"
+          if ($health.name -ne 'nexora-browser') { Fail "health name mismatch: $($health.name)" }
+          if ($health.version -ne $expectVersion) { Fail "health version mismatch: $($health.version)" }
+
+          # Wait out the first-run gate (engine download): the main
+          # sidebar's Settings entry appears only once the gate lifts.
+          $gate = Wait-Element 'Settings' 900
+          if (-not $gate) { Save-Shot 'fail-first-run-gate.png'; Dump-Tree 'uia-gate-fail.txt'; Fail 'the main UI did not appear (first-run gate did not lift)' }
+          Note 'main UI present (first-run gate lifted)'
+          Save-Shot 'ui-00-main.png'
+
+          # ================= Phase A: bundled 3 → climb → 6 → back to 5 =================
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.11.28.3' 'A0-bundled'
+          Save-Shot 'ui-a0-bundled-catalog.png'
+          # The startup auto-check may already be running or done;
+          # wait until the section is not mid-check, then make sure
+          # an offer is on the table.
+          $null = Wait-TextLike 'Update available for verification: 2026\.12\.05\.2|Not checked yet' 300
+          $offered = Wait-TextLike 'Update available for verification: 2026\.12\.05\.2' 5
+          if (-not $offered) {
+            Click-ByName 'Check now' 60
+            Wait-Status 'Update available for verification: 2026\.12\.05\.2' 300 'A1-offered' | Out-Null
+          } else { Note "status reached: $offered" }
+          Save-Shot 'ui-a1-offered.png'
+          Click-ByName 'Download and activate' 60
+          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 1200 'A2-activated' | Out-Null
+          Assert-Pointer '2026.12.05.2' 6 'A2'
+          Dump-State 'a2-activated'
+          Save-Shot 'ui-a2-activated.png'
+          Restart-App $exe
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.12.05.2' 'A3-active-6'
+          Save-Shot 'ui-a3-active-6.png'
+          Click-ByName 'Roll back to previous catalog' 60
+          Wait-Status 'Rolled back to catalog 2026\.12\.05\.1\.' 300 'A4-rolled-back' | Out-Null
+          Restart-App $exe
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.12.05.1' 'A5-active-5'
+          Assert-Pointer '2026.12.05.1' 5 'A5'
+          Dump-State 'a5-active-5'
+          Save-Shot 'ui-a5-active-5.png'
+          Note 'PHASE A COMPLETE: sequence-5 baseline reached through the app itself'
+
+          # ================= Phase B: the owner's 5 → 6 sequence =================
+          Click-ByName 'Check now' 60
+          Wait-Status 'Update available for verification: 2026\.12\.05\.2' 300 'B1-offered' | Out-Null
+          Save-Shot 'ui-b1-offered.png'
+          Click-ByName 'Download and activate' 60
+          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B2-activated' | Out-Null
+          Assert-Pointer '2026.12.05.2' 6 'B2'
+          Restart-App $exe
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.12.05.2' 'B3-active-6'
+          Dump-State 'b3-active-6'
+          Save-Shot 'ui-b3-active-6.png'
+          Click-ByName 'Check now' 60
+          Wait-Status 'No catalog update found' 300 'B4-current' | Out-Null
+          Save-Shot 'ui-b4-current.png'
+          Click-ByName 'Roll back to previous catalog' 60
+          Wait-Status 'Rolled back to catalog 2026\.12\.05\.1\.' 300 'B5-rolled-back' | Out-Null
+          Restart-App $exe
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.12.05.1' 'B6-active-5'
+          Click-ByName 'Check now' 60
+          Wait-Status 'Update available for verification: 2026\.12\.05\.2' 300 'B7-offered' | Out-Null
+          Click-ByName 'Download and activate' 60
+          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B8-activated' | Out-Null
+          Restart-App $exe
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.12.05.2' 'B9-active-6-again'
+          Assert-Pointer '2026.12.05.2' 6 'B9'
+          Dump-State 'b9-final'
+          Save-Shot 'ui-b9-active-6-again.png'
+          Note 'PHASE B COMPLETE: 5 → 6, current, rollback to 5, forward to 6 again — all in the installed app'
+          Note 'CATALOG INTEGRATION: ALL STEPS PASSED'
+          Close-App
+
+      - name: Upload catalog integration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-integration-evidence
+          path: ${{ runner.temp }}/catalog-integration-evidence
+          if-no-files-found: warn
+
+      - name: Uninstall the test install
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\uninstall.exe'
+          if (Test-Path $uninstaller) {
+            Start-Process $uninstaller -ArgumentList '/S' -Wait | Out-Null
+            Start-Sleep 3
+            Write-Host 'test install removed'
+          }

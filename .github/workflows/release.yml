@@ -216,6 +216,15 @@ jobs:
         shell: bash
         run: rm -rf "src-tauri/target/${{ matrix.target }}/release/bundle"
 
+      # The Cargo cache restores the target dir whole, so artifacts of
+      # the removed nm_vault_check target would otherwise sit beside
+      # this build's output and the Windows identity assertions below
+      # would measure the cache, not the build. Purge them, like the
+      # stale bundles above.
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/${{ matrix.target }}" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
       # Gatekeeper wants three things and accepts no two of them: a Developer ID
       # signature, the hardened runtime, and notarization. Tauri does all three
       # when these are set — it makes a temporary keychain from APPLE_CERTIFICATE,

@@ -93,6 +93,15 @@ jobs:
         shell: bash
         run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
 
+      # The Cargo cache restores the target dir whole, so artifacts of
+      # the removed nm_vault_check target (built by the defective RC
+      # run) would otherwise sit beside this build's output and the
+      # identity assertions below would measure the cache, not the
+      # build. Purge them, like the stale bundles above.
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/x86_64-pc-windows-msvc" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
       - name: Build Tauri bundle (no updater artifacts, no signing secrets)
         shell: bash
         run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'

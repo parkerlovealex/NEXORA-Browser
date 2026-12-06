@@ -7,6 +7,7 @@ import {
   restoreBundledCatalog,
   stageCatalogUpdate,
   type CatalogBaseline,
+  type CatalogStepOffer,
 } from "./catalogStaging.ts";
 import {
   tauriCatalogStore,
@@ -113,14 +114,27 @@ const NO_UPDATE_REASONS = new Set([
 export function mapDiscoveryToCheck(
   result: CatalogDiscoveryResult,
   activeReleaseId: string | null,
-): { state: CatalogCheckState; offer: Extract<CatalogDiscoveryResult, { status: "offer" }> | null; reason: string | null } {
+): { state: CatalogCheckState; offer: CatalogStepOffer | null; reason: string | null } {
   if (result.status === "offer") {
     if (activeReleaseId !== null && result.catalogReleaseId === activeReleaseId) {
       return { state: "no-update", offer: null, reason: null };
     }
     // Amendment C: the offer is a candidate ID only. Its sequence and
     // type are authenticated later, inside the staging pipeline.
-    return { state: "available", offer: result, reason: null };
+    // (v2.3.0 Stage 1: adapted to the step offer — the API path
+    // declares no sequence and carries no pointer pre-check.)
+    return {
+      state: "available",
+      offer: {
+        releaseTag: result.releaseTag,
+        catalogReleaseId: result.catalogReleaseId,
+        manifestUrl: result.assets.manifest.downloadUrl,
+        signatureUrl: result.assets.signature.downloadUrl,
+        declaredSequence: null,
+        manifestPrecheck: null,
+      },
+      reason: null,
+    };
   }
   if (NO_UPDATE_REASONS.has(result.reason)) {
     return { state: "no-update", offer: null, reason: null };
@@ -179,7 +193,7 @@ type State = {
 
 /** The full discovery offer behind offerReleaseId, kept in memory
  *  only (never persisted, never trusted beyond the pipeline). */
-let pendingOffer: Extract<CatalogDiscoveryResult, { status: "offer" }> | null = null;
+let pendingOffer: CatalogStepOffer | null = null;
 
 export const useCatalogStore = create<State>((set, get) => ({
   snapshot: null,

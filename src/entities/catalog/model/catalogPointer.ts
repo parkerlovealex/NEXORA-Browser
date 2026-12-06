@@ -207,7 +207,7 @@ export function catalogReleaseAssetUrl(releaseTag: string, fileName: string): st
  *  early failure — the signature verification that follows remains
  *  the only authenticity judgment. */
 export function pointerManifestPrecheck(
-  pointer: CatalogPointer,
+  pointer: Pick<CatalogPointer, "manifest">,
   manifestBytes: Uint8Array,
   manifestSha256: string,
 ): string | null {

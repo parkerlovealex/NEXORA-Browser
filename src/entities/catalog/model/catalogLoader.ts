@@ -47,7 +47,45 @@ export interface CatalogFiles {
    *  Present exactly when the snapshot's manifest lists the uaCatalog
    *  artifact; the validation core enforces that agreement both ways. */
   uaCatalog?: Uint8Array;
+  /** The Tier-2 grouped index (v2.3.0 Stage 1) is never carried as
+   *  bytes — at ~69 MB it stays native-side. What crosses into the
+   *  validation core is the native side's ATTESTATION: the stored
+   *  artifact's measured size and SHA-256 plus the device count
+   *  from its full structural validation. Present exactly when the
+   *  snapshot's manifest lists the groupedIndex artifact; the core
+   *  enforces that agreement both ways and checks the attestation
+   *  against the signed manifest entry. */
+  groupedIndex?: GroupedIndexAttestation;
 }
+
+/** The native grouped-index validation result (v2.3.0 Stage 1):
+ *  produced only after the whole document has been streamed,
+ *  hash-checked and structurally validated on the native side. */
+export interface GroupedIndexAttestation {
+  sizeBytes: number;
+  sha256: string;
+  deviceCount: number;
+}
+
+/** The artifact role registry (v2.3.0 Stage 1) — the single
+ *  replacement for every fixed asset list the pipeline used to
+ *  keep. The signature-verified manifest is the only authority on
+ *  WHICH artifacts a release carries; this registry is the build's
+ *  authority on which roles it understands, the file each role
+ *  must name, the schema versions it accepts, the size cap it
+ *  enforces, and how the artifact is delivered. A manifest naming
+ *  a role outside this registry fails the manifest schema (the
+ *  schema's artifact allowlist mirrors these keys); a known role
+ *  with an unsupported schema version fails closed here. */
+export const CATALOG_ARTIFACT_ROLES = {
+  desktop: { file: "desktop-catalog.json", required: true, schemaVersions: [1], maxBytes: 1024 * 1024, delivery: "memory" },
+  devices: { file: "devices.json", required: true, schemaVersions: [2], maxBytes: 2 * 1024 * 1024, delivery: "memory" },
+  uaTemplates: { file: "ua_templates.json", required: true, schemaVersions: [1], maxBytes: 1024 * 1024, delivery: "memory" },
+  uaCatalog: { file: "unified-catalog.json", required: false, schemaVersions: [1], maxBytes: 2 * 1024 * 1024, delivery: "memory" },
+  groupedIndex: { file: "devices.standard.json", required: false, schemaVersions: [1], maxBytes: 256 * 1024 * 1024, delivery: "native" },
+} as const;
+
+export type CatalogArtifactRole = keyof typeof CATALOG_ARTIFACT_ROLES;
 
 /** The one unified-dataset schema version this build understands.
  *  A uaCatalog artifact declaring any other schema version is
@@ -78,6 +116,11 @@ export interface CatalogSnapshot {
       candidateTemplates: number;
       deferredTemplates: number;
     };
+    /** Present only on a Tier-2 snapshot: the grouped index's
+     *  manifest info plus the native structural validation's
+     *  device count. The index payload itself never enters this
+     *  layer (v2.3.0 Stage 1). */
+    groupedIndex?: CatalogArtifactInfo & { deviceCount: number };
   };
   counts: {
     androidDevices: number;
@@ -145,10 +188,19 @@ interface Manifest {
   signingStatus: string;
   artifacts: Record<"desktop" | "devices" | "uaTemplates", ManifestArtifact> & {
     uaCatalog?: ManifestUaCatalogArtifact;
+    groupedIndex?: ManifestArtifact;
   };
 }
 
-function parseManifest(raw: any): Manifest | null {
+/** Parse a (signature-verified) manifest into its artifact table,
+ *  against the role registry: the registry's file names and
+ *  accepted schema versions are enforced for every role the
+ *  manifest lists; roles the registry does not know never reach
+ *  here (the manifest schema rejects them first). Returns null on
+ *  any deviation — fail closed. Exported for the staging pipeline,
+ *  which builds its download list from this table and from nothing
+ *  else (v2.3.0 Stage 1: discovery is manifest-first). */
+export function parseManifestTable(raw: any): Manifest | null {
   if (!isObj(raw)) return null;
   if (raw.schemaVersion !== 1) return null;
   if (!isNonEmptyStr(raw.catalogReleaseId)) return null;
@@ -156,44 +208,40 @@ function parseManifest(raw: any): Manifest | null {
   if (!isObj(raw.signing) || typeof raw.signing.status !== "string") return null;
   if (!isObj(raw.artifacts)) return null;
   const artifacts = {} as Manifest["artifacts"];
-  const expectedFiles = {
-    desktop: "desktop-catalog.json",
-    devices: "devices.json",
-    uaTemplates: "ua_templates.json",
-  } as const;
-  for (const key of ["desktop", "devices", "uaTemplates"] as const) {
-    const a = raw.artifacts[key];
+  const parseEntry = (key: CatalogArtifactRole, a: any): ManifestArtifact | null => {
+    const role = CATALOG_ARTIFACT_ROLES[key];
     if (!isObj(a)) return null;
-    if (a.file !== expectedFiles[key]) return null;
+    if (a.file !== role.file) return null;
     if (!isNonEmptyStr(a.dataVersion)) return null;
     if (!Number.isInteger(a.schemaVersion)) return null;
+    if (!(role.schemaVersions as readonly number[]).includes(a.schemaVersion)) return null;
     if (!isHex64(a.sha256)) return null;
     if (!Number.isInteger(a.sizeBytes) || a.sizeBytes <= 0) return null;
-    artifacts[key] = {
+    return {
       file: a.file,
       dataVersion: a.dataVersion,
       schemaVersion: a.schemaVersion,
       sha256: a.sha256,
       sizeBytes: a.sizeBytes,
     };
+  };
+  for (const key of ["desktop", "devices", "uaTemplates"] as const) {
+    const entry = parseEntry(key, raw.artifacts[key]);
+    if (entry === null) return null;
+    artifacts[key] = entry;
   }
   const ua = raw.artifacts.uaCatalog;
   if (ua !== undefined) {
-    if (!isObj(ua)) return null;
-    if (ua.file !== "unified-catalog.json") return null;
-    if (!isNonEmptyStr(ua.dataVersion)) return null;
-    if (!Number.isInteger(ua.schemaVersion)) return null;
-    if (!isHex64(ua.sha256)) return null;
-    if (!Number.isInteger(ua.sizeBytes) || ua.sizeBytes <= 0) return null;
+    const entry = parseEntry("uaCatalog", ua);
+    if (entry === null) return null;
     if (!isHex64(ua.datasetChecksum)) return null;
-    artifacts.uaCatalog = {
-      file: ua.file,
-      dataVersion: ua.dataVersion,
-      schemaVersion: ua.schemaVersion,
-      sha256: ua.sha256,
-      sizeBytes: ua.sizeBytes,
-      datasetChecksum: ua.datasetChecksum,
-    };
+    artifacts.uaCatalog = { ...entry, datasetChecksum: ua.datasetChecksum };
+  }
+  const gi = raw.artifacts.groupedIndex;
+  if (gi !== undefined) {
+    const entry = parseEntry("groupedIndex", gi);
+    if (entry === null) return null;
+    artifacts.groupedIndex = entry;
   }
   return {
     releaseId: raw.catalogReleaseId,
@@ -376,7 +424,7 @@ export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Pro
   if ("error" in manifestJson) return fail(manifestJson.error);
   const manifestSchemaError = validateManifestSchema(manifestJson.value);
   if (manifestSchemaError) return fail(manifestSchemaError);
-  const manifest = parseManifest(manifestJson.value);
+  const manifest = parseManifestTable(manifestJson.value);
   if (!manifest) return fail("catalog: manifest does not match the expected schema");
 
   const parsed = {} as Record<"desktop" | "devices" | "uaTemplates", any>;
@@ -425,6 +473,31 @@ export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Pro
     if ("error" in unified) return fail(unified.error);
   }
 
+  // The grouped index, when the manifest lists one (v2.3.0 Stage 1):
+  // same both-directions agreement, but the "file" is the native
+  // side's attestation — its measured size and SHA-256 must equal
+  // the signed manifest entry exactly, and the structural
+  // validation behind the attestation already ran natively over
+  // the whole document (the blocking amendment: no prefix-only
+  // validation, no bytes through this layer).
+  const giEntry = manifest.artifacts.groupedIndex;
+  if (giEntry === undefined && files.groupedIndex !== undefined) {
+    return fail("catalog: devices.standard.json is present but the manifest does not list it");
+  }
+  if (giEntry !== undefined) {
+    const att = files.groupedIndex;
+    if (att === undefined) return fail(`catalog: missing artifact "groupedIndex"`);
+    if (att.sizeBytes !== giEntry.sizeBytes) {
+      return fail("catalog: devices.standard.json size does not match the manifest");
+    }
+    if (att.sha256 !== giEntry.sha256) {
+      return fail("catalog: devices.standard.json hash does not match the manifest");
+    }
+    if (!Number.isInteger(att.deviceCount) || att.deviceCount <= 0) {
+      return fail("catalog: devices.standard.json structural validation produced no device count");
+    }
+  }
+
   const records = parsed.uaTemplates.records as any[];
   return {
     ok: true,
@@ -454,6 +527,15 @@ export async function validateCatalogSnapshot(files: Partial<CatalogFiles>): Pro
                 verifiedTemplates: unified.verifiedTemplates,
                 candidateTemplates: unified.candidateTemplates,
                 deferredTemplates: unified.deferredTemplates,
+              },
+            }
+          : {}),
+        ...(giEntry !== undefined && files.groupedIndex !== undefined
+          ? {
+              groupedIndex: {
+                dataVersion: giEntry.dataVersion,
+                schemaVersion: giEntry.schemaVersion,
+                deviceCount: files.groupedIndex.deviceCount,
               },
             }
           : {}),

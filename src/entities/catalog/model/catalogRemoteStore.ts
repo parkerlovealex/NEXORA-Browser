@@ -4,6 +4,7 @@ import {
   type DiscoveryFetcher,
   type DiscoveryInvokeReply,
 } from "./catalogDiscovery.ts";
+import type { GroupedIndexAttestation } from "./catalogLoader.ts";
 
 /** The TypeScript side of the Rust catalog store (Phase 5.4.8.3).
  *  The store is a narrow, catalog-only surface: callers name a
@@ -20,6 +21,26 @@ export interface CatalogStore {
   /** Download one asset into staging under a streamed byte cap;
    *  resolves with the received byte count. */
   download(releaseId: string, fileName: string, url: string, maxBytes: number): Promise<number>;
+  /** Stream the grouped device index into staging, natively
+   *  (v2.3.0 Stage 1): the native side prechecks free disk space
+   *  for the COMPLETE staging operation (totalStagingBytes),
+   *  streams to a .part file with exact-size enforcement and an
+   *  incremental SHA-256, and promotes atomically only on an exact
+   *  size match. The index bytes never cross IPC. Resolves with
+   *  the received byte count. */
+  downloadGroupedIndex(releaseId: string, url: string, totalStagingBytes: number): Promise<number>;
+  /** Natively re-validate a stored grouped index (v2.3.0 Stage 1):
+   *  one streaming pass computing the SHA-256 and running the
+   *  COMPLETE structural validation of the whole document against
+   *  the signed manifest's expectations. Resolves with the
+   *  attestation (measured size/hash + device count), or null on
+   *  any mismatch or structural failure. Stored artifacts are
+   *  revalidated through this before being trusted again. */
+  validateGroupedIndex(
+    area: CatalogStoreArea,
+    releaseId: string,
+    expected: { sizeBytes: number; sha256: string; schemaVersion: number },
+  ): Promise<GroupedIndexAttestation | null>;
   readFile(area: CatalogStoreArea, releaseId: string, fileName: string): Promise<Uint8Array>;
   /** Move a fully verified staging directory into snapshots.
    *  Refuses when the snapshot already exists. */
@@ -60,6 +81,18 @@ export function tauriCatalogStore(): CatalogStore | null {
   return {
     async download(releaseId, fileName, url, maxBytes) {
       return invoke<number>("catalog_store_download", { releaseId, fileName, url, maxBytes });
+    },
+    async downloadGroupedIndex(releaseId, url, totalStagingBytes) {
+      return invoke<number>("catalog_store_download_streamed", { releaseId, url, totalStagingBytes });
+    },
+    async validateGroupedIndex(area, releaseId, expected) {
+      return invoke<GroupedIndexAttestation | null>("catalog_store_validate_grouped", {
+        area,
+        releaseId,
+        expectedSize: expected.sizeBytes,
+        expectedSha256: expected.sha256,
+        expectedSchemaVersion: expected.schemaVersion,
+      });
     },
     async readFile(area, releaseId, fileName) {
       return toBytes(await invoke<number[]>("catalog_store_read_file", { area, releaseId, fileName }));

@@ -4,13 +4,13 @@ import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { canonicalizeJson, type CatalogBreakingChanges } from "../../catalog/model/catalogVerify.ts";
 import type { CatalogPublicKeySlot } from "../../catalog/model/catalogKeys.ts";
-import type { CatalogDiscoveryResult } from "../../catalog/model/catalogDiscovery.ts";
 import type { CatalogStore, CatalogStoreArea } from "../../catalog/model/catalogRemoteStore.ts";
 import {
   resolveCatalog,
   rollBackCatalog,
   stageCatalogUpdate,
   type CatalogBaseline,
+  type CatalogStepOffer,
 } from "../../catalog/model/catalogStaging.ts";
 import { loadCatalogSnapshot, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
 import { catalogEngineVersion } from "./catalogEngine.ts";
@@ -62,7 +62,7 @@ const spki = pair.publicKey.export({ type: "spki", format: "der" });
 const testSlots: CatalogPublicKeySlot[] = [
   { slot: 1, keyId: "rt-key", publicKeyBase64: Buffer.from(spki).subarray(spki.length - 32).toString("base64") },
 ];
-type Offer = Extract<CatalogDiscoveryResult, { status: "offer" }>;
+type Offer = CatalogStepOffer;
 
 class MemoryStore implements CatalogStore {
   staging = new Map<string, Map<string, Uint8Array>>();
@@ -87,6 +87,31 @@ class MemoryStore implements CatalogStore {
     const bytes = this.area(area).get(releaseId)?.get(fileName);
     if (!bytes) throw new Error(`missing ${area}/${releaseId}/${fileName}`);
     return bytes;
+  }
+  async downloadGroupedIndex(releaseId: string, url: string): Promise<number> {
+    const bytes = this.network.get(url);
+    if (!bytes) throw new Error(`no such url: ${url}`);
+    if (!this.staging.has(releaseId)) this.staging.set(releaseId, new Map());
+    this.staging.get(releaseId)!.set("devices.standard.json", bytes);
+    return bytes.length;
+  }
+  async validateGroupedIndex(
+    area: CatalogStoreArea,
+    releaseId: string,
+    expected: { sizeBytes: number; sha256: string; schemaVersion: number },
+  ): Promise<{ sizeBytes: number; sha256: string; deviceCount: number } | null> {
+    const bytes = this.area(area).get(releaseId)?.get("devices.standard.json");
+    if (!bytes) return null;
+    if (bytes.length !== expected.sizeBytes || sha256(bytes) !== expected.sha256) return null;
+    try {
+      const doc = JSON.parse(new TextDecoder().decode(bytes));
+      if (doc?.meta?.artifact !== "nexora-standard-device-database") return null;
+      if (doc?.meta?.version !== expected.schemaVersion) return null;
+      if (!Array.isArray(doc?.devices) || doc.devices.length !== doc.meta.total_devices) return null;
+      return { sizeBytes: bytes.length, sha256: expected.sha256, deviceCount: doc.devices.length };
+    } catch {
+      return null;
+    }
   }
   async promote(releaseId: string): Promise<void> {
     const staged = this.staging.get(releaseId);
@@ -214,24 +239,13 @@ function buildCandidate(spec: EvoSpec): { offer: Offer; network: Map<string, Uin
   const url = (name: string) =>
     `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-${spec.releaseId}/${name}`;
   for (const [name, bytes] of Object.entries(files)) network.set(url(name), bytes);
-  const asset = (name: string, bytes: Uint8Array) => ({
-    name,
-    sizeBytes: bytes.length,
-    downloadUrl: url(name),
-    digest: null,
-  });
   const offer: Offer = {
-    status: "offer",
     releaseTag: `catalog-${spec.releaseId}`,
     catalogReleaseId: spec.releaseId,
-    shape: "legacy",
-    assets: {
-      manifest: asset("catalog-manifest.json", files["catalog-manifest.json"]),
-      signature: asset("catalog-manifest.sig", files["catalog-manifest.sig"]),
-      desktop: asset("desktop-catalog.json", desktop),
-      devices: asset("devices.json", devices),
-      uaTemplates: asset("ua_templates.json", uaTemplates),
-    },
+    manifestUrl: url("catalog-manifest.json"),
+    signatureUrl: url("catalog-manifest.sig"),
+    declaredSequence: null,
+    manifestPrecheck: null,
   };
   return { offer, network };
 }

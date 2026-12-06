@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { canonicalizeJson } from "./catalogVerify.ts";
 import type { CatalogPublicKeySlot } from "./catalogKeys.ts";
-import type { CatalogDiscoveryResult } from "./catalogDiscovery.ts";
 import type { CatalogStore, CatalogStoreArea } from "./catalogRemoteStore.ts";
 import {
   expectedCandidateSequence,
@@ -13,6 +12,7 @@ import {
   rollBackCatalog,
   stageCatalogUpdate,
   type CatalogBaseline,
+  type CatalogStepOffer,
 } from "./catalogStaging.ts";
 
 /** Phase 5.4.8.3 suite. The pipeline and resolver run against an
@@ -41,7 +41,7 @@ const testSlots: CatalogPublicKeySlot[] = [
   },
 ];
 
-type Offer = Extract<CatalogDiscoveryResult, { status: "offer" }>;
+type Offer = CatalogStepOffer;
 
 interface CandidateSpec {
   releaseId: string;
@@ -50,15 +50,38 @@ interface CandidateSpec {
   breakingChanges?: Record<string, string[]>;
   signWith?: ReturnType<typeof generateKeyPairSync>;
   tamperDevices?: boolean;
-  /** Unified shape: the offer carries the sixth asset and (unless
-   *  manifestUnified says otherwise) the manifest lists uaCatalog. */
+  /** The manifest lists the uaCatalog artifact (v2.3.0 Stage 1:
+   *  the manifest alone decides — the step offer carries no shape). */
   unified?: boolean;
-  /** The manifest's own shape, when a test needs it to differ from
-   *  the offer's (the shape-consistency rejection cases). */
-  manifestUnified?: boolean;
   tamperUnified?: boolean;
   badDatasetChecksum?: boolean;
   omitUnifiedFile?: boolean;
+  /** The manifest lists the Tier-2 groupedIndex artifact. */
+  grouped?: boolean;
+  tamperGrouped?: boolean;
+  omitGroupedFile?: boolean;
+}
+
+/** A synthetic grouped device index in the real seq-6 document
+ *  shape (meta + flat device records), small enough for the suite. */
+function buildGroupedDoc(count = 3): Uint8Array {
+  const devices = Array.from({ length: count }, (_, i) => ({
+    brand: "samsung",
+    brand_display: "Samsung",
+    hardware: { codename: `fixture-${i}` },
+    name: `Fixture ${i}`,
+    os: { name: "Android", version: "14" },
+    release_date: "2024-01-01",
+    slug: `fixture-${i}`,
+    sources: ["fixture"],
+    tier: "grouped-index",
+  }));
+  return enc(
+    JSON.stringify({
+      meta: { artifact: "nexora-standard-device-database", version: 1, total_devices: count },
+      devices,
+    }),
+  );
 }
 
 /** A synthetic unified dataset with its internal checksum computed
@@ -119,9 +142,9 @@ function buildCandidate(spec: CandidateSpec) {
     sha256: sha256(bytes),
     sizeBytes: bytes.length,
   });
-  const offerUnified = spec.unified ?? false;
-  const manifestUnified = spec.manifestUnified ?? offerUnified;
+  const manifestUnified = spec.unified ?? false;
   const unifiedDataset = buildUnifiedDataset(spec.releaseId, spec.badDatasetChecksum ?? false);
+  const groupedDoc = buildGroupedDoc();
   const manifest: any = {
     schemaVersion: 1,
     catalogReleaseId: spec.releaseId,
@@ -150,6 +173,18 @@ function buildCandidate(spec: CandidateSpec) {
             },
           }
         : {}),
+      ...(spec.grouped
+        ? {
+            groupedIndex: {
+              file: "devices.standard.json",
+              dataVersion: spec.releaseId,
+              schemaVersion: 1,
+              sha256: sha256(groupedDoc),
+              sizeBytes: groupedDoc.length,
+              tier: "grouped-index",
+            },
+          }
+        : {}),
     },
   };
   if (spec.breakingChanges) manifest.breakingChanges = spec.breakingChanges;
@@ -174,7 +209,7 @@ function buildCandidate(spec: CandidateSpec) {
     "devices.json": devices,
     "ua_templates.json": uaTemplates,
   };
-  if (offerUnified || manifestUnified) {
+  if (manifestUnified) {
     let dataset = unifiedDataset;
     if (spec.tamperUnified) {
       dataset = new Uint8Array(dataset);
@@ -182,30 +217,24 @@ function buildCandidate(spec: CandidateSpec) {
     }
     if (!spec.omitUnifiedFile) files["unified-catalog.json"] = dataset;
   }
+  if (spec.grouped) {
+    let doc = groupedDoc;
+    if (spec.tamperGrouped) {
+      // Same length, still valid JSON — but no longer the bytes the
+      // signed manifest's hash names.
+      doc = enc(new TextDecoder().decode(doc).replace("Fixture 0", "Fixture X"));
+    }
+    if (!spec.omitGroupedFile) files["devices.standard.json"] = doc;
+  }
   const url = (name: string) =>
     `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-${spec.releaseId}/${name}`;
   const offer: Offer = {
-    status: "offer",
     releaseTag: `catalog-${spec.releaseId}`,
     catalogReleaseId: spec.releaseId,
-    shape: offerUnified ? "unified" : "legacy",
-    assets: {
-      manifest: { name: "catalog-manifest.json", sizeBytes: files["catalog-manifest.json"].length, downloadUrl: url("catalog-manifest.json"), digest: null },
-      signature: { name: "catalog-manifest.sig", sizeBytes: files["catalog-manifest.sig"].length, downloadUrl: url("catalog-manifest.sig"), digest: null },
-      desktop: { name: "desktop-catalog.json", sizeBytes: desktop.length, downloadUrl: url("desktop-catalog.json"), digest: null },
-      devices: { name: "devices.json", sizeBytes: devices.length, downloadUrl: url("devices.json"), digest: null },
-      uaTemplates: { name: "ua_templates.json", sizeBytes: uaTemplates.length, downloadUrl: url("ua_templates.json"), digest: null },
-      ...(offerUnified
-        ? {
-            uaCatalog: {
-              name: "unified-catalog.json",
-              sizeBytes: unifiedDataset.length,
-              downloadUrl: url("unified-catalog.json"),
-              digest: null,
-            },
-          }
-        : {}),
-    },
+    manifestUrl: url("catalog-manifest.json"),
+    signatureUrl: url("catalog-manifest.sig"),
+    declaredSequence: null,
+    manifestPrecheck: null,
   };
   const network = new Map<string, Uint8Array>(
     Object.entries(files).map(([name, bytes]) => [url(name), bytes]),
@@ -232,6 +261,39 @@ class MemoryStore implements CatalogStore {
     if (!this.staging.has(releaseId)) this.staging.set(releaseId, new Map());
     this.staging.get(releaseId)!.set(fileName, bytes);
     return bytes.length;
+  }
+  async downloadGroupedIndex(releaseId: string, url: string, _totalStagingBytes: number): Promise<number> {
+    this.downloads += 1;
+    const bytes = this.network.get(url);
+    if (bytes === undefined) throw new Error("network 404");
+    if (!this.staging.has(releaseId)) this.staging.set(releaseId, new Map());
+    this.staging.get(releaseId)!.set("devices.standard.json", bytes);
+    return bytes.length;
+  }
+  async validateGroupedIndex(
+    area: CatalogStoreArea,
+    releaseId: string,
+    expected: { sizeBytes: number; sha256: string; schemaVersion: number },
+  ): Promise<{ sizeBytes: number; sha256: string; deviceCount: number } | null> {
+    // Mirrors the native validator's contract for fixtures: exact
+    // size + SHA-256 against the manifest entry, then the document
+    // structure — meta identity/version and the declared device
+    // count agreeing with the actual record array.
+    const dir = (area === "staging" ? this.staging : this.snapshots).get(releaseId);
+    const bytes = dir?.get("devices.standard.json");
+    if (bytes === undefined) return null;
+    if (bytes.length !== expected.sizeBytes) return null;
+    if (sha256(bytes) !== expected.sha256) return null;
+    try {
+      const doc = JSON.parse(new TextDecoder().decode(bytes));
+      if (doc?.meta?.artifact !== "nexora-standard-device-database") return null;
+      if (doc?.meta?.version !== expected.schemaVersion) return null;
+      if (!Array.isArray(doc?.devices)) return null;
+      if (doc.devices.length !== doc.meta.total_devices) return null;
+      return { sizeBytes: bytes.length, sha256: expected.sha256, deviceCount: doc.devices.length };
+    } catch {
+      return null;
+    }
   }
   async readFile(area: CatalogStoreArea, releaseId: string, fileName: string): Promise<Uint8Array> {
     const dir = (area === "staging" ? this.staging : this.snapshots).get(releaseId);
@@ -388,15 +450,9 @@ test("tampered data, wrong signer and tag mismatch are all rejected", async () =
   if (r3.status === "rejected") assert.match(r3.reason, /does not match the discovery tag/);
 });
 
-test("an unacceptable asset URL is rejected before any download happens", async () => {
+test("an unacceptable manifest URL is rejected before any download happens", async () => {
   const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
-  const evil: Offer = {
-    ...offer,
-    assets: {
-      ...offer.assets,
-      devices: { ...offer.assets.devices, downloadUrl: "https://evil.example.com/devices.json" },
-    },
-  };
+  const evil: Offer = { ...offer, manifestUrl: "https://evil.example.com/catalog-manifest.json" };
   const store = new MemoryStore(network);
   const r = await stageCatalogUpdate(evil, BUNDLED_BASELINE, { store, slots: testSlots });
   assert.equal(r.status, "rejected");
@@ -405,7 +461,7 @@ test("an unacceptable asset URL is rejected before any download happens", async 
 
 test("an oversized manifest download is rejected", async () => {
   const { offer, network } = buildCandidate({ releaseId: "2026.12.15.1", releaseSequence: 4, releaseType: "ordinary" });
-  network.set(offer.assets.manifest.downloadUrl, new Uint8Array(64 * 1024 + 1));
+  network.set(offer.manifestUrl, new Uint8Array(64 * 1024 + 1));
   const store = new MemoryStore(network);
   const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
   assert.equal(r.status, "rejected");
@@ -695,35 +751,81 @@ test("a unified release activates, stores the dataset with its sequence, and res
   }
 });
 
-test("shape mismatches between the offer and the signed manifest are rejected whole", async () => {
-  // Six-asset offer, legacy manifest.
-  const a = buildCandidate({
+test("manifest-first: the signed manifest alone decides the artifact set (v2.3.0 Stage 1)", async () => {
+  // The step offer carries no shape at all; a manifest listing
+  // uaCatalog activates WITH the dataset, because the manifest —
+  // not any discovery-side asset list — is the authority.
+  const { offer, network } = buildCandidate({
     releaseId: "2026.12.15.1",
     releaseSequence: 4,
     releaseType: "ordinary",
     unified: true,
-    manifestUnified: false,
   });
-  const s1 = new MemoryStore(a.network);
-  const r1 = await stageCatalogUpdate(a.offer, BUNDLED_BASELINE, { store: s1, slots: testSlots });
-  assert.equal(r1.status, "rejected", JSON.stringify(r1));
-  if (r1.status === "rejected") assert.match(r1.reason, /does not match the discovered release shape/);
-  assert.equal(s1.pointerCurrent, null);
-  assert.deepEqual(await s1.listSnapshots(), []);
-  // Five-asset offer, unified manifest.
-  const b = buildCandidate({
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "activated", JSON.stringify(r));
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.result.ok, true);
+  if (resolved.result.ok) assert.notEqual(resolved.result.snapshot.artifacts.uaCatalog, undefined);
+});
+
+test("a Tier-2 grouped release activates whole and resolves with its device count", async () => {
+  const { offer, network } = buildCandidate({
     releaseId: "2026.12.15.1",
     releaseSequence: 4,
     releaseType: "ordinary",
-    unified: false,
-    manifestUnified: true,
+    grouped: true,
   });
-  const s2 = new MemoryStore(b.network);
-  const r2 = await stageCatalogUpdate(b.offer, BUNDLED_BASELINE, { store: s2, slots: testSlots });
+  const store = new MemoryStore(network);
+  const r = await stageCatalogUpdate(offer, BUNDLED_BASELINE, { store, slots: testSlots });
+  assert.equal(r.status, "activated", JSON.stringify(r));
+  const resolved = await resolveCatalog({ store, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.result.ok, true);
+  if (resolved.result.ok) {
+    assert.equal(resolved.result.snapshot.artifacts.groupedIndex?.deviceCount, 3);
+  }
+});
+
+test("a tampered or missing grouped index is rejected; a corrupted stored one falls back", async () => {
+  const tampered = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    grouped: true,
+    tamperGrouped: true,
+  });
+  const s1 = new MemoryStore(tampered.network);
+  const r1 = await stageCatalogUpdate(tampered.offer, BUNDLED_BASELINE, { store: s1, slots: testSlots });
+  assert.equal(r1.status, "rejected", JSON.stringify(r1));
+  assert.equal(s1.pointerCurrent, null);
+
+  const missing = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    grouped: true,
+    omitGroupedFile: true,
+  });
+  const s2 = new MemoryStore(missing.network);
+  const r2 = await stageCatalogUpdate(missing.offer, BUNDLED_BASELINE, { store: s2, slots: testSlots });
   assert.equal(r2.status, "rejected", JSON.stringify(r2));
-  if (r2.status === "rejected") assert.match(r2.reason, /does not match the discovered release shape/);
   assert.equal(s2.pointerCurrent, null);
-  assert.deepEqual(await s2.listSnapshots(), []);
+
+  // Stored grouped bytes corrupted after activation: the launch
+  // resolver's native revalidation refuses the snapshot.
+  const good = buildCandidate({
+    releaseId: "2026.12.15.1",
+    releaseSequence: 4,
+    releaseType: "ordinary",
+    grouped: true,
+  });
+  const s3 = new MemoryStore(good.network);
+  const r3 = await stageCatalogUpdate(good.offer, BUNDLED_BASELINE, { store: s3, slots: testSlots });
+  assert.equal(r3.status, "activated", JSON.stringify(r3));
+  const dir = s3.snapshots.get("2026.12.15.1")!;
+  dir.set("devices.standard.json", enc(new TextDecoder().decode(dir.get("devices.standard.json")!).replace("Fixture 1", "Fixture Y")));
+  const resolved = await resolveCatalog({ store: s3, slots: testSlots, loadBundled: bundledStub });
+  assert.equal(resolved.source, "bundled");
 });
 
 test("a unified release whose dataset cannot be downloaded is rejected", async () => {

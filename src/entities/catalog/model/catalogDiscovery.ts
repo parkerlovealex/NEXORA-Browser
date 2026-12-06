@@ -19,28 +19,15 @@ export const CATALOG_RELEASES_ENDPOINT =
 
 export const MAX_METADATA_BYTES = 256 * 1024;
 
-/** The exact asset set of a catalog release, with size caps in bytes. */
-export const CATALOG_ASSET_CAPS = {
-  manifest: { name: "catalog-manifest.json", maxBytes: 64 * 1024 },
-  signature: { name: "catalog-manifest.sig", maxBytes: 1024 },
-  desktop: { name: "desktop-catalog.json", maxBytes: 1024 * 1024 },
-  devices: { name: "devices.json", maxBytes: 2 * 1024 * 1024 },
-  uaTemplates: { name: "ua_templates.json", maxBytes: 1024 * 1024 },
-} as const;
-
-export type CatalogAssetRole = keyof typeof CATALOG_ASSET_CAPS;
-
-/** The unified catalog dataset asset (unified-catalog discovery
- *  update): the one asset a release may carry beyond the legacy five.
- *  A release carrying it is the "unified" shape; a release without
- *  it is the "legacy" shape. No other extra asset exists in either
- *  shape — anything else is not a catalog release. */
-export const CATALOG_UNIFIED_ASSET = {
-  name: "unified-catalog.json",
-  maxBytes: 2 * 1024 * 1024,
-} as const;
-
-export type CatalogReleaseShape = "legacy" | "unified";
+/** The only two assets DISCOVERY itself names (v2.3.0 Stage 1):
+ *  the manifest and its signature. Every other artifact is named
+ *  by the signature-verified manifest and recognized through the
+ *  loader's role registry — discovery is manifest-first and keeps
+ *  no fixed asset list of its own, so a release carrying extra
+ *  (unreferenced) assets is still an offer: those assets are
+ *  simply never downloaded. */
+export const CATALOG_MANIFEST_ASSET = { name: "catalog-manifest.json", maxBytes: 64 * 1024 } as const;
+export const CATALOG_SIGNATURE_ASSET = { name: "catalog-manifest.sig", maxBytes: 1024 } as const;
 
 export interface CatalogAssetOffer {
   name: string;
@@ -56,13 +43,10 @@ export type CatalogDiscoveryResult =
       status: "offer";
       releaseTag: string;
       catalogReleaseId: string;
-      /** Which of the two accepted asset shapes the release carries.
-       *  The staging pipeline requires the signed manifest's artifact
-       *  list to match this shape exactly. */
-      shape: CatalogReleaseShape;
-      assets: Record<CatalogAssetRole, CatalogAssetOffer> & {
-        uaCatalog?: CatalogAssetOffer;
-      };
+      /** Only the manifest and its signature are discovery's
+       *  business (v2.3.0 Stage 1). The data artifacts come from
+       *  the signature-verified manifest's own table at staging. */
+      assets: { manifest: CatalogAssetOffer; signature: CatalogAssetOffer };
     }
   | { status: "none"; reason: string; failure: DiscoveryFailure };
 
@@ -390,13 +374,10 @@ export async function discoverCatalogRelease(
   if (tagMatch === null) return none("latest release is not a catalog release");
   if (!Array.isArray(release.assets)) return none("release assets are missing");
 
-  const roles = Object.keys(CATALOG_ASSET_CAPS) as CatalogAssetRole[];
-  if (
-    release.assets.length !== roles.length &&
-    release.assets.length !== roles.length + 1
-  ) {
-    return none("catalog release does not carry exactly the expected assets");
-  }
+  // Manifest-first (v2.3.0 Stage 1): discovery reads ONLY the
+  // manifest and signature entries out of the asset list. Other
+  // assets — referenced by the signed manifest or not — are not
+  // discovery's concern; unreferenced ones are never downloaded.
   const byName = new Map<string, any>();
   for (const asset of release.assets) {
     if (!asset || typeof asset !== "object" || Array.isArray(asset)) {
@@ -443,39 +424,15 @@ export async function discoverCatalogRelease(
     };
   };
 
-  const assets = {} as Record<CatalogAssetRole, CatalogAssetOffer> & {
-    uaCatalog?: CatalogAssetOffer;
-  };
-  for (const role of roles) {
-    const spec = CATALOG_ASSET_CAPS[role];
-    const offer = readOffer(spec.name, spec.maxBytes);
-    if (typeof offer === "string") return none(offer);
-    assets[role] = offer;
-  }
-  // Beyond the legacy five, exactly one extra asset may exist: the
-  // unified catalog dataset, which makes the release the unified
-  // shape. Any other extra asset — or a sixth asset of any other
-  // name — is not a catalog release.
-  const knownNames = new Set<string>([
-    ...roles.map((role) => CATALOG_ASSET_CAPS[role].name as string),
-    CATALOG_UNIFIED_ASSET.name,
-  ]);
-  for (const name of byName.keys()) {
-    if (!knownNames.has(name)) return none("catalog release carries unexpected assets");
-  }
-  let shape: CatalogReleaseShape = "legacy";
-  if (byName.has(CATALOG_UNIFIED_ASSET.name)) {
-    const offer = readOffer(CATALOG_UNIFIED_ASSET.name, CATALOG_UNIFIED_ASSET.maxBytes);
-    if (typeof offer === "string") return none(offer);
-    assets.uaCatalog = offer;
-    shape = "unified";
-  }
+  const manifestOffer = readOffer(CATALOG_MANIFEST_ASSET.name, CATALOG_MANIFEST_ASSET.maxBytes);
+  if (typeof manifestOffer === "string") return none(manifestOffer);
+  const signatureOffer = readOffer(CATALOG_SIGNATURE_ASSET.name, CATALOG_SIGNATURE_ASSET.maxBytes);
+  if (typeof signatureOffer === "string") return none(signatureOffer);
 
   return {
     status: "offer",
     releaseTag: release.tag_name,
     catalogReleaseId: tagMatch[1],
-    shape,
-    assets,
+    assets: { manifest: manifestOffer, signature: signatureOffer },
   };
 }

@@ -53,8 +53,25 @@ test("the startup throttle is driven by the last ATTEMPT, success or failure (Am
   );
 });
 
-const offer = (id: string): CatalogDiscoveryResult =>
-  ({ status: "offer", releaseTag: `catalog-${id}`, catalogReleaseId: id, assets: {} }) as unknown as CatalogDiscoveryResult;
+const offer = (id: string): CatalogDiscoveryResult => ({
+  status: "offer",
+  releaseTag: `catalog-${id}`,
+  catalogReleaseId: id,
+  assets: {
+    manifest: {
+      name: "catalog-manifest.json",
+      sizeBytes: 100,
+      downloadUrl: `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-${id}/catalog-manifest.json`,
+      digest: null,
+    },
+    signature: {
+      name: "catalog-manifest.sig",
+      sizeBytes: 100,
+      downloadUrl: `https://github.com/parkerlovealex/NEXORA/releases/download/catalog-${id}/catalog-manifest.sig`,
+      digest: null,
+    },
+  },
+});
 
 test("discovery mapping: a different candidate ID is 'available' — ID only, no inferred sequence (Amendment C)", () => {
   const m = mapDiscoveryToCheck(offer("2026.12.15.1"), "2026.11.28.3");
@@ -112,6 +129,8 @@ const throwingStore = (): CatalogStore => {
   };
   return {
     download: fail,
+    downloadGroupedIndex: fail,
+    validateGroupedIndex: fail,
     readFile: fail,
     promote: fail,
     commitPointer: fail,

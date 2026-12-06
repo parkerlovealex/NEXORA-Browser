@@ -1,9 +1,7 @@
 import {
-  CATALOG_ASSET_CAPS,
-  CATALOG_UNIFIED_ASSET,
+  CATALOG_MANIFEST_ASSET,
+  CATALOG_SIGNATURE_ASSET,
   isValidCatalogAssetUrl,
-  type CatalogAssetRole,
-  type CatalogDiscoveryResult,
 } from "./catalogDiscovery.ts";
 import {
   parseStrictJson,
@@ -12,10 +10,15 @@ import {
 } from "./catalogVerify.ts";
 import { CATALOG_PUBLIC_KEY_SLOTS, type CatalogPublicKeySlot } from "./catalogKeys.ts";
 import {
+  CATALOG_ARTIFACT_ROLES,
   fetchBundledCatalog,
+  parseManifestTable,
   validateCatalogSnapshot,
   type CatalogLoadResult,
+  type GroupedIndexAttestation,
 } from "./catalogLoader.ts";
+import { validateManifestSchema } from "./catalogSchema.ts";
+import { catalogReleaseAssetUrl, pointerManifestPrecheck } from "./catalogPointer.ts";
 import type { CatalogStore } from "./catalogRemoteStore.ts";
 
 /** Phase 5.4.8.3 — secure staging, activation and launch resolution.
@@ -69,7 +72,28 @@ export interface StageDeps {
 const slotList = (slots: readonly CatalogPublicKeySlot[]): CatalogPublicKeySlot[] =>
   slots as CatalogPublicKeySlot[];
 
-type Offer = Extract<CatalogDiscoveryResult, { status: "offer" }>;
+/** One chain step's discovery facts (v2.3.0 Stage 1). Produced by
+ *  pointer discovery, API discovery or the archival recovery path;
+ *  consumed by stageCatalogUpdate. The manifest and signature URLs
+ *  are the only download addresses discovery hands over — every
+ *  data artifact is addressed deterministically from the release
+ *  tag at staging time and authorized by the signature-verified
+ *  manifest's own artifact table (manifest-first discovery). */
+export interface CatalogStepOffer {
+  releaseTag: string;
+  catalogReleaseId: string;
+  manifestUrl: string;
+  signatureUrl: string;
+  /** The sequence the DISCOVERY source declared (pointer history
+   *  or API metadata). Unauthenticated — but the signed manifest
+   *  must agree with it, or the step is rejected. Null when the
+   *  source declared none. */
+  declaredSequence: number | null;
+  /** The pointer's manifest size/SHA-256 pre-check, when the step
+   *  came from the pointer. A consistency check only — never
+   *  authentication; the signature decides. */
+  manifestPrecheck: { sizeBytes: number; sha256: string } | null;
+}
 
 const RELEASE_ID_PATTERN = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
 
@@ -142,7 +166,7 @@ export function expectedCandidateSequence(releaseType: string, activeSequence: n
 }
 
 export async function stageCatalogUpdate(
-  offer: Offer,
+  offer: CatalogStepOffer,
   baseline: CatalogBaseline,
   deps: StageDeps,
 ): Promise<StageResult> {
@@ -157,27 +181,22 @@ export async function stageCatalogUpdate(
     return { status: "rejected", reason };
   };
 
-  // Step 1 — re-validate every URL at download time. The offer is
-  // untrusted input; discovery's earlier validation is never relied on.
-  const roles = Object.keys(CATALOG_ASSET_CAPS) as CatalogAssetRole[];
-  for (const role of roles) {
-    if (!isValidCatalogAssetUrl(offer.assets[role].downloadUrl)) {
-      return reject(`asset ${offer.assets[role].name} has an unacceptable download URL`);
-    }
+  // Step 1 — re-validate the two discovery URLs at download time.
+  // The offer is untrusted input; discovery's earlier validation is
+  // never relied on. Data-artifact URLs are not discovery's at all:
+  // they are derived from the release tag below, after the manifest
+  // is verified, and re-validated the same way.
+  if (!isValidCatalogAssetUrl(offer.manifestUrl)) {
+    return reject(`asset ${CATALOG_MANIFEST_ASSET.name} has an unacceptable download URL`);
   }
-  if (
-    offer.assets.uaCatalog !== undefined &&
-    !isValidCatalogAssetUrl(offer.assets.uaCatalog.downloadUrl)
-  ) {
-    return reject(`asset ${offer.assets.uaCatalog.name} has an unacceptable download URL`);
+  if (!isValidCatalogAssetUrl(offer.signatureUrl)) {
+    return reject(`asset ${CATALOG_SIGNATURE_ASSET.name} has an unacceptable download URL`);
   }
 
   // Step 2 — manifest and signature first, into isolated staging.
   try {
-    for (const role of ["manifest", "signature"] as CatalogAssetRole[]) {
-      const asset = offer.assets[role];
-      await store.download(offer.catalogReleaseId, asset.name, asset.downloadUrl, CATALOG_ASSET_CAPS[role].maxBytes);
-    }
+    await store.download(offer.catalogReleaseId, CATALOG_MANIFEST_ASSET.name, offer.manifestUrl, CATALOG_MANIFEST_ASSET.maxBytes);
+    await store.download(offer.catalogReleaseId, CATALOG_SIGNATURE_ASSET.name, offer.signatureUrl, CATALOG_SIGNATURE_ASSET.maxBytes);
   } catch {
     return reject("manifest download failed");
   }
@@ -186,11 +205,31 @@ export async function stageCatalogUpdate(
   let verified: Awaited<ReturnType<typeof verifySignedCatalogManifest>>;
   let manifestBytes: Uint8Array;
   try {
-    manifestBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.manifest.name);
-    const sigBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.signature.name);
+    manifestBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_MANIFEST_ASSET.name);
+    const sigBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_SIGNATURE_ASSET.name);
     verified = await verifySignedCatalogManifest(manifestBytes, sigBytes, slotList(slots));
   } catch {
     return reject("staged manifest could not be read");
+  }
+  // The pointer's manifest pre-check (v2.3.0 Stage 1): when the step
+  // came from the pointer, the downloaded manifest must be the one
+  // the pointer named (size + SHA-256). A mismatch means the
+  // release changed under the pointer — rejected here, before any
+  // trust decision; the signature remains the only authentication.
+  if (offer.manifestPrecheck !== null) {
+    const digest = await sha256Hex(manifestBytes);
+    const precheckError = pointerManifestPrecheck(
+      {
+        manifest: {
+          file: CATALOG_MANIFEST_ASSET.name,
+          sizeBytes: offer.manifestPrecheck.sizeBytes,
+          sha256: offer.manifestPrecheck.sha256,
+        },
+      },
+      manifestBytes,
+      digest,
+    );
+    if (precheckError !== null) return reject("downloaded manifest does not match the discovery pointer");
   }
   if (!verified.ok) return reject(`signature verification failed: ${verified.error}`);
   const manifest = verified.manifest;
@@ -201,21 +240,32 @@ export async function stageCatalogUpdate(
     return reject("signed manifest release id does not match the discovery tag");
   }
 
-  // Shape consistency (unified-catalog discovery update): the signed
-  // manifest's artifact list must match the discovered release shape
-  // exactly — a unified offer whose manifest lists no uaCatalog, or
-  // a legacy offer whose manifest lists one, is rejected whole; no
-  // partial acceptance of either shape exists.
-  const manifestUnified = (manifest.artifacts as any)?.uaCatalog !== undefined;
-  if (manifestUnified !== (offer.assets.uaCatalog !== undefined)) {
-    return reject("signed manifest artifact list does not match the discovered release shape");
+  // Pointer/manifest agreement (v2.3.0 Stage 1): when the discovery
+  // source declared a sequence, the signed manifest must carry the
+  // same one. The pointer is never authenticated data — but a
+  // disagreement means the release moved under the discovery
+  // metadata, and the step fails closed rather than guessing.
+  if (offer.declaredSequence !== null && manifest.releaseSequence !== offer.declaredSequence) {
+    return reject("signed manifest sequence does not match the discovery source");
   }
-  if (
-    manifestUnified &&
-    (manifest.artifacts as any).uaCatalog.file !== CATALOG_UNIFIED_ASSET.name
-  ) {
-    return reject("signed manifest uaCatalog entry does not name the unified catalog asset");
+
+  // The verified manifest's own artifact table (v2.3.0 Stage 1):
+  // the manifest schema runs first (it recognizes groupedIndex and
+  // its tier metadata exactly as the seq-6 manifest uses them), then
+  // the role registry parses the table — unknown roles and
+  // unsupported schema versions have already failed closed by here
+  // or fail now. The download list below comes from THIS table and
+  // from nothing else; unreferenced release assets never download.
+  let manifestJson: any;
+  try {
+    manifestJson = parseStrictJson(new TextDecoder().decode(manifestBytes));
+  } catch {
+    return reject("signed manifest is not valid JSON");
   }
+  const manifestSchemaError = validateManifestSchema(manifestJson);
+  if (manifestSchemaError) return reject(manifestSchemaError);
+  const table = parseManifestTable(manifestJson);
+  if (table === null) return reject("signed manifest artifact table is not recognized");
 
   // Amendment C — exact sequence semantics, from validated manifest
   // data on both sides (the baseline comes from a validated manifest
@@ -253,17 +303,56 @@ export async function stageCatalogUpdate(
     }
   }
 
-  // Step 4 — the data files, then the whole-snapshot validation core
+  // Step 4 — the data files, exactly as the verified manifest's
+  // table lists them, then the whole-snapshot validation core
   // (which checks every artifact's size and SHA-256 against the
   // signed manifest's own table, cross-file agreement and schemas).
+  // In-memory roles download through the bounded IPC path under
+  // their registry caps; the grouped index streams natively with a
+  // disk-space precheck over the COMPLETE staging total, and is
+  // then structurally validated natively, whole-document, before
+  // it can be part of any snapshot (blocking amendment).
+  const artifactTotal =
+    manifestBytes.length +
+    table.artifacts.desktop.sizeBytes +
+    table.artifacts.devices.sizeBytes +
+    table.artifacts.uaTemplates.sizeBytes +
+    (table.artifacts.uaCatalog?.sizeBytes ?? 0) +
+    (table.artifacts.groupedIndex?.sizeBytes ?? 0);
+  let groupedAttestation: GroupedIndexAttestation | null = null;
   try {
-    for (const role of ["desktop", "devices", "uaTemplates"] as CatalogAssetRole[]) {
-      const asset = offer.assets[role];
-      await store.download(offer.catalogReleaseId, asset.name, asset.downloadUrl, CATALOG_ASSET_CAPS[role].maxBytes);
+    for (const role of ["desktop", "devices", "uaTemplates", "uaCatalog"] as const) {
+      const entry = table.artifacts[role];
+      if (entry === undefined) continue;
+      const spec = CATALOG_ARTIFACT_ROLES[role];
+      if (entry.sizeBytes > spec.maxBytes) {
+        return reject(`catalog artifact ${entry.file} exceeds the accepted size for its role`);
+      }
+      const url = catalogReleaseAssetUrl(offer.releaseTag, entry.file);
+      if (!isValidCatalogAssetUrl(url)) {
+        return reject(`asset ${entry.file} has an unacceptable download URL`);
+      }
+      await store.download(offer.catalogReleaseId, entry.file, url, spec.maxBytes);
     }
-    if (offer.assets.uaCatalog !== undefined) {
-      const asset = offer.assets.uaCatalog;
-      await store.download(offer.catalogReleaseId, asset.name, asset.downloadUrl, CATALOG_UNIFIED_ASSET.maxBytes);
+    const giEntry = table.artifacts.groupedIndex;
+    if (giEntry !== undefined) {
+      const spec = CATALOG_ARTIFACT_ROLES.groupedIndex;
+      if (giEntry.sizeBytes > spec.maxBytes) {
+        return reject(`catalog artifact ${giEntry.file} exceeds the accepted size for its role`);
+      }
+      const url = catalogReleaseAssetUrl(offer.releaseTag, giEntry.file);
+      if (!isValidCatalogAssetUrl(url)) {
+        return reject(`asset ${giEntry.file} has an unacceptable download URL`);
+      }
+      await store.downloadGroupedIndex(offer.catalogReleaseId, url, artifactTotal);
+      groupedAttestation = await store.validateGroupedIndex("staging", offer.catalogReleaseId, {
+        sizeBytes: giEntry.sizeBytes,
+        sha256: giEntry.sha256,
+        schemaVersion: giEntry.schemaVersion,
+      });
+      if (groupedAttestation === null) {
+        return reject("grouped device index failed native validation");
+      }
     }
   } catch {
     return reject("catalog data download failed");
@@ -272,18 +361,13 @@ export async function stageCatalogUpdate(
   try {
     snapshot = await validateCatalogSnapshot({
       manifest: manifestBytes,
-      desktop: await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.desktop.name),
-      devices: await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.devices.name),
-      uaTemplates: await store.readFile("staging", offer.catalogReleaseId, CATALOG_ASSET_CAPS.uaTemplates.name),
-      ...(offer.assets.uaCatalog !== undefined
-        ? {
-            uaCatalog: await store.readFile(
-              "staging",
-              offer.catalogReleaseId,
-              CATALOG_UNIFIED_ASSET.name,
-            ),
-          }
+      desktop: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.desktop.file),
+      devices: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.devices.file),
+      uaTemplates: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.uaTemplates.file),
+      ...(table.artifacts.uaCatalog !== undefined
+        ? { uaCatalog: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.uaCatalog.file) }
         : {}),
+      ...(groupedAttestation !== null ? { groupedIndex: groupedAttestation } : {}),
     });
   } catch {
     return reject("staged snapshot could not be read");
@@ -409,26 +493,40 @@ async function loadRemoteSnapshot(
 ): Promise<CatalogLoadResult | null> {
   try {
     const id = pointer.activeReleaseId;
-    const manifestBytes = await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.manifest.name);
-    const sigBytes = await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.signature.name);
+    const manifestBytes = await store.readFile("snapshots", id, CATALOG_MANIFEST_ASSET.name);
+    const sigBytes = await store.readFile("snapshots", id, CATALOG_SIGNATURE_ASSET.name);
     const verified = await verifySignedCatalogManifest(manifestBytes, sigBytes, slotList(slots));
     if (!verified.ok) return null;
     if (verified.manifest.catalogReleaseId !== id) return null;
     if (verified.manifest.releaseSequence !== pointer.releaseSequence) return null;
-    // The verified manifest alone decides whether this snapshot is a
-    // unified one: only then is the unified file read (a missing one
-    // fails the load through the catch below), and a legacy manifest
-    // never surfaces a unified dataset — so activating or rolling
-    // back to a legacy sequence restores exactly its own state.
-    const manifestUnified = (verified.manifest.artifacts as any)?.uaCatalog !== undefined;
+    // The verified manifest's table alone decides which files this
+    // snapshot consists of (v2.3.0 Stage 1): only the listed files
+    // are read (a missing one fails the load through the catch
+    // below), and a manifest that lists no optional artifact never
+    // surfaces one — so activating or rolling back to an older
+    // sequence restores exactly its own state. A stored grouped
+    // index is RE-VALIDATED natively (hash + whole-document
+    // structure) before it is trusted again.
+    const table = parseManifestTable(parseStrictJson(new TextDecoder().decode(manifestBytes)));
+    if (table === null) return null;
+    let groupedAttestation: GroupedIndexAttestation | null = null;
+    if (table.artifacts.groupedIndex !== undefined) {
+      groupedAttestation = await store.validateGroupedIndex("snapshots", id, {
+        sizeBytes: table.artifacts.groupedIndex.sizeBytes,
+        sha256: table.artifacts.groupedIndex.sha256,
+        schemaVersion: table.artifacts.groupedIndex.schemaVersion,
+      });
+      if (groupedAttestation === null) return null;
+    }
     const validated = await validateCatalogSnapshot({
       manifest: manifestBytes,
-      desktop: await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.desktop.name),
-      devices: await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.devices.name),
-      uaTemplates: await store.readFile("snapshots", id, CATALOG_ASSET_CAPS.uaTemplates.name),
-      ...(manifestUnified
-        ? { uaCatalog: await store.readFile("snapshots", id, CATALOG_UNIFIED_ASSET.name) }
+      desktop: await store.readFile("snapshots", id, table.artifacts.desktop.file),
+      devices: await store.readFile("snapshots", id, table.artifacts.devices.file),
+      uaTemplates: await store.readFile("snapshots", id, table.artifacts.uaTemplates.file),
+      ...(table.artifacts.uaCatalog !== undefined
+        ? { uaCatalog: await store.readFile("snapshots", id, table.artifacts.uaCatalog.file) }
         : {}),
+      ...(groupedAttestation !== null ? { groupedIndex: groupedAttestation } : {}),
     });
     if (!validated.ok) return null;
     if (validated.snapshot.releaseId !== id || validated.snapshot.releaseSequence !== pointer.releaseSequence) {

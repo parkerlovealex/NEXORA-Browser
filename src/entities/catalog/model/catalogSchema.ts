@@ -105,6 +105,14 @@ const MANIFEST_OPTIONAL_KEYS = ["releaseType", "breakingChanges"] as const;
 const BREAKING_CHANGE_KEYS = ["removedDevices", "removedBrowserVersions", "removedTemplates"] as const;
 const ARTIFACT_KEYS = ["desktop", "devices", "uaTemplates"] as const;
 const ARTIFACT_ENTRY_KEYS = ["dataVersion", "schemaVersion", "file", "sha256", "sizeBytes"] as const;
+/** Tier metadata (v2.3.0 Stage 1): an artifact entry may carry ONE
+ *  extra field, `tier`, from a fixed vocabulary — the seq-6 signed
+ *  manifest's groupedIndex entry carries tier "grouped-index", and
+ *  the schema must recognize the field AS USED BY THAT MANIFEST
+ *  (no new schema version; a signed manifest is never rewritten).
+ *  Any other tier value, on any entry, is a schema error. */
+const ARTIFACT_ENTRY_KEYS_WITH_TIER = [...ARTIFACT_ENTRY_KEYS, "tier"] as const;
+const ARTIFACT_TIERS = ["grouped-index"] as const;
 /** The unified catalog entry (unified-catalog discovery update): the
  *  one optional artifact beyond the legacy three. It carries one
  *  extra field — datasetChecksum, the unified dataset's internal
@@ -126,12 +134,20 @@ export function validateManifestSchema(raw: any): string | null {
   }
   if (!isObj(raw.artifacts)) return bad("artifacts must be an object");
   if (!hasKeys(raw.artifacts, ARTIFACT_KEYS)) return bad("artifacts must list desktop, devices and uaTemplates");
-  if (!hasOnlyKeys(raw.artifacts, [...ARTIFACT_KEYS, "uaCatalog"])) return bad("an unexpected artifact entry is present");
+  if (!hasOnlyKeys(raw.artifacts, [...ARTIFACT_KEYS, "uaCatalog", "groupedIndex"])) return bad("an unexpected artifact entry is present");
+  const checkTier = (a: any, key: string): string | null => {
+    if (a.tier !== undefined && !ARTIFACT_TIERS.includes(a.tier)) {
+      return bad(`artifacts.${key}.tier is not a recognised tier`);
+    }
+    return null;
+  };
   for (const key of ARTIFACT_KEYS) {
     const a = raw.artifacts[key];
     if (!isObj(a)) return bad(`artifacts.${key} must be an object`);
     if (!hasKeys(a, ARTIFACT_ENTRY_KEYS)) return bad(`artifacts.${key} is missing a required field`);
-    if (!hasOnlyKeys(a, ARTIFACT_ENTRY_KEYS)) return bad(`artifacts.${key} has an unexpected field`);
+    if (!hasOnlyKeys(a, ARTIFACT_ENTRY_KEYS_WITH_TIER)) return bad(`artifacts.${key} has an unexpected field`);
+    const tierError = checkTier(a, key);
+    if (tierError) return tierError;
     if (!isVersionValue(a.dataVersion)) return bad(`artifacts.${key}.dataVersion must be a YYYY.MM.DD.N version value`);
     if (!Number.isInteger(a.schemaVersion) || a.schemaVersion < 1) {
       return bad(`artifacts.${key}.schemaVersion must be an integer >= 1`);
@@ -144,7 +160,9 @@ export function validateManifestSchema(raw: any): string | null {
   if (ua !== undefined) {
     if (!isObj(ua)) return bad("artifacts.uaCatalog must be an object");
     if (!hasKeys(ua, UA_CATALOG_ENTRY_KEYS)) return bad("artifacts.uaCatalog is missing a required field");
-    if (!hasOnlyKeys(ua, UA_CATALOG_ENTRY_KEYS)) return bad("artifacts.uaCatalog has an unexpected field");
+    if (!hasOnlyKeys(ua, [...UA_CATALOG_ENTRY_KEYS, "tier"])) return bad("artifacts.uaCatalog has an unexpected field");
+    const tierError = checkTier(ua, "uaCatalog");
+    if (tierError) return tierError;
     if (!isVersionValue(ua.dataVersion)) return bad("artifacts.uaCatalog.dataVersion must be a YYYY.MM.DD.N version value");
     if (!Number.isInteger(ua.schemaVersion) || ua.schemaVersion < 1) {
       return bad("artifacts.uaCatalog.schemaVersion must be an integer >= 1");
@@ -155,6 +173,24 @@ export function validateManifestSchema(raw: any): string | null {
     if (typeof ua.datasetChecksum !== "string" || !SHA256_RE.test(ua.datasetChecksum)) {
       return bad("artifacts.uaCatalog.datasetChecksum must be 64 lowercase hex characters");
     }
+  }
+  // The Tier-2 grouped device index (v2.3.0 Stage 1): the second
+  // optional artifact, recognized exactly as the seq-6 signed
+  // manifest uses it — same five standard fields plus its tier.
+  const gi = raw.artifacts.groupedIndex;
+  if (gi !== undefined) {
+    if (!isObj(gi)) return bad("artifacts.groupedIndex must be an object");
+    if (!hasKeys(gi, ARTIFACT_ENTRY_KEYS)) return bad("artifacts.groupedIndex is missing a required field");
+    if (!hasOnlyKeys(gi, ARTIFACT_ENTRY_KEYS_WITH_TIER)) return bad("artifacts.groupedIndex has an unexpected field");
+    const tierError = checkTier(gi, "groupedIndex");
+    if (tierError) return tierError;
+    if (!isVersionValue(gi.dataVersion)) return bad("artifacts.groupedIndex.dataVersion must be a YYYY.MM.DD.N version value");
+    if (!Number.isInteger(gi.schemaVersion) || gi.schemaVersion < 1) {
+      return bad("artifacts.groupedIndex.schemaVersion must be an integer >= 1");
+    }
+    if (gi.file !== "devices.standard.json") return bad("artifacts.groupedIndex.file must name devices.standard.json");
+    if (typeof gi.sha256 !== "string" || !SHA256_RE.test(gi.sha256)) return bad("artifacts.groupedIndex.sha256 must be 64 lowercase hex characters");
+    if (!Number.isInteger(gi.sizeBytes) || gi.sizeBytes < 0) return bad("artifacts.groupedIndex.sizeBytes must be an integer >= 0");
   }
   const s = raw.signing;
   if (!isObj(s)) return bad("signing must be an object");

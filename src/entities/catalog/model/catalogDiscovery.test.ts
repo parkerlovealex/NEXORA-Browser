@@ -82,7 +82,10 @@ test("a well-formed catalog release produces an offer with parsed identity and a
     assert.equal(r.assets.manifest.sizeBytes, 1120);
     assert.equal(r.assets.manifest.digest, "sha256:" + "a".repeat(64));
     assert.equal(r.assets.signature.digest, null);
-    assert.equal(r.assets.devices.sizeBytes, 140758);
+    // Manifest-first (v2.3.0 Stage 1): the offer carries ONLY the
+    // manifest and signature — data artifacts are the verified
+    // manifest's business, never discovery's.
+    assert.deepEqual(Object.keys(r.assets).sort(), ["manifest", "signature"]);
   }
   // Amendment A: the request itself is shaped as specified.
   assert.equal(calls.length, 1);
@@ -104,7 +107,7 @@ test("harmless extra GitHub API fields are tolerated (Amendment D)", async () =>
 
 test("an objects.githubusercontent.com asset URL is accepted", async () => {
   const release = goodRelease();
-  release.assets[3].browser_download_url =
+  release.assets[0].browser_download_url =
     "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123";
   const { fetcher } = stubJson(release);
   const r = await discoverCatalogRelease(fetcher);
@@ -113,7 +116,7 @@ test("an objects.githubusercontent.com asset URL is accepted", async () => {
 
 test("a release-assets.githubusercontent.com asset URL is accepted (the host real GitHub downloads redirect to)", async () => {
   const release = goodRelease();
-  release.assets[3].browser_download_url =
+  release.assets[0].browser_download_url =
     "https://release-assets.githubusercontent.com/github-production-release-asset/1474578913/7e6ecb3b?sig=abc";
   const { fetcher } = stubJson(release);
   const r = await discoverCatalogRelease(fetcher);
@@ -131,7 +134,7 @@ test("release-assets lookalikes are 'none'", async () => {
   ];
   for (const [label, url] of cases) {
     const release = goodRelease();
-    release.assets[3].browser_download_url = url;
+    release.assets[0].browser_download_url = url;
     const { fetcher } = stubJson(release);
     const r = await discoverCatalogRelease(fetcher);
     assert.equal(r.status, "none", label);
@@ -167,32 +170,44 @@ test("drafts, prereleases and non-catalog tags are 'none'", async () => {
   await expectNone(dashes);
 });
 
-test("missing, extra, duplicate and renamed assets are 'none'", async () => {
-  const missing = goodRelease(); missing.assets.splice(1, 1);
-  await expectNone(missing);
-  const extra = goodRelease();
-  extra.assets.push({ name: "notes.txt", size: 10, browser_download_url: ASSET_URL("notes.txt") });
-  await expectNone(extra);
+test("missing or renamed manifest/signature and duplicate names are 'none'; extra assets are ignored", async () => {
+  const missingSig = goodRelease(); missingSig.assets.splice(1, 1);
+  await expectNone(missingSig);
+  const missingManifest = goodRelease(); missingManifest.assets.splice(0, 1);
+  await expectNone(missingManifest);
   const dup = goodRelease();
   dup.assets[1] = { ...dup.assets[0] };
   await expectNone(dup);
   const renamed = goodRelease();
   renamed.assets[0].name = "catalog-manifest.json.bak";
   await expectNone(renamed);
+  // Manifest-first: assets beyond the manifest and signature are
+  // not discovery's concern — an extra file, or a renamed data
+  // asset, does not change the offer (the verified manifest and
+  // the staging pipeline judge the data artifacts).
+  const extra = goodRelease();
+  extra.assets.push({ name: "notes.txt", size: 10, browser_download_url: ASSET_URL("notes.txt") });
+  const { fetcher: extraFetcher } = stubJson(extra);
+  assert.equal((await discoverCatalogRelease(extraFetcher)).status, "offer");
   const offByOne = goodRelease();
   offByOne.assets[4].name = "ua_template.json";
-  await expectNone(offByOne);
+  const { fetcher: offFetcher } = stubJson(offByOne);
+  assert.equal((await discoverCatalogRelease(offFetcher)).status, "offer");
 });
 
-test("oversized, negative and non-integer asset sizes are 'none'; exactly-at-cap is an offer", async () => {
+test("oversized, negative and non-integer manifest/signature sizes are 'none'; exactly-at-cap is an offer", async () => {
   const over = goodRelease(); over.assets[0].size = 64 * 1024 + 1;
   await expectNone(over);
-  const overDevices = goodRelease(); overDevices.assets[3].size = 2 * 1024 * 1024 + 1;
-  await expectNone(overDevices);
-  const negative = goodRelease(); negative.assets[2].size = -1;
+  const overSig = goodRelease(); overSig.assets[1].size = 1024 + 1;
+  await expectNone(overSig);
+  const negative = goodRelease(); negative.assets[0].size = -1;
   await expectNone(negative);
-  const fractional = goodRelease(); fractional.assets[2].size = 37975.5;
+  const fractional = goodRelease(); fractional.assets[1].size = 119.5;
   await expectNone(fractional);
+  // A data asset's reported size is not discovery's concern.
+  const overDevices = goodRelease(); overDevices.assets[3].size = 999 * 1024 * 1024;
+  const { fetcher: devFetcher } = stubJson(overDevices);
+  assert.equal((await discoverCatalogRelease(devFetcher)).status, "offer");
   const atCap = goodRelease(); atCap.assets[0].size = 64 * 1024;
   const { fetcher } = stubJson(atCap);
   assert.equal((await discoverCatalogRelease(fetcher)).status, "offer");
@@ -210,7 +225,7 @@ test("unacceptable asset URLs are 'none'", async () => {
   ];
   for (const [label, url] of cases) {
     const release = goodRelease();
-    release.assets[3].browser_download_url = url;
+    release.assets[0].browser_download_url = url;
     const { fetcher } = stubJson(release);
     const r = await discoverCatalogRelease(fetcher);
     assert.equal(r.status, "none", label);
@@ -240,14 +255,14 @@ test("explicit ports are rejected on both hosts, including the normalized-away :
   ];
   for (const url of rejected) {
     const release = goodRelease();
-    release.assets[3].browser_download_url = url;
+    release.assets[0].browser_download_url = url;
     const { fetcher } = stubJson(release);
     assert.equal((await discoverCatalogRelease(fetcher)).status, "none", url);
   }
   // No port at all stays acceptable on both hosts (covered elsewhere
   // for github.com; here for objects.githubusercontent.com).
   const ok = goodRelease();
-  ok.assets[3].browser_download_url =
+  ok.assets[0].browser_download_url =
     "https://objects.githubusercontent.com/github-production-release-asset/123";
   const { fetcher } = stubJson(ok);
   assert.equal((await discoverCatalogRelease(fetcher)).status, "offer");
@@ -293,7 +308,7 @@ test("the native transport's bytes round-trip into the existing validation (Phas
   assert.equal(r.status, "offer", JSON.stringify(r));
   if (r.status === "offer") {
     assert.equal(r.catalogReleaseId, "2026.12.15.1");
-    assert.equal(r.assets.devices.sizeBytes, 140758);
+    assert.equal(r.assets.manifest.sizeBytes, 1120);
   }
   // The adapter asks the native layer for exactly the one command;
   // the endpoint itself is fixed on the Rust side.
@@ -350,7 +365,10 @@ test("a streamed oversized body stops being read when the cap is crossed", async
 
 /* ---- unified-catalog discovery update: the two accepted shapes ---- */
 
-function unifiedRelease(): any {
+test("manifest-first: extra assets of any name are tolerated and never surface in the offer", async () => {
+  // The seq-6 shape: the five legacy assets plus the grouped index
+  // and the unified dataset — seven assets. Discovery offers the
+  // release on its manifest + signature alone.
   const release = goodRelease();
   release.assets.push({
     name: "unified-catalog.json",
@@ -358,69 +376,36 @@ function unifiedRelease(): any {
     browser_download_url: ASSET_URL("unified-catalog.json"),
     digest: "sha256:" + "b".repeat(64),
   });
-  return release;
-}
-
-test("a legacy release is offered with shape 'legacy' and no uaCatalog asset", async () => {
-  const { fetcher } = stubJson(goodRelease());
-  const r = await discoverCatalogRelease(fetcher);
-  assert.equal(r.status, "offer", JSON.stringify(r));
-  if (r.status === "offer") {
-    assert.equal(r.shape, "legacy");
-    assert.equal(r.assets.uaCatalog, undefined);
-  }
-});
-
-test("a unified release (legacy five plus unified-catalog.json) is offered with shape 'unified'", async () => {
-  const { fetcher } = stubJson(unifiedRelease());
-  const r = await discoverCatalogRelease(fetcher);
-  assert.equal(r.status, "offer", JSON.stringify(r));
-  if (r.status === "offer") {
-    assert.equal(r.shape, "unified");
-    assert.equal(r.assets.uaCatalog?.name, "unified-catalog.json");
-    assert.equal(r.assets.uaCatalog?.sizeBytes, 157034);
-    assert.equal(r.assets.uaCatalog?.digest, "sha256:" + "b".repeat(64));
-    assert.equal(r.assets.devices.sizeBytes, 140758);
-  }
-});
-
-test("a sixth asset of any other name, and any seventh asset, are 'none'", async () => {
-  const wrongSixth = goodRelease();
-  wrongSixth.assets.push({ name: "unified-catalog.json.bak", size: 10, browser_download_url: ASSET_URL("unified-catalog.json.bak") });
-  await expectNone(wrongSixth);
-  const seven = unifiedRelease();
-  seven.assets.push({ name: "notes.txt", size: 10, browser_download_url: ASSET_URL("notes.txt") });
-  await expectNone(seven);
-});
-
-test("a unified asset that displaces a legacy asset is 'none'", async () => {
-  const displaced = goodRelease();
-  displaced.assets.splice(3, 1); // devices.json gone
-  displaced.assets.push({
-    name: "unified-catalog.json",
-    size: 157034,
-    browser_download_url: ASSET_URL("unified-catalog.json"),
+  release.assets.push({
+    name: "devices.standard.json",
+    size: 68926996,
+    browser_download_url: ASSET_URL("devices.standard.json"),
   });
-  await expectNone(displaced);
+  const { fetcher } = stubJson(release);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
+  if (r.status === "offer") {
+    assert.deepEqual(Object.keys(r.assets).sort(), ["manifest", "signature"]);
+  }
 });
 
-test("an oversized unified asset is 'none'; exactly at its cap is an offer", async () => {
-  const over = unifiedRelease();
-  over.assets[5].size = 2 * 1024 * 1024 + 1;
-  await expectNone(over);
-  const atCap = unifiedRelease();
-  atCap.assets[5].size = 2 * 1024 * 1024;
-  const { fetcher } = stubJson(atCap);
-  assert.equal((await discoverCatalogRelease(fetcher)).status, "offer");
+test("manifest-first: a release missing a data asset still offers — the signed manifest judges", async () => {
+  const displaced = goodRelease();
+  displaced.assets.splice(3, 1); // devices.json gone from the release
+  const { fetcher } = stubJson(displaced);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "offer", JSON.stringify(r));
 });
 
-test("an unacceptable unified asset URL or digest is 'none'", async () => {
-  const badUrl = unifiedRelease();
-  badUrl.assets[5].browser_download_url = "https://evil.example.com/unified-catalog.json";
-  await expectNone(badUrl);
-  const badDigest = unifiedRelease();
-  badDigest.assets[5].digest = "sha256:xyz";
-  await expectNone(badDigest);
+test("manifest-first: a data asset's URL or digest is never discovery's concern", async () => {
+  const badUrl = goodRelease();
+  badUrl.assets[3].browser_download_url = "https://evil.example.com/devices.json";
+  const { fetcher: f1 } = stubJson(badUrl);
+  assert.equal((await discoverCatalogRelease(f1)).status, "offer");
+  const badDigest = goodRelease();
+  badDigest.assets[3].digest = "sha256:xyz";
+  const { fetcher: f2 } = stubJson(badDigest);
+  assert.equal((await discoverCatalogRelease(f2)).status, "offer");
 });
 
 /* ------------- v2.3.0 Stage 1: failure classification ------------- */

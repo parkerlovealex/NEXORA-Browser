@@ -542,7 +542,10 @@ test("an unsupported unified schema version is rejected", async () => {
   const files = withUnified(remoteFiles(REMOTE_ID), dataset);
   const res = await validateCatalogSnapshot(files);
   assert.equal(res.ok, false);
-  if (!res.ok) assert.match(res.error, /schema version 2 is not supported/);
+  // v2.3.0 Stage 1: the role registry rejects the unsupported
+  // schema version when the manifest table is parsed — fail closed
+  // at the same boundary, with the table parser's message.
+  if (!res.ok) assert.match(res.error, /manifest does not match the expected schema/);
 });
 
 test("a manifest listing uaCatalog without the file is rejected", async () => {

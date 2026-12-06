@@ -339,6 +339,7 @@ async fn request_with(
     query: Option<Map<String, Value>>,
     body: Option<Value>,
 ) -> Result<Value, NmError> {
+    let method_label = method.to_string();
     let method = validate_route(method, path)?;
     let query = query_pairs(query)?;
     let client = reqwest::Client::builder()
@@ -370,7 +371,7 @@ async fn request_with(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
     if status.is_redirection() {
-        log_response_shape(method.as_str(), path, status.as_u16(), content_type.as_deref(), None);
+        log_response_shape(&method_label, path, status.as_u16(), content_type.as_deref(), None);
         let mut err = NmError::new(
             NmErrorKind::Redirect,
             "NodeMaven answered with a redirect, which authenticated requests never follow",
@@ -379,7 +380,7 @@ async fn request_with(
         return Err(err);
     }
     let text = resp.text().await.unwrap_or_default();
-    log_response_shape(method.as_str(), path, status.as_u16(), content_type.as_deref(), Some(&text));
+    log_response_shape(&method_label, path, status.as_u16(), content_type.as_deref(), Some(&text));
     if !status.is_success() {
         return Err(map_error_response(status.as_u16(), &text));
     }

@@ -482,9 +482,9 @@ jobs:
           # activate, restart, until the disk pointer reaches 6.
           for ($hop = 1; $hop -le 4; $hop++) {
             $ptr = Read-Pointer
-            if ($ptr -and $ptr.activeSequence -eq 6) { Note 'climb complete: sequence 6 active'; break }
+            if ($ptr -and $ptr.releaseSequence -eq 6) { Note 'climb complete: sequence 6 active'; break }
             $fromSeq = '?'
-            if ($ptr) { $fromSeq = $ptr.activeSequence }
+            if ($ptr) { $fromSeq = $ptr.releaseSequence }
             Note "climb hop $hop (from sequence $fromSeq)"
             $offered = Wait-TextLike 'Update available for verification' 5
             if (-not $offered) {
@@ -498,7 +498,7 @@ jobs:
             Open-CatalogSection
           }
           $ptr = Read-Pointer
-          if (-not $ptr -or $ptr.activeSequence -ne 6) {
+          if (-not $ptr -or $ptr.releaseSequence -ne 6) {
             Fail "climb did not reach sequence 6 (pointer: $($ptr | ConvertTo-Json -Compress))"
           }
           Assert-Pointer '2026.12.05.2' 6 'A-top'

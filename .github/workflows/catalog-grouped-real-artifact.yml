@@ -1,0 +1,55 @@
+# Dedicated real-artifact regression for the grouped-index native
+# validator (v2.3.0 Stage 1 corrective amendment). Downloads the
+# immutable published seq-6 grouped index from the catalog release,
+# pins it by exact size + SHA-256, and only then runs the actual
+# native validator (catalog_store_validate_grouped) against those
+# bytes. The 69 MB artifact is never committed to the source tree.
+# If a future validator change rejects the real published artifact,
+# this workflow fails.
+
+name: catalog-grouped-real-artifact
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/src/catalog_store.rs"
+      - ".github/workflows/catalog-grouped-real-artifact.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  real-artifact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ui-kit
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download the published seq-6 grouped index
+        run: |
+          curl -fL -o "$RUNNER_TEMP/devices.standard.json" \
+            "https://github.com/parkerlovealex/NEXORA/releases/download/catalog-2026.12.05.2/devices.standard.json"
+      - name: Pin the artifact (exact size + SHA-256) before validating
+        run: |
+          test "$(stat -c%s "$RUNNER_TEMP/devices.standard.json")" = "68926996"
+          echo "96ad0529366e41681980131d673bbc77acabaa05ef0c47ea12a547bcc6774519  $RUNNER_TEMP/devices.standard.json" | sha256sum -c -
+      - name: Run the native validator against the real artifact
+        env:
+          NEXORA_GROUPED_REAL_ARTIFACT: ${{ runner.temp }}/devices.standard.json
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib grouped_validation_real_published_seq6_artifact -- --nocapture

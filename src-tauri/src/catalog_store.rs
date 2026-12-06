@@ -1672,6 +1672,47 @@ mod tests {
         }
     }
 
+    /* ---- Real published artifact regression (Stage 1 amendment) ---- */
+
+    /// Dedicated CI integration test (workflow
+    /// catalog-grouped-real-artifact): runs ONLY when
+    /// NEXORA_GROUPED_REAL_ARTIFACT names the downloaded seq-6
+    /// grouped index; the workflow pins the bytes by exact size and
+    /// SHA-256 BEFORE this test runs, and the test re-asserts both
+    /// pins itself. With the variable set, a missing file or a
+    /// validator rejection FAILS the test — a future validator
+    /// change must never again reject the real published artifact.
+    /// Without the variable (ordinary local/CI runs) it skips.
+    #[test]
+    fn grouped_validation_real_published_seq6_artifact() {
+        let Ok(path) = std::env::var("NEXORA_GROUPED_REAL_ARTIFACT") else {
+            return;
+        };
+        let bytes = fs::read(&path).expect("the pinned real artifact must be readable");
+        assert_eq!(bytes.len() as u64, 68_926_996);
+        assert_eq!(
+            sha256_hex(&bytes),
+            "96ad0529366e41681980131d673bbc77acabaa05ef0c47ea12a547bcc6774519"
+        );
+        let root = temp_root("grouped-real");
+        write_grouped(&root, &bytes);
+        let v = validate_fixture(&root, &bytes)
+            .expect("the real published seq-6 grouped index must attest");
+        assert_eq!(v.device_count, 92_864);
+        // Brand groups recognized in the same bytes (test-side
+        // count; the native attestation intentionally stays
+        // count-only).
+        let doc: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("the real artifact must parse");
+        let brands: HashSet<&str> = doc["devices"]
+            .as_array()
+            .expect("devices must be an array")
+            .iter()
+            .map(|r| r["brand"].as_str().expect("brand must be a string"))
+            .collect();
+        assert_eq!(brands.len(), 179);
+    }
+
     #[test]
     fn catalog_store_url_policy() {
         assert!(validate_asset_url("https://github.com/parkerlovealex/NEXORA/releases/download/x/devices.json").is_ok());

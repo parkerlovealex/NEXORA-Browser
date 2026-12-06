@@ -4,7 +4,7 @@
 //!
 //!   * Callers never supply paths. Every path is built here from the
 //!     app's config root plus a release ID validated in Rust
-//!     (`NNNN.NN.NN.N`, digits and dots only) and one of six fixed
+//!     (`NNNN.NN.NN.N`, digits and dots only) and one of the fixed
 //!     catalog file names, so traversal is impossible by construction.
 //!   * All operations stay inside `<config root>/catalog-store/`.
 //!   * Symbolic links and unexpected filesystem objects are rejected
@@ -21,8 +21,9 @@
 //! The profile write boundary (`crate::ua_check` in profile saves) is
 //! a separate authority and is not touched by this module.
 
+use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-const FILE_NAMES: [&str; 6] = [
+const FILE_NAMES: [&str; 7] = [
     "catalog-manifest.json",
     "catalog-manifest.sig",
     "desktop-catalog.json",
@@ -55,6 +56,10 @@ const FILE_NAMES: [&str; 6] = [
     // snapshot directory as the legacy five, so a sequence's artifact
     // set is promoted, activated and rolled back as one unit.
     "unified-catalog.json",
+    // The Tier-2 grouped device index (v2.3.0 Stage 1): streamed and
+    // validated natively (see catalog_store_download_streamed and
+    // catalog_store_validate_grouped); its bytes never cross IPC.
+    "devices.standard.json",
 ];
 /// The exact hosts a catalog download may touch: the API's github.com
 /// URLs redirect to release-assets.githubusercontent.com (verified
@@ -310,6 +315,412 @@ async fn download_command(
 ) -> Result<u64, String> {
     ensure_root(root)?;
     download_with_policy(root, id, name, url, max_bytes, &validate_asset_url).await
+}
+
+/* ------------------------------------------------------------------ */
+/* Tier-2 grouped index (v2.3.0 Stage 1): native streaming download   */
+/* and complete structural validation. The index is ~69 MB: it is     */
+/* never buffered whole, never crosses IPC, and is trusted only      */
+/* after a full streaming pass has verified its SHA-256 against the  */
+/* signed manifest and validated the structure of the WHOLE          */
+/* document — prefix-only validation is not sufficient.               */
+/* ------------------------------------------------------------------ */
+
+const GROUPED_INDEX_FILE: &str = "devices.standard.json";
+const GROUPED_INDEX_PART: &str = "devices.standard.json.part";
+/// The role registry cap for the grouped index (mirrors
+/// CATALOG_ARTIFACT_ROLES.groupedIndex in the TypeScript loader).
+const GROUPED_INDEX_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const GROUPED_INDEX_ARTIFACT: &str = "nexora-standard-device-database";
+const GROUPED_INDEX_TIER: &str = "grouped-index";
+
+/// Stream the grouped index into staging: disk-space precheck over
+/// the COMPLETE staging operation, a .part temp file, the registry
+/// cap enforced as bytes arrive, sync, then atomic promotion to the
+/// final name. Any failure removes the partial file; an existing
+/// final file is never overwritten by a re-download, and the active
+/// or rollback snapshots are never touched to make room.
+async fn download_grouped_impl(
+    root: &Path,
+    id: &str,
+    url: &str,
+    total_staging_bytes: u64,
+) -> Result<u64, String> {
+    ensure_root(root)?;
+    let dir = area_dir(root, "staging", id)?;
+    reject_symlink(&root.join("staging"))?;
+    reject_symlink(&dir)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("catalog store: cannot create staging: {e}"))?;
+    reject_symlink(&dir)?;
+
+    let free = fs2::free_space(root)
+        .map_err(|e| format!("catalog store: cannot read free disk space: {e}"))?;
+    if free < total_staging_bytes {
+        return err("catalog store: not enough free disk space for the catalog update");
+    }
+
+    let target = dir.join(GROUPED_INDEX_FILE);
+    reject_symlink(&target)?;
+    if target.exists() {
+        return err("catalog store: the grouped index is already staged for this release");
+    }
+    let part = dir.join(GROUPED_INDEX_PART);
+    reject_symlink(&part)?;
+    // A stale partial from an interrupted attempt is never trusted.
+    let _ = fs::remove_file(&part);
+
+    match stream_grouped_to_part(&part, url).await {
+        Ok(count) => {
+            fs::rename(&part, &target)
+                .map_err(|e| format!("catalog store: cannot finalize the grouped index: {e}"))?;
+            sync_dir(&dir);
+            Ok(count)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+async fn stream_grouped_to_part(part: &Path, start: &str) -> Result<u64, String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(1800))
+        .build()
+        .map_err(|e| format!("catalog store: cannot build download client: {e}"))?;
+    let mut current = validate_asset_url(start)?;
+    let mut response = None;
+    for _ in 0..=MAX_REDIRECT_HOPS {
+        let resp = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|e| format!("catalog store: download failed: {e}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            response = Some(resp);
+            break;
+        }
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("catalog store: redirect without a Location header")?;
+            let next = current
+                .join(location)
+                .map_err(|_| "catalog store: redirect Location is not a valid URL".to_string())?;
+            current = validate_asset_url(next.as_str())?;
+            continue;
+        }
+        return err(format!("catalog store: download returned HTTP {status}"));
+    }
+    let mut resp = response.ok_or("catalog store: too many redirects")?;
+    if let Some(len) = resp.content_length() {
+        if len > GROUPED_INDEX_MAX_BYTES {
+            return err("catalog store: downloaded asset exceeds its size cap");
+        }
+    }
+    let mut file = fs::File::create(part)
+        .map_err(|e| format!("catalog store: cannot create {}: {e}", part.display()))?;
+    let mut count: u64 = 0;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("catalog store: download read failed: {e}"))?
+    {
+        count += chunk.len() as u64;
+        if count > GROUPED_INDEX_MAX_BYTES {
+            return err("catalog store: downloaded asset exceeds its size cap");
+        }
+        file.write_all(&chunk)
+            .map_err(|e| format!("catalog store: cannot write {}: {e}", part.display()))?;
+    }
+    file.sync_all()
+        .map_err(|e| format!("catalog store: cannot sync {}: {e}", part.display()))?;
+    Ok(count)
+}
+
+/// The native grouped-index attestation: measured size and SHA-256
+/// plus the device count from the full structural validation.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogGroupedValidation {
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub device_count: u64,
+}
+
+/// A reader that hashes and counts everything pulled through it, so
+/// one streaming pass yields the document's SHA-256 without ever
+/// holding it in memory.
+struct HashingReader<R: Read> {
+    inner: R,
+    hasher: Sha256,
+    count: u64,
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+            self.count += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+/// Validate a stored grouped index against the signed manifest's
+/// expectations. Returns Ok(None) for ANY deviation — missing file,
+/// size or hash mismatch, malformed or truncated JSON, a structural
+/// rule broken anywhere in the document: the caller treats None as
+/// "not a valid grouped index" and fails closed. Structural
+/// validation covers the whole document: the meta block's identity,
+/// schema version and declared device count, and every record's
+/// exact field set, field types, tier and slug uniqueness, with the
+/// declared count required to equal the actual record count.
+fn validate_grouped_impl(
+    root: &Path,
+    area: &str,
+    id: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+    expected_schema_version: u64,
+) -> Result<Option<CatalogGroupedValidation>, String> {
+    ensure_root(root)?;
+    let dir = area_dir(root, area, id)?;
+    reject_symlink(&root.join(area))?;
+    reject_symlink(&dir)?;
+    let path = dir.join(GROUPED_INDEX_FILE);
+    reject_symlink(&path)?;
+    let md = match fs::metadata(&path) {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok(None),
+    };
+    if md.len() != expected_size {
+        return Ok(None);
+    }
+    let file = fs::File::open(&path)
+        .map_err(|e| format!("catalog store: cannot open {}: {e}", path.display()))?;
+    let mut reader = HashingReader {
+        inner: BufReader::with_capacity(64 * 1024, file),
+        hasher: Sha256::new(),
+        count: 0,
+    };
+    let structure = grouped_structure(&mut reader, expected_schema_version);
+    // Drain whatever the parser did not pull (trailing bytes), so
+    // the hash always covers the complete file before comparison.
+    let drained = std::io::copy(&mut reader, &mut std::io::sink());
+    let device_count = match (structure, drained) {
+        (Ok(count), Ok(_)) => count,
+        _ => return Ok(None),
+    };
+    if reader.count != expected_size {
+        return Ok(None);
+    }
+    let digest: String = reader
+        .hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if digest != expected_sha256 {
+        return Ok(None);
+    }
+    Ok(Some(CatalogGroupedValidation {
+        size_bytes: reader.count,
+        sha256: digest,
+        device_count,
+    }))
+}
+
+/// Stream the document structure through a serde visitor: the root
+/// object must carry exactly `meta` and `devices`; records are
+/// consumed one at a time, so memory stays bounded by one record.
+fn grouped_structure<R: Read>(reader: &mut R, expected_schema_version: u64) -> Result<u64, ()> {
+    let mut de = serde_json::Deserializer::from_reader(reader);
+    let count = de
+        .deserialize_map(GroupedDocVisitor { expected_schema_version })
+        .map_err(|_| ())?;
+    de.end().map_err(|_| ())?;
+    Ok(count)
+}
+
+struct GroupedDocVisitor {
+    expected_schema_version: u64,
+}
+
+impl<'de> serde::de::Visitor<'de> for GroupedDocVisitor {
+    type Value = u64;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the grouped device index document")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<u64, A::Error> {
+        let mut meta_seen = false;
+        let mut declared_total: Option<u64> = None;
+        let mut devices_seen = false;
+        let mut count: u64 = 0;
+        let mut slugs: HashSet<String> = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "meta" => {
+                    if meta_seen {
+                        return Err(serde::de::Error::custom("duplicate meta block"));
+                    }
+                    meta_seen = true;
+                    let meta = map.next_value::<serde_json::Value>()?;
+                    declared_total = Some(
+                        check_grouped_meta(&meta, self.expected_schema_version)
+                            .ok_or_else(|| serde::de::Error::custom("invalid grouped meta block"))?,
+                    );
+                }
+                "devices" => {
+                    if devices_seen {
+                        return Err(serde::de::Error::custom("duplicate devices array"));
+                    }
+                    devices_seen = true;
+                    count = map.next_value_seed(GroupedDevicesSeed { slugs: &mut slugs })?;
+                }
+                _ => return Err(serde::de::Error::custom("unexpected grouped document key")),
+            }
+        }
+        if !meta_seen || !devices_seen {
+            return Err(serde::de::Error::custom("grouped document is incomplete"));
+        }
+        let declared = declared_total.unwrap_or(0);
+        if declared == 0 || declared != count {
+            return Err(serde::de::Error::custom(
+                "grouped device count does not match the declared total",
+            ));
+        }
+        Ok(count)
+    }
+}
+
+struct GroupedDevicesSeed<'a> {
+    slugs: &'a mut HashSet<String>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for GroupedDevicesSeed<'_> {
+    type Value = u64;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<u64, D::Error> {
+        deserializer.deserialize_seq(GroupedDevicesVisitor { slugs: self.slugs })
+    }
+}
+
+struct GroupedDevicesVisitor<'a> {
+    slugs: &'a mut HashSet<String>,
+}
+
+impl<'de> serde::de::Visitor<'de> for GroupedDevicesVisitor<'_> {
+    type Value = u64;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the grouped device record array")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(mut self, mut seq: A) -> Result<u64, A::Error> {
+        let mut count: u64 = 0;
+        while let Some(record) = seq.next_element::<serde_json::Value>()? {
+            let slug = check_grouped_record(&record)
+                .ok_or_else(|| serde::de::Error::custom("invalid grouped device record"))?;
+            if !self.slugs.insert(slug) {
+                return Err(serde::de::Error::custom("duplicate grouped device slug"));
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
+/// The meta block's binding invariants: the artifact identity, the
+/// schema version the manifest declared, and a positive declared
+/// device total. Other meta keys are publisher metadata and are
+/// not the validator's business.
+fn check_grouped_meta(meta: &serde_json::Value, expected_schema_version: u64) -> Option<u64> {
+    let obj = meta.as_object()?;
+    if obj.get("artifact")?.as_str()? != GROUPED_INDEX_ARTIFACT {
+        return None;
+    }
+    if obj.get("version")?.as_u64()? != expected_schema_version {
+        return None;
+    }
+    let total = obj.get("total_devices")?.as_u64()?;
+    if total == 0 {
+        return None;
+    }
+    Some(total)
+}
+
+/// One device record's binding invariants, exactly as the real
+/// document uses them: the nine fields, their types, the tier, and
+/// a non-empty unique slug (returned for the uniqueness check).
+fn check_grouped_record(record: &serde_json::Value) -> Option<String> {
+    let obj = record.as_object()?;
+    const KEYS: [&str; 9] = [
+        "brand",
+        "brand_display",
+        "hardware",
+        "name",
+        "os",
+        "release_date",
+        "slug",
+        "sources",
+        "tier",
+    ];
+    if obj.len() != KEYS.len() || !KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return None;
+    }
+    let non_empty = |k: &str| -> Option<()> {
+        let s = obj.get(k)?.as_str()?;
+        if s.is_empty() {
+            return None;
+        }
+        Some(())
+    };
+    non_empty("brand")?;
+    non_empty("brand_display")?;
+    non_empty("name")?;
+    let slug = obj.get("slug")?.as_str()?;
+    if slug.is_empty() {
+        return None;
+    }
+    if !obj.get("release_date")?.is_string() {
+        return None;
+    }
+    if !obj.get("hardware")?.is_object() {
+        return None;
+    }
+    if obj.get("tier")?.as_str()? != GROUPED_INDEX_TIER {
+        return None;
+    }
+    let sources = obj.get("sources")?.as_array()?;
+    if sources.is_empty() || !sources.iter().all(|s| s.is_string()) {
+        return None;
+    }
+    let os = obj.get("os")?.as_object()?;
+    if !os
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    if !os.keys().all(|k| k == "name" || k == "version") {
+        return None;
+    }
+    match os.get("version") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(v) if v.is_string() => {}
+        Some(_) => return None,
+    }
+    Some(slug.to_string())
 }
 
 fn read_file_impl(root: &Path, area: &str, id: &str, name: &str) -> Result<Vec<u8>, String> {
@@ -687,6 +1098,49 @@ pub async fn catalog_store_download(
     download_command(&root, &release_id, &file_name, &url, max_bytes).await
 }
 
+/// Stream the Tier-2 grouped index into staging (v2.3.0 Stage 1):
+/// the file name is fixed here, the URL is validated against the
+/// catalog asset policy at every redirect hop, and
+/// `total_staging_bytes` — the complete staging operation's size,
+/// computed by the caller from the verified manifest — is
+/// prechecked against the disk's free space before any byte moves.
+#[tauri::command]
+pub async fn catalog_store_download_streamed(
+    release_id: String,
+    url: String,
+    total_staging_bytes: u64,
+) -> Result<u64, String> {
+    let root = store_root()?;
+    download_grouped_impl(&root, &release_id, &url, total_staging_bytes).await
+}
+
+/// Re-validate a stored grouped index (v2.3.0 Stage 1): one native
+/// streaming pass over the whole document — SHA-256 plus complete
+/// structural validation — against the signed manifest's declared
+/// size, hash and schema version. Ok(None) on any deviation.
+#[tauri::command]
+pub async fn catalog_store_validate_grouped(
+    area: String,
+    release_id: String,
+    expected_size: u64,
+    expected_sha256: String,
+    expected_schema_version: u64,
+) -> Result<Option<CatalogGroupedValidation>, String> {
+    let root = store_root()?;
+    tokio::task::spawn_blocking(move || {
+        validate_grouped_impl(
+            &root,
+            &area,
+            &release_id,
+            expected_size,
+            &expected_sha256,
+            expected_schema_version,
+        )
+    })
+    .await
+    .map_err(|e| format!("catalog store: grouped validation task failed: {e}"))?
+}
+
 #[tauri::command]
 pub fn catalog_store_read_file(
     area: String,
@@ -809,6 +1263,108 @@ mod tests {
         assert!(!valid_release_id("abcd.12.15.1"));
         assert!(!valid_release_id(""));
         assert!(!valid_release_id("2026.12.15."));
+    }
+
+    /* ---- Tier-2 grouped index validation (v2.3.0 Stage 1) ---- */
+
+    fn grouped_doc(records: &[(&str, &str)], declared: Option<usize>) -> Vec<u8> {
+        let total = declared.unwrap_or(records.len());
+        let mut s = format!(
+            "{{\"meta\":{{\"artifact\":\"nexora-standard-device-database\",\"version\":1,\"built\":\"2026-12-05\",\"total_devices\":{total}}},\"devices\":["
+        );
+        for (i, (slug, tier)) in records.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str(&format!(
+                "{{\"brand\":\"samsung\",\"brand_display\":\"Samsung\",\"hardware\":{{\"codename\":\"x\"}},\"name\":\"Fixture {slug}\",\"os\":{{\"name\":\"Android\",\"version\":\"14\"}},\"release_date\":\"2024-01-01\",\"slug\":\"{slug}\",\"sources\":[\"fixture\"],\"tier\":\"{tier}\"}}"
+            ));
+        }
+        s.push_str("]}");
+        s.into_bytes()
+    }
+
+    fn write_grouped(root: &Path, bytes: &[u8]) {
+        let dir = root.join("snapshots").join("2026.12.15.1");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("devices.standard.json"), bytes).unwrap();
+    }
+
+    fn validate_fixture(root: &Path, bytes: &[u8]) -> Option<CatalogGroupedValidation> {
+        validate_grouped_impl(
+            root,
+            "snapshots",
+            "2026.12.15.1",
+            bytes.len() as u64,
+            &sha256_hex(bytes),
+            1,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn grouped_validation_accepts_a_well_formed_document() {
+        let root = temp_root("grouped-ok");
+        let bytes = grouped_doc(&[("a-1", "grouped-index"), ("a-2", "grouped-index")], None);
+        write_grouped(&root, &bytes);
+        let v = validate_fixture(&root, &bytes).expect("a well-formed document must attest");
+        assert_eq!(v.device_count, 2);
+        assert_eq!(v.size_bytes, bytes.len() as u64);
+        assert_eq!(v.sha256, sha256_hex(&bytes));
+    }
+
+    #[test]
+    fn grouped_validation_rejects_hash_size_and_missing() {
+        let root = temp_root("grouped-hash");
+        let bytes = grouped_doc(&[("a-1", "grouped-index")], None);
+        write_grouped(&root, &bytes);
+        // Wrong expected hash.
+        assert!(validate_grouped_impl(&root, "snapshots", "2026.12.15.1", bytes.len() as u64, &"0".repeat(64), 1)
+            .unwrap()
+            .is_none());
+        // Wrong expected size.
+        assert!(validate_grouped_impl(&root, "snapshots", "2026.12.15.1", 5, &sha256_hex(&bytes), 1)
+            .unwrap()
+            .is_none());
+        // Missing file entirely.
+        let empty = temp_root("grouped-missing");
+        assert!(validate_grouped_impl(&empty, "snapshots", "2026.12.15.1", bytes.len() as u64, &sha256_hex(&bytes), 1)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn grouped_validation_rejects_structural_deviations() {
+        // Each case passes its OWN size+hash, so only the structural
+        // validation can reject it.
+        let cases: Vec<Vec<u8>> = vec![
+            // Truncated mid-record.
+            grouped_doc(&[("a-1", "grouped-index")], None)[..60].to_vec(),
+            // Declared total disagrees with the record array.
+            grouped_doc(&[("a-1", "grouped-index")], Some(2)),
+            // Duplicate slug.
+            grouped_doc(&[("a-1", "grouped-index"), ("a-1", "grouped-index")], None),
+            // Wrong tier on a record.
+            grouped_doc(&[("a-1", "curated")], None),
+            // Trailing garbage after the document.
+            {
+                let mut b = grouped_doc(&[("a-1", "grouped-index")], None);
+                b.extend_from_slice(b" garbage");
+                b
+            },
+        ];
+        for (i, bytes) in cases.iter().enumerate() {
+            let root = temp_root(&format!("grouped-bad-{i}"));
+            write_grouped(&root, bytes);
+            assert!(validate_fixture(&root, bytes).is_none(), "case {i} must not attest");
+        }
+        // Wrong schema version expectation.
+        let root = temp_root("grouped-version");
+        let bytes = grouped_doc(&[("a-1", "grouped-index")], None);
+        write_grouped(&root, &bytes);
+        assert!(validate_grouped_impl(&root, "snapshots", "2026.12.15.1", bytes.len() as u64, &sha256_hex(&bytes), 2)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

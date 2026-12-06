@@ -159,3 +159,37 @@ test("empty query values are dropped before the seam", async () => {
     await ops.statisticsData({ proxy_username: "owner", timezone: "", period: undefined });
     assert.deepEqual(calls[0].query, { proxy_username: "owner" });
 });
+
+/** The notifications answer, shape by shape. The first case is
+ *  the one a real account sends (captured on the owner's machine):
+ *  the { success, payload, errors, description } envelope the
+ *  client once read as a bare array — the mismatch that unmounted
+ *  the whole app on section entry. Every shape must land as a
+ *  plain item array; a shape nobody expected lands as an empty
+ *  list, never as a non-array a render can trip on. */
+test("listNotifications normalises every answer shape the provider can send", async () => {
+    const one = { id: "nt-1" };
+    const two = { id: "nt-2" };
+    const shapes: Array<[unknown, unknown[]]> = [
+        [{ success: true, payload: [one, two], errors: {}, description: "" }, [one, two]],
+        [[one], [one]],
+        [{ results: [two] }, [two]],
+        [null, []],
+        [{ unexpected: "shape" }, []],
+        [{ success: true, payload: null, errors: {}, description: "" }, []],
+        [{ success: true, payload: [one, null, "junk", 42, [1]], errors: {}, description: "" }, [one]],
+    ];
+    for (const [raw, expected] of shapes) {
+        const api: NmApi = {
+            setKey: async () => {},
+            keyStatus: async () => ({ present: true, hint: "••••1234" }),
+            deleteKey: async () => {},
+            validateKey: async () => {
+                throw new Error("not used here");
+            },
+            request: async <T>(): Promise<T> => raw as T,
+        };
+        const ops = createNmOperations(api);
+        assert.deepEqual(await ops.listNotifications(), expected);
+    }
+});

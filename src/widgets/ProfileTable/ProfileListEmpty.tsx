@@ -1,5 +1,5 @@
 import { Button, EmptyState } from "@proxyshard/shardx-ui-kit";
-import { FilterIcon, FolderIcon, SearchIcon, ShardLogo } from "../../shared/icons";
+import { FilterIcon, FolderIcon, SearchIcon, NexoraMark } from "../../shared/icons";
 import { useT } from "../../shared/i18n";
 import { ViewIcon } from "../../shared/ui/ViewIcon";
 import { refocusPageFilter } from "../../shared/lib/focus";
@@ -62,7 +62,7 @@ export function ProfileListEmpty() {
   if (team && unread) {
     return (
       <EmptyState
-        icon={<span className="brand-mark grid [&>svg]:size-[21px]"><ShardLogo /></span>}
+        icon={<span className="brand-mark grid [&>svg]:size-[21px]"><NexoraMark /></span>}
         title={t("profileTable.teamUnreadTitle")}
         hint={t("profileTable.teamUnreadHint")}
       />
@@ -83,7 +83,7 @@ export function ProfileListEmpty() {
   if (member) {
     return (
       <EmptyState
-        icon={<span className="brand-mark grid [&>svg]:size-[21px]"><ShardLogo /></span>}
+        icon={<span className="brand-mark grid [&>svg]:size-[21px]"><NexoraMark /></span>}
         title={t("profileTable.teamEmptyTitle")}
         hint={t("profileTable.teamEmptyHint")}
         actions={<><NewProfileButton /><ImportProfilesButton /></>}
@@ -93,7 +93,7 @@ export function ProfileListEmpty() {
   return (
     <EmptyState
       // The brand mark is 21 px, the same as the kit EmptyState draws its icons.
-      icon={<span className="brand-mark grid [&>svg]:size-[21px]"><ShardLogo /></span>}
+      icon={<span className="brand-mark grid [&>svg]:size-[21px]"><NexoraMark /></span>}
       title={t("profileTable.emptyTitle")}
       hint={t("profileTable.emptyHint")}
       // The page's main action is the filled primary button, first, as on every

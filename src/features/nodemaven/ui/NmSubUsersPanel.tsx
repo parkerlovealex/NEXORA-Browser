@@ -7,7 +7,12 @@ import { bytesToGb, formatBytes, nmOps, type NmSubUser } from "../../../entities
 import { subUserCreateFromGb } from "../lib/panelActions.ts";
 import { confirmDanger, failToast, NmEmpty, NmErrorLine, NmPanel, NmRead, NmWrite, RefreshButton, useNmLoad } from "./common.tsx";
 
-const asList = (payload: NmSubUser | NmSubUser[]): NmSubUser[] => (Array.isArray(payload) ? payload : [payload]);
+/// The envelope's payload, as a list of rows: a single-user answer
+/// wraps, a missing payload empties, and a non-object entry is
+/// dropped — the list renders what it was actually given.
+const asList = (payload: NmSubUser | NmSubUser[] | null | undefined): NmSubUser[] =>
+    (Array.isArray(payload) ? payload : payload ? [payload] : [])
+        .filter((u): u is NmSubUser => u !== null && typeof u === "object");
 
 export function NmSubUsersPanel() {
     const t = useT();

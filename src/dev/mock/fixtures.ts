@@ -678,6 +678,10 @@ export type MockNm = {
   key: string;
   /** /users/me's is_traffic_frozen, for the frozen-account state. */
   frozen: boolean;
+  /** GET /account/'s answer, in state so a test can bend its shape
+   *  (a null subscription, a null restriction list) the way the
+   *  real provider can. */
+  account: typeof NM_ACCOUNT;
   subUsers: NmSubUser[];
   apiKeys: NmApiKey[];
   whitelist: NmWhitelistIp[];
@@ -811,6 +815,12 @@ export function seedNm(): MockNm {
   return {
     key: "",
     frozen: false,
+    account: {
+      ...NM_ACCOUNT,
+      subscription: { ...NM_ACCOUNT.subscription },
+      restrictions: [...NM_ACCOUNT.restrictions],
+      balance: { ...NM_ACCOUNT.balance },
+    },
     subUsers: NM_SUB_USERS.map((u) => ({ ...u })),
     apiKeys: NM_API_KEYS.map((k) => ({ ...k })),
     whitelist: NM_WHITELIST.map((w) => ({ ...w })),

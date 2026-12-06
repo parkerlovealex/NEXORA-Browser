@@ -248,29 +248,16 @@ export const ChevronRightIcon = make(ArrowRight01Icon);
  *  `animate-spin`; it keeps turning under Reduce motion (ANIM-05). */
 export const SpinnerIcon = make(Loading03Icon, "spinner");
 
-export function ShardLogo() {
+/** The NEXORA ghost: the approved app-icon mark (the path of
+ *  src-tauri/icons/icon-source.svg, in its own 24-unit grid),
+ *  drawn in the current colour wherever the launcher shows its
+ *  own mark — the sidebar header and footer and the profile
+ *  list's empty states. The eyes are cut out of the fill
+ *  (evenodd), as on the icon itself. */
+export function NexoraMark({ size = 20 }: { size?: number }) {
   return (
-    <svg width="20" height="18" viewBox="0 0 20 18" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M7.1026 1.22343C6.98443 0.677185 6.2319 0.606146 6.01306 1.12057L0.0492018 15.1396C-0.195534 15.7149 0.52929 16.2093 0.978164 15.7733L7.72968 9.21451C8.29604 8.66432 8.5387 7.86224 8.37197 7.09148L7.1026 1.22343Z" fill="currentColor" />
-      <path d="M11.0907 8.41685C10.2971 8.17551 9.69576 7.52597 9.5178 6.71782L8.19207 0.697569C8.07126 0.148991 8.73239 -0.226919 9.14425 0.15617L19.579 9.86215C20.024 10.2761 19.6021 11.0053 19.0201 10.8283L11.0907 8.41685Z" fill="currentColor" />
-      <path d="M2.19142 17.6237C1.61701 17.7849 1.20788 17.0735 1.63752 16.6605L8.48546 10.0776C9.07995 9.50612 9.93635 9.29698 10.7283 9.52988L18.7299 11.8828C19.2823 12.0453 19.2774 12.8273 18.723 12.9829L2.19142 17.6237Z" fill="currentColor" />
-    </svg>
-  );
-}
-
-export function ShardMini() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <g clipPath="url(#clip0_1_20)">
-        <path d="M5.74972 1.8432C5.65406 1.40067 5.04487 1.34312 4.86772 1.75987L0.03983 13.117C-0.15829 13.5831 0.428473 13.9836 0.791847 13.6304L6.25736 8.31696C6.71585 7.87124 6.91228 7.22145 6.77731 6.59704L5.74972 1.8432Z" fill="currentColor" />
-        <path d="M8.97817 7.67076C8.33573 7.47524 7.84895 6.94903 7.70489 6.29433L6.63167 1.41719C6.53388 0.97277 7.06908 0.668236 7.40248 0.978586L15.8497 8.84163C16.2099 9.17696 15.8684 9.76774 15.3972 9.62434L8.97817 7.67076Z" fill="currentColor" />
-        <path d="M1.77401 15.1294C1.30901 15.2601 0.97781 14.6837 1.32561 14.3492L6.86918 9.01617C7.35043 8.5532 8.04371 8.38377 8.68485 8.57245L15.1623 10.4786C15.6095 10.6102 15.6055 11.2437 15.1567 11.3698L1.77401 15.1294Z" fill="currentColor" />
-      </g>
-      <defs>
-        <clipPath id="clip0_1_20">
-          <rect width="16" height="16" fill="white" />
-        </clipPath>
-      </defs>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden>
+      <path d="M12,2 C7,2 4,6 4,10 L4,21 L7,19 L9.5,21 L12,19 L14.5,21 L17,19 L20,21 L20,10 C20,6 17,2 12,2 Z M7.7,10 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0 Z M13.7,10 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0 Z" fill="currentColor" fillRule="evenodd" />
     </svg>
   );
 }

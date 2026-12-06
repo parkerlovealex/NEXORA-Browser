@@ -89,6 +89,12 @@ export function NmKeyCard() {
         );
     }
 
+    // The provider can send a null subscription (a traffic-only
+    // account) or a null restriction list: both read as absent
+    // facts here, never as a throw mid-render.
+    const subscription = accountStatus?.subscription ?? null;
+    const restrictions = accountStatus?.restrictions ?? [];
+
     return (
         <div className="flex flex-col gap-[12px]">
             <DetailsCard id="nodemaven-account" title={t("nodemaven.account.title")}>
@@ -110,12 +116,12 @@ export function NmKeyCard() {
                             {formatBytes(balance?.traffic_remaining ?? account.trafficLeftBytes)}
                         </DetailRow>
                         <DetailRow id="subscription" label={t("nodemaven.account.subscription")}>
-                            {accountStatus?.subscription.plan_name
-                                ? `${accountStatus.subscription.plan_name} (${accountStatus.subscription.status})`
+                            {subscription?.plan_name
+                                ? `${subscription.plan_name} (${subscription.status})`
                                 : account.subscriptionStatus}
                         </DetailRow>
                         <DetailRow id="valid-until" label={t("nodemaven.account.validUntil")}>
-                            {accountStatus?.subscription.valid_until ?? t("nodemaven.account.none")}
+                            {subscription?.valid_until ?? t("nodemaven.account.none")}
                         </DetailRow>
                         <DetailRow id="traffic-allowed" label={t("nodemaven.account.trafficAllowed")}>
                             {accountStatus ? (accountStatus.traffic_allowed ? t("nodemaven.account.yes") : t("nodemaven.account.no")) : t("nodemaven.account.unknown")}
@@ -123,7 +129,7 @@ export function NmKeyCard() {
                         <DetailRow id="frozen" label={t("nodemaven.account.frozen")}>
                             {account.trafficFrozen ? t("nodemaven.account.yes") : t("nodemaven.account.no")}
                         </DetailRow>
-                        {accountStatus?.restrictions.map((r) => (
+                        {restrictions.map((r) => (
                             <DetailRow key={r.code} id={`restriction-${r.code}`} label={r.code}>
                                 {r.detail}
                             </DetailRow>

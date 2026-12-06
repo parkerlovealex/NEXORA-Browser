@@ -15,8 +15,7 @@ import {
   NavTrashIcon,
   RouteIcon,
   SearchIcon,
-  ShardLogo,
-  ShardMini,
+  NexoraMark,
   SidebarIcon,
   SpacePersonalIcon,
   SpaceTeamIcon,
@@ -895,7 +894,7 @@ function VersionItem({ compact }: { compact: boolean }) {
       size="small"
       // The app fetches What's new's code ahead when this is reached (App.tsx).
       data-nav="whats-new"
-      icon={<span className="brand-mark flex"><ShardMini /></span>}
+      icon={<span className="brand-mark flex"><NexoraMark size={16} /></span>}
       label={t("sidebar.launcherVersion", { v: info?.current ?? "…" })}
       collapsed={compact}
       onClick={() => openWhatsNew(true)}
@@ -1010,7 +1009,7 @@ export function Sidebar() {
       >
         {!compact && (
           <span data-brand className="flex items-center gap-2 text-ui font-bold text-text-strong-950">
-            <span className="brand-mark"><ShardLogo /></span>
+            <span className="brand-mark"><NexoraMark /></span>
             <span>NEXORA</span>
           </span>
         )}

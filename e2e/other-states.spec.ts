@@ -23,7 +23,7 @@ const failRoutes = (page: Page, routes: Record<string, number>) => page.addInitS
 // Refresh and empty-state tests here.
 
 type NmMock = {
-  state: { nm: { key: string; frozen: boolean; subUsers: unknown[]; apiKeys: unknown[]; whitelist: unknown[]; webhooks: unknown[]; notifications: unknown[] } };
+  state: { nm: { key: string; frozen: boolean; account: { subscription: unknown; restrictions: unknown }; subUsers: unknown[]; apiKeys: unknown[]; whitelist: unknown[]; webhooks: unknown[]; notifications: unknown[] } };
   save: () => void;
 };
 const GOOD_KEY = "nmk_test_mock_00000000000000000000abcd";
@@ -123,6 +123,71 @@ test("NodeMaven: saving a new key after a failure clears the failure", async ({ 
   await expect(page.getByRole("alert").filter({ hasText: "Invalid API key" })).toHaveCount(0);
   await expect(account.locator("[data-detail='email'] [data-detail-value]")).toHaveText("owner@example.com");
   await expect(page.locator("[data-nm-panel='generator']")).toBeVisible();
+});
+
+// The shapes that unmounted the whole app on the owner's real
+// account (fix round, phase 2): /account/ can carry a null
+// subscription or a null restriction list. Each one, bent into the
+// mock's account before connecting, must now render as absent
+// facts — the card falls back to the /users/me subscription
+// status — with the section and every panel alive.
+for (const bend of ["subscription", "restrictions", "both"] as const) {
+  test(`NodeMaven: an account with a null ${bend} still renders`, async ({ page }) => {
+    await openApp(page, { section: "nodemaven" });
+    await page.evaluate((which) => {
+      const m = (window as unknown as { __shardxMock: NmMock }).__shardxMock;
+      if (which !== "restrictions") m.state.nm.account.subscription = null;
+      if (which !== "subscription") m.state.nm.account.restrictions = null;
+      m.save();
+    }, bend);
+    await connectViaCard(page);
+    const account = page.locator("[data-details='nodemaven-account']");
+    await expect(account.locator("[data-detail='email'] [data-detail-value]")).toHaveText("owner@example.com");
+    if (bend === "restrictions") {
+      await expect(account.locator("[data-detail='subscription'] [data-detail-value]")).toHaveText("Residential 20 GB (active)");
+    } else {
+      // No subscription object: the /users/me status stands in.
+      await expect(account.locator("[data-detail='subscription'] [data-detail-value]")).toHaveText("active");
+    }
+    await expect(page.getByText("This panel ran into a problem.")).toHaveCount(0);
+    await expect(page.locator("[data-nm-panel='notifications']")).toContainText("Your traffic is running low");
+  });
+}
+
+test("NodeMaven: a panel that breaks shows its own error and Retry, the rest keep working", async ({ page }) => {
+  await openApp(page, { section: "nodemaven" });
+  await connectViaCard(page);
+  const hooksPanel = page.locator("[data-nm-panel='webhooks']");
+  // Wait for the panel's first load to land, so the corruption
+  // below is what its Refresh renders — not a race with mounting.
+  await expect(hooksPanel).toContainText("https://example.com/hooks/nodemaven");
+  // A webhook row whose events are not a list: the row's render
+  // throws. Before the boundaries, that unmounted the whole app.
+  await page.evaluate(() => {
+    const m = (window as unknown as { __shardxMock: NmMock }).__shardxMock;
+    m.state.nm.webhooks = [{ id: "wh-bad", url: "https://example.com/bad", events: null, description: "", enabled: true, last_delivery: null, created_at: "2026-08-01T00:00:00.000Z" }];
+    m.save();
+  });
+  const hooks = page.locator("[data-nm-panel='webhooks']");
+  await hooks.getByRole("button", { name: "Refresh" }).click();
+  // The panel's own card is gone; its boundary shows the error and
+  // Retry in its place.
+  const broken = page.locator("[data-nm-boundary='webhooks']");
+  await expect(broken.getByRole("alert")).toHaveText("This panel ran into a problem. The rest of this page is unaffected.");
+  await expect(broken.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(hooks).toHaveCount(0);
+  // The rest of the page kept working.
+  await expect(page.locator("[data-details='nodemaven-account']")).toBeVisible();
+  await expect(page.locator("[data-nm-panel='notifications']")).toContainText("Your traffic is running low");
+  // Sound data again: Retry remounts the panel and it renders.
+  await page.evaluate(() => {
+    const m = (window as unknown as { __shardxMock: NmMock }).__shardxMock;
+    m.state.nm.webhooks = [{ id: "wh-1", url: "https://example.com/hooks/nodemaven", events: ["balance.low"], description: "Low balance alerts", enabled: true, last_delivery: null, created_at: "2026-08-01T00:00:00.000Z" }];
+    m.save();
+  });
+  await broken.getByRole("button", { name: "Retry" }).click();
+  await expect(hooks).toContainText("https://example.com/hooks/nodemaven");
+  await expect(broken).toHaveCount(0);
 });
 
 test("Profile Peek: a form that fails to load says so, Retry loads it, and the next profile loads", async ({ page }) => {

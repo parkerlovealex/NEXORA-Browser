@@ -5,7 +5,7 @@ import type { MockFolders, MockState, MockTags, StoredProfile } from "./fixtures
 import {
   seed, metaOf, PS_ME, PS_PRODUCTS, PS_AVAILABLE, PS_ACTIVE, PS_TRAFFIC, psUsage,
   PS_COUNTRIES, PS_REGIONS, PS_CITIES, PS_ISPS,
-  seedNm, NM_ME, NM_ACCOUNT, NM_COUNTRIES, NM_REGIONS, NM_CITIES, NM_ISPS, NM_ZIPCODES,
+  seedNm, NM_ME, NM_COUNTRIES, NM_REGIONS, NM_CITIES, NM_ISPS, NM_ZIPCODES,
   NM_CHECK_LOCATIONS, NM_GATEWAY_CAPABILITIES, NM_ISP_CAPABILITIES,
   NM_STATISTICS_DATA, NM_STATISTICS_REQUESTS, NM_STATISTICS_DOMAINS, NM_EVENT_TYPES,
   type MockNm,
@@ -440,8 +440,8 @@ function nmRoute(method: string, path: string, query: Args, body: any, ctx: Ctx)
   const stamp = () => new Date().toISOString();
   switch (`${method} ${path}`) {
     // Account and identity
-    case "GET /account/": return NM_ACCOUNT;
-    case "GET /account/balance/": return NM_ACCOUNT.balance;
+    case "GET /account/": return nm.account;
+    case "GET /account/balance/": return nm.account.balance;
     case "GET /users/me": return { ...NM_ME, is_traffic_frozen: nm.frozen ? "true" : "false" };
     // API keys
     case "GET /api-keys": return { results: nm.apiKeys };
@@ -584,8 +584,9 @@ function nmRoute(method: string, path: string, query: Args, body: any, ctx: Ctx)
         latency_ms: 42, checked_at: stamp(), error_code: null, error_message: null,
       };
     }
-    // Notifications
-    case "GET /notifications/": return nm.notifications;
+    // Notifications (the provider's envelope: success + payload,
+    // as captured from a real account — not a bare array)
+    case "GET /notifications/": return { success: true, payload: nm.notifications, errors: {}, description: "" };
     // AI Brand Visibility / LLM
     case "GET /llm/balance/": return { balance: nm.llmBalance };
     case "POST /llm/submit/": {

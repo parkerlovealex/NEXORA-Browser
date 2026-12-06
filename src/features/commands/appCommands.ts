@@ -1,8 +1,6 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { t } from "../../shared/i18n";
-import { siteUrl } from "../../shared/lib/utils";
 import {
-  ComputerIcon, FolderAddIconApp, GlobeIcon, HelpCircleIcon, KeyboardIcon, MoonIcon, NavAutomationIcon, NavBookmarksIcon, NavBrowsersIcon,
+  ComputerIcon, FolderAddIconApp, HelpCircleIcon, KeyboardIcon, MoonIcon, NavAutomationIcon, NavBookmarksIcon, NavBrowsersIcon,
   NavExtensionsIcon, NavFingerprintsIcon, NavPatchLogIcon, NavSettingsIcon, NavShopIcon, NavTrashIcon,
   RouteIcon, SpaceTeamIcon, StopIcon, SunIcon, AddIcon, SyncedIcon,
 } from "../../shared/icons";
@@ -153,14 +151,6 @@ export const APP_COMMANDS: readonly Command[] = [
     keywords: () => ["tutorial", "welcome", "onboarding", "replay"],
     surfaces: ["palette"],
     run: () => { void takeTheTour(); },
-  },
-  {
-    // The product site, in the system browser.
-    ...APP, id: "app.website", group: "help", icon: GlobeIcon,
-    label: () => t("commands.openWebsite"),
-    keywords: () => ["website", "site", "web", "shardbrowser"],
-    surfaces: ["palette"],
-    run: () => { void openUrl(siteUrl("palette")).catch(() => {}); },
   },
   {
     // Every running browser at once, from any page (IFACE-10). Listed only

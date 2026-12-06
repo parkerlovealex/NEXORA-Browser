@@ -13,6 +13,7 @@ import { NmApiKeysPanel } from "../../features/nodemaven/ui/NmApiKeysPanel";
 import { NmWebhooksPanel } from "../../features/nodemaven/ui/NmWebhooksPanel";
 import { NmNotificationsPanel } from "../../features/nodemaven/ui/NmNotificationsPanel";
 import { NmLlmPanel } from "../../features/nodemaven/ui/NmLlmPanel";
+import { NmBoundary, NmCardError } from "../../features/nodemaven/ui/common.tsx";
 
 /// The NodeMaven section: the key and account first, then the
 /// proxy generator, then the account management panels, then AI
@@ -36,21 +37,40 @@ export default function NodeMavenPage() {
                 actions={<NmDashboardButton />}
             />
             <PageBody>
-                <div className="flex flex-col gap-[12px]">
-                    <NmKeyCard />
-                    {ready && (
-                        <>
-                            <NmProxyGenerator />
-                            <NmSubUsersPanel />
-                            <NmWhitelistPanel />
-                            <NmStatisticsPanel />
-                            <NmApiKeysPanel />
-                            <NmWebhooksPanel />
-                            <NmNotificationsPanel />
-                            <NmLlmPanel />
-                        </>
-                    )}
-                </div>
+                {/* Three boundary layers: the section, the account
+                    card inside it, and every panel. Each boundary
+                    wraps its component from the OUTSIDE: a panel's
+                    rows are built during the panel's own render, so
+                    a boundary inside the panel could not catch a
+                    throw from building them. A render throw in any
+                    one surface degrades to that surface's error and
+                    Retry; the rest of the app — and of this page —
+                    stays mounted. */}
+                <NmBoundary
+                    id="section"
+                    fallback={(retry) => <NmCardError text={t("nodemaven.common.sectionError")} onRetry={retry} />}
+                >
+                    <div className="flex flex-col gap-[12px]">
+                        <NmBoundary
+                            id="account"
+                            fallback={(retry) => <NmCardError text={t("nodemaven.common.panelError")} onRetry={retry} />}
+                        >
+                            <NmKeyCard />
+                        </NmBoundary>
+                        {ready && (
+                            <>
+                                <NmBoundary id="generator"><NmProxyGenerator /></NmBoundary>
+                                <NmBoundary id="sub-users"><NmSubUsersPanel /></NmBoundary>
+                                <NmBoundary id="whitelist"><NmWhitelistPanel /></NmBoundary>
+                                <NmBoundary id="statistics"><NmStatisticsPanel /></NmBoundary>
+                                <NmBoundary id="api-keys"><NmApiKeysPanel /></NmBoundary>
+                                <NmBoundary id="webhooks"><NmWebhooksPanel /></NmBoundary>
+                                <NmBoundary id="notifications"><NmNotificationsPanel /></NmBoundary>
+                                <NmBoundary id="llm"><NmLlmPanel /></NmBoundary>
+                            </>
+                        )}
+                    </div>
+                </NmBoundary>
             </PageBody>
         </>
     );

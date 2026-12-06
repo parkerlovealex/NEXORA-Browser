@@ -15,13 +15,17 @@ export type NmAccountStatus = {
     traffic_allowed: boolean;
     reason_code: string;
     reason: string;
+    /** Null on an account with no subscription plan (a traffic-only
+     *  account): the provider's serializer calls the field required,
+     *  but the real payload can carry null here. */
     subscription: {
         status: string;
         plan_name: string;
         enabled: boolean;
         valid_until: string | null;
-    };
-    restrictions: { code: string; detail: string }[];
+    } | null;
+    /** Null when the provider sends no restriction list. */
+    restrictions: { code: string; detail: string }[] | null;
     balance: { traffic_remaining: number; updated_at: string };
 };
 
@@ -245,6 +249,29 @@ export type NmLlmBatch = {
 };
 export type NmLlmBalance = { balance: number };
 
+/** Normalises a list answer to its item array. The provider wraps
+ *  some lists in the { success, payload, errors, description }
+ *  envelope (/notifications/ and /sub-users/ answer so — captured
+ *  from a real account), others in { results }, and a bare array
+ *  stays possible; whichever arrived, only object items survive.
+ *  Anything else — an unexpected object, a null body, a payload
+ *  that is not a list — becomes an empty list, so a shape the
+ *  client did not expect degrades to an empty panel, never to a
+ *  render-time throw on a non-array. */
+export function nmListFrom<T>(raw: unknown): T[] {
+    const list: unknown = Array.isArray(raw)
+        ? raw
+        : raw !== null && typeof raw === "object"
+            ? "payload" in raw
+                ? (raw as { payload?: unknown }).payload
+                : "results" in raw
+                    ? (raw as { results?: unknown }).results
+                    : undefined
+            : undefined;
+    if (!Array.isArray(list)) return [];
+    return list.filter((x): x is T => x !== null && typeof x === "object" && !Array.isArray(x));
+}
+
 function cleanQuery(query?: Record<string, NmQueryValue>): Record<string, NmQueryValue> | undefined {
     if (!query) return undefined;
     const out: Record<string, NmQueryValue> = {};
@@ -317,8 +344,12 @@ export function createNmOperations(api: NmApi) {
         proxyCapabilities: (product: NmProxyType) => call<NmCapabilities>("GET", "/proxy-capabilities/", { product }),
         checkProxyLocation: (body: NmLocationCheckRequest) => call<NmLocationCheck>("POST", "/proxy-checks/location", undefined, body),
 
-        // Notifications (2)
-        listNotifications: () => call<NmNotification[]>("GET", "/notifications/"),
+        // Notifications (2). The real answer is the envelope
+        // { success, payload, errors, description } (captured from
+        // the owner's account), not the bare array the type once
+        // claimed: the raw answer is normalised before it can
+        // reach a render.
+        listNotifications: async () => nmListFrom<NmNotification>(await call<unknown>("GET", "/notifications/")),
         markNotificationRead: (id: string) => call<null>("DELETE", `/notifications/${encodeURIComponent(id)}`),
 
         // AI Brand Visibility / LLM (3)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Component, Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button, Card, Checkbox, CopyButton } from "@proxyshard/shardx-ui-kit";
 import { useT } from "../../../shared/i18n";
 import { confirmModal } from "../../../shared/model/confirm";
@@ -9,6 +9,89 @@ import { nmErrorFrom } from "../../../entities/nodemaven";
 /// read/write split the panels keep (reads on top, the actions
 /// that change the account below their own heading), and the
 /// load/error plumbing every panel repeats.
+
+/// The boundary's report: the surface's id and the error's name
+/// and message only — never a response body or a value from one,
+/// so nothing the provider sent can reach the log through a crash.
+function reportPanelError(id: string, error: unknown) {
+    const name = error instanceof Error ? error.name : typeof error;
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[nodemaven] "${id}" failed to render (${name}: ${message})`);
+}
+
+type NmBoundaryProps = {
+    id: string;
+    fallback: (retry: () => void) => ReactNode;
+    children: ReactNode;
+};
+type NmBoundaryState = { error: unknown; attempt: number };
+
+/// A render error boundary for one NodeMaven surface. React has
+/// no hook for this, so the core is a class; the surfaces give it
+/// their fallback. A throw inside degrades to the fallback — the
+/// rest of the app stays mounted — and Retry remounts the
+/// surface, which re-runs its loaders from scratch.
+class NmBoundaryCore extends Component<NmBoundaryProps, NmBoundaryState> {
+    state: NmBoundaryState = { error: null, attempt: 0 };
+
+    static getDerivedStateFromError(error: unknown): Partial<NmBoundaryState> {
+        return { error };
+    }
+
+    componentDidCatch(error: unknown) {
+        reportPanelError(this.props.id, error);
+    }
+
+    retry = () => this.setState((s) => ({ error: null, attempt: s.attempt + 1 }));
+
+    render() {
+        if (this.state.error) {
+            return <div data-nm-boundary={this.props.id}>{this.props.fallback(this.retry)}</div>;
+        }
+        return <Fragment key={this.state.attempt}>{this.props.children}</Fragment>;
+    }
+}
+
+/// What a failed surface shows in place of its content: what
+/// happened, in one line, and the way back.
+export function NmPanelError({ onRetry }: { onRetry: () => void }) {
+    const t = useT();
+    return (
+        <div className="flex flex-col items-start gap-2">
+            <p role="alert" className="m-0 text-help text-error-text">{t("nodemaven.common.panelError")}</p>
+            <Button variant="neutral" mode="stroke" size="xsmall" onClick={onRetry}>
+                {t("nodemaven.common.retry")}
+            </Button>
+        </div>
+    );
+}
+
+/// The fallback for a surface that is not itself a panel card
+/// (the account card, the whole section): the same error and
+/// Retry, in a card of its own.
+export function NmCardError({ text, onRetry }: { text: string; onRetry: () => void }) {
+    const t = useT();
+    return (
+        <Card padding="sm" className="flex flex-col items-start gap-2">
+            <p role="alert" className="m-0 text-help text-error-text">{text}</p>
+            <Button variant="neutral" mode="stroke" size="xsmall" onClick={onRetry}>
+                {t("nodemaven.common.retry")}
+            </Button>
+        </Card>
+    );
+}
+
+export function NmBoundary({ id, fallback, children }: {
+    id: string;
+    fallback?: (retry: () => void) => ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <NmBoundaryCore id={id} fallback={fallback ?? ((retry) => <NmPanelError onRetry={retry} />)}>
+            {children}
+        </NmBoundaryCore>
+    );
+}
 
 export function NmPanel({ id, title, actions, children }: {
     id: string;

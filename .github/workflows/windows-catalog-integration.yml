@@ -352,12 +352,19 @@ jobs:
             $deadline = (Get-Date).AddSeconds($budgetSeconds)
             $acted = $false
             while ((Get-Date) -lt $deadline) {
-              $desk = $AE::RootElement
-              $wiz = Find-ByName $desk 'Welcome to NEXORA Browser'
+              # The wizard window is an owned window of the main
+              # window: it appears in the app root's UIA tree (see
+              # the rig's own dumps) but NOT in a desktop-root search
+              # (rig v3 searched the desktop, found nothing, and
+              # reported the wizard gone while it was on screen).
+              $root = Get-Root
+              if (-not $root) { Start-Sleep 2; continue }
+              $wiz = Find-ByName $root 'Welcome to NEXORA Browser'
               if ($wiz.Count -eq 0) {
                 if ($acted) { Note 'onboarding wizard dismissed' }
                 return $true
               }
+              if (-not $acted) { Note 'onboarding wizard found - dismissing' }
               $skip = Find-ByName $wiz[0] 'Skip'
               if ($skip.Count -gt 0) {
                 if (-not (Invoke-Element $skip[0])) { Fail 'could not invoke onboarding Skip' }

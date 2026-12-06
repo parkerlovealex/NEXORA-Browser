@@ -27,6 +27,16 @@
 # operation, and E on a later launch - so a change to any unrelated
 # field (e.g. tipsOff) is attributed to exactly one cause.
 #
+# Seen-version key repair (ChatGPT Option A): the What's New
+# seen-version record is watched under its current name,
+# "nexora-patchlog-seen-version" (defined as SEEN_KEY in
+# src/widgets/WhatsNewGate/WhatsNewGate.tsx; the Decision 3B storage
+# rename moved it off the "shardx-" name, which is why the previous
+# run's dumps never contained the watched key). The legacy key stays
+# in the watch list and in the diagnostic output for auditability;
+# the assertion itself (value must be 2.2.0, recorded by the running
+# app, never seeded) is unchanged.
+#
 # It never creates a tag, never creates a GitHub Release, and never
 # touches the production release workflow.
 
@@ -322,7 +332,7 @@ jobs:
             const name = flag === 0 ? raw.toString('utf16le') : raw.toString('latin1');
             return { origin, flag, name, keyBuf: k };
           }
-          const WATCH = ['shardx.onboarding', 'shardx-patchlog-seen-version'];
+          const WATCH = ['shardx.onboarding', 'nexora-patchlog-seen-version', 'shardx-patchlog-seen-version'];
           const action = process.argv[2];
           const dbpath = process.argv[3];
           const db = new ClassicLevel(dbpath, { keyEncoding: 'buffer', valueEncoding: 'buffer' });
@@ -487,7 +497,8 @@ jobs:
           if ($lsOk) {
             if (-not $before.'shardx.onboarding') { Fail 'the official build left no shardx.onboarding record (unexpected legacy state)' }
             Note "official build's own onboarding record: $($before.'shardx.onboarding'.value)"
-            Note "official build's seen version: $($before.'shardx-patchlog-seen-version'.value)"
+            Note "official build's seen version (nexora-patchlog-seen-version): $($before.'nexora-patchlog-seen-version'.value)"
+            Note "official build's seen version (legacy shardx-patchlog-seen-version, diagnostic only): $($before.'shardx-patchlog-seen-version'.value)"
             $lsBackup = Join-Path $work 'lsdb-backup'
             Copy-Item $dbPath $lsBackup -Recurse -Force
             Note "LevelDB backed up to $lsBackup"
@@ -707,8 +718,9 @@ jobs:
             ($dumpE.'shardx.onboarding'.value) | Set-Content (Join-Path $ev 'checkpoint-e-onboarding.json')
             Note "CHECKPOINT E onboarding record: $($dumpE.'shardx.onboarding'.value)"
             if ($dumpE.'shardx.onboarding'.value -ne $rawD) { Fail 'CHECKPOINT E: the onboarding record changed on a later launch - the migration is not idempotent, or a launch modifies the record' }
-            Note "seen version at Checkpoint E: $($dumpE.'shardx-patchlog-seen-version'.value)"
-            if ($dumpE.'shardx-patchlog-seen-version'.value -ne '2.2.0') { Fail 'the Whats New gate did not record 2.2.0 on the upgraded launches' }
+            Note "seen version at Checkpoint E (nexora-patchlog-seen-version): $($dumpE.'nexora-patchlog-seen-version'.value)"
+            Note "seen version at Checkpoint E (legacy shardx-patchlog-seen-version, diagnostic only): $($dumpE.'shardx-patchlog-seen-version'.value)"
+            if ($dumpE.'nexora-patchlog-seen-version'.value -ne '2.2.0') { Fail 'the Whats New gate did not record 2.2.0 on the upgraded launches' }
             Note 'CHECKPOINT E (a later launch leaves the record byte-identical to the end of Checkpoint D; the migration does not repeat and unrelated fields are untouched): PASS'
           }
 

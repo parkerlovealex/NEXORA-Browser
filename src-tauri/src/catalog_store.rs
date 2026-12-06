@@ -77,6 +77,27 @@ const MAX_REDIRECT_HOPS: usize = 5;
 /// reaching api.github.com at all.
 const DISCOVERY_ENDPOINT: &str =
     "https://api.github.com/repos/parkerlovealex/NEXORA/releases/latest";
+/// The catalog discovery pointer (v2.3.0 Stage 1): a small static
+/// file on owner-controlled GitHub static hosting — a CDN, not the
+/// quota-limited API. Two fixed locations, primary and mirror; the
+/// command takes only the source name, never a URL. The pointer is
+/// discovery metadata only — the TypeScript pipeline validates it
+/// strictly and the signed manifest remains the sole trust root.
+const POINTER_PAGES_URL: &str =
+    "https://parkerlovealex.github.io/NEXORA/catalog-latest.json";
+const POINTER_RAW_URL: &str =
+    "https://raw.githubusercontent.com/parkerlovealex/NEXORA/catalog-pointer/catalog-latest.json";
+/// The pointer byte cap, matching catalogPointer.ts
+/// MAX_POINTER_BYTES: the body is counted as it arrives and the
+/// request aborted the moment it exceeds this.
+const MAX_POINTER_FETCH_BYTES: u64 = 16 * 1024;
+/// The bounded archival release list (v2.3.0 Stage 1): at most one
+/// fetch per check, used only when the pointer's history cannot
+/// establish the catch-up chain (e.g. a client older than the
+/// history window). One page of 100 releases is the whole bound.
+const RELEASE_LIST_ENDPOINT: &str =
+    "https://api.github.com/repos/parkerlovealex/NEXORA/releases?per_page=100";
+const MAX_RELEASE_LIST_BYTES: u64 = 1024 * 1024;
 /// The discovery metadata cap, matching the TypeScript pipeline's
 /// MAX_METADATA_BYTES: the body is counted as it arrives and the
 /// request aborted the moment it exceeds this.
@@ -501,61 +522,156 @@ fn list_snapshots_impl(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// A completed discovery response: the HTTP status and the raw
-/// body bytes. What the status means — and whether the body is a
-/// well-formed catalog offer — is the TypeScript validation
-/// pipeline's judgment, exactly as it was over the webview fetch;
-/// this transport only moves bytes and reports transport failures.
+/// A completed discovery response: the HTTP status, the raw body
+/// bytes, and the rate-limit header family (v2.3.0 Stage 1) — the
+/// only headers the TypeScript classification reads. What the
+/// status means — and whether the body is a well-formed catalog
+/// offer — is the TypeScript validation pipeline's judgment,
+/// exactly as it was over the webview fetch; this transport only
+/// moves bytes and reports transport failures.
 #[derive(Serialize)]
 pub struct CatalogDiscoveryReply {
     pub status: u16,
     pub body: Vec<u8>,
+    #[serde(rename = "retryAfter")]
+    pub retry_after: Option<String>,
+    #[serde(rename = "rateLimitReset")]
+    pub rate_limit_reset: Option<String>,
+    #[serde(rename = "rateLimitRemaining")]
+    pub rate_limit_remaining: Option<String>,
 }
 
-/// One discovery request to `endpoint`, redirects refused (any 3xx
-/// is a transport error — the native mirror of the fetch
-/// `redirect: "error"` semantics, since the endpoint answers 200
-/// directly and a redirect would mean the question changed). The
-/// body is counted as it arrives and aborted the moment it exceeds
-/// `max_bytes`. Any completed non-redirect response — including an
-/// HTTP error status — is returned for the caller to judge.
+/// The redirect-hop budget for the fixed-URL fetches (v2.3.0
+/// Stage 1): redirects are followed manually so EVERY hop can be
+/// validated, and the chain is finite — a redirect loop is a
+/// transport failure, never an infinite fetch.
+const MAX_FIXED_FETCH_HOPS: usize = 3;
+
+/// Validate one hop of a fixed-URL fetch: the URL must stay on the
+/// endpoint's own origin (same scheme, host and port — the fixed
+/// endpoints are single questions to single hosts, so a hop
+/// anywhere else means the question changed), carry no userinfo
+/// and no explicitly written port in its authority. The production
+/// endpoints are HTTPS constants; the scheme is taken from the
+/// endpoint itself so the loopback test doubles keep working.
+fn validate_fixed_hop(origin: &url::Url, raw: &str) -> Result<url::Url, String> {
+    let scheme_end = raw.find("://").ok_or("catalog fetch: URL has no scheme")?;
+    let after_scheme = &raw[scheme_end + 3..];
+    let authority_end = after_scheme
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.contains('@') {
+        return err("catalog fetch: URL must not carry userinfo");
+    }
+    // An explicitly written port is refused when the origin has
+    // none (the production case); a loopback test origin carries
+    // its own port, which the hop must then match exactly below.
+    if origin.port().is_none() && authority.contains(':') {
+        return err("catalog fetch: URL must not carry an explicit port");
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| "catalog fetch: URL is not parseable".to_string())?;
+    if parsed.scheme() != origin.scheme()
+        || parsed.host_str() != origin.host_str()
+        || parsed.port() != origin.port()
+    {
+        return err("catalog fetch: redirect left the endpoint's origin");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return err("catalog fetch: URL must not carry userinfo");
+    }
+    Ok(parsed)
+}
+
+/// One fixed-URL fetch (v2.3.0 Stage 1, generalizing the 5.4.8.6
+/// discovery transport): the endpoint is a compile-time constant of
+/// the calling command — never caller input. Redirects are
+/// followed manually, every hop validated against the endpoint's
+/// origin, at most MAX_FIXED_FETCH_HOPS times. The body is counted
+/// as it arrives and aborted the moment it exceeds `max_bytes`.
+/// Any completed non-redirect response — including an HTTP error
+/// status — is returned for the caller to judge, with the
+/// rate-limit headers captured for classification.
+async fn fetch_fixed_impl(
+    endpoint: &str,
+    max_bytes: u64,
+    accept: Option<&str>,
+    timeout: Duration,
+) -> Result<CatalogDiscoveryReply, String> {
+    let origin = url::Url::parse(endpoint).map_err(|_| "catalog fetch: endpoint is not parseable".to_string())?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("catalog fetch: cannot build client: {e}"))?;
+    let mut current = origin.clone();
+    let mut hops = 0usize;
+    loop {
+        let mut request = client
+            .get(current.clone())
+            .header(reqwest::header::USER_AGENT, DISCOVERY_USER_AGENT);
+        if let Some(accept) = accept {
+            request = request.header(reqwest::header::ACCEPT, accept);
+        }
+        let mut resp = request
+            .send()
+            .await
+            .map_err(|e| format!("catalog fetch: request failed: {e}"))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            if hops >= MAX_FIXED_FETCH_HOPS {
+                return err("catalog fetch: too many redirects");
+            }
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("catalog fetch: redirect without a Location header")?;
+            let next = current
+                .join(location)
+                .map_err(|_| "catalog fetch: redirect Location is not a valid URL".to_string())?;
+            current = validate_fixed_hop(&origin, next.as_str())?;
+            hops += 1;
+            continue;
+        }
+        let header = |name: reqwest::header::HeaderName| -> Option<String> {
+            resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned)
+        };
+        let reply = CatalogDiscoveryReply {
+            status: status.as_u16(),
+            body: Vec::new(),
+            retry_after: header(reqwest::header::RETRY_AFTER),
+            rate_limit_reset: header(reqwest::header::HeaderName::from_static("x-ratelimit-reset")),
+            rate_limit_remaining: header(reqwest::header::HeaderName::from_static("x-ratelimit-remaining")),
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("catalog fetch: response read failed: {e}"))?
+        {
+            if buf.len() as u64 + chunk.len() as u64 > max_bytes {
+                return err("catalog fetch: response exceeds the size cap");
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        return Ok(CatalogDiscoveryReply { body: buf, ..reply });
+    }
+}
+
+/// The releases-latest discovery request (Phase 5.4.8.6 shape,
+/// Stage 1 transport): one bounded question to the fixed endpoint.
 async fn discover_latest_impl(
     endpoint: &str,
     max_bytes: u64,
 ) -> Result<CatalogDiscoveryReply, String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("catalog discovery: cannot build client: {e}"))?;
-    let mut resp = client
-        .get(endpoint)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .header(reqwest::header::USER_AGENT, DISCOVERY_USER_AGENT)
-        .send()
-        .await
-        .map_err(|e| format!("catalog discovery: request failed: {e}"))?;
-    let status = resp.status();
-    if status.is_redirection() {
-        return err(format!(
-            "catalog discovery: unexpected redirect (HTTP {status})"
-        ));
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("catalog discovery: response read failed: {e}"))?
-    {
-        if buf.len() as u64 + chunk.len() as u64 > max_bytes {
-            return err("catalog discovery: response exceeds the size cap");
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(CatalogDiscoveryReply {
-        status: status.as_u16(),
-        body: buf,
-    })
+    fetch_fixed_impl(
+        endpoint,
+        max_bytes,
+        Some("application/vnd.github+json"),
+        Duration::from_secs(30),
+    )
+    .await
 }
 
 // ---- Tauri commands (thin wrappers: resolve the root, delegate) ----
@@ -632,6 +748,37 @@ pub fn catalog_store_list_snapshots() -> Result<Vec<String>, String> {
 #[tauri::command]
 pub async fn catalog_discover_latest() -> Result<CatalogDiscoveryReply, String> {
     discover_latest_impl(DISCOVERY_ENDPOINT, MAX_DISCOVERY_BYTES).await
+}
+
+/// Pointer transport (v2.3.0 Stage 1): fetches the catalog
+/// discovery pointer from one of its two fixed locations. The
+/// caller names the source ("pages" or "raw") — never a URL — and
+/// the reply is the raw response for the TypeScript pipeline to
+/// validate; a non-200 status is a reply, not an error, exactly as
+/// with discovery. No store access, no filesystem.
+#[tauri::command]
+pub async fn catalog_fetch_pointer(source: String) -> Result<CatalogDiscoveryReply, String> {
+    let endpoint = match source.as_str() {
+        "pages" => POINTER_PAGES_URL,
+        "raw" => POINTER_RAW_URL,
+        _ => return err("catalog fetch: unknown pointer source"),
+    };
+    fetch_fixed_impl(endpoint, MAX_POINTER_FETCH_BYTES, None, Duration::from_secs(10)).await
+}
+
+/// Archival release-list transport (v2.3.0 Stage 1): the bounded
+/// fallback for chain reconstruction when the pointer's history
+/// cannot establish the catch-up path. One fixed question, one
+/// page, no pagination.
+#[tauri::command]
+pub async fn catalog_discover_release_list() -> Result<CatalogDiscoveryReply, String> {
+    fetch_fixed_impl(
+        RELEASE_LIST_ENDPOINT,
+        MAX_RELEASE_LIST_BYTES,
+        Some("application/vnd.github+json"),
+        Duration::from_secs(30),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -947,15 +1094,73 @@ mod tests {
         assert_eq!(reply.body, b"{\"tag_name\":\"catalog-x\"}");
     }
 
+    /// Two-response loopback server: the first request gets
+    /// `first`, the second gets `second` — the fixed-fetch
+    /// redirect tests' double (Stage 1: same-origin hops are
+    /// followed after validation, so a redirect needs a server
+    /// that answers twice).
+    fn serve_two(first: Vec<u8>, second: Vec<u8>) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for response in [first, second] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).unwrap();
+                stream.write_all(&response).unwrap();
+            }
+        });
+        port
+    }
+
     #[tokio::test]
-    async fn catalog_discovery_redirect_is_a_transport_error() {
-        // Policy::none plus the explicit 3xx refusal: a redirect is
-        // never followed and never reaches the validation pipeline.
+    async fn catalog_discovery_cross_origin_redirect_is_a_transport_error() {
+        // Stage 1 hop validation: a redirect that leaves the
+        // endpoint's origin is refused, never followed.
         let port = serve_canned(
-            b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            b"HTTP/1.1 302 Found\r\nLocation: http://example.com/elsewhere\r\nContent-Length: 0\r\n\r\n".to_vec(),
         );
         let result = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 1024).await;
-        assert!(result.is_err(), "a redirect must be refused");
+        assert!(result.is_err(), "a cross-origin redirect must be refused");
+    }
+
+    #[tokio::test]
+    async fn catalog_discovery_same_origin_redirect_is_followed() {
+        // A same-origin hop is validated and followed; the final
+        // response is the reply.
+        let port = serve_two(
+            b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            canned("200 OK", b"{\"tag_name\":\"catalog-x\"}"),
+        );
+        let reply = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 1024)
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, b"{\"tag_name\":\"catalog-x\"}");
+    }
+
+    #[tokio::test]
+    async fn catalog_discovery_redirect_loop_is_a_transport_error() {
+        // The hop budget is finite: a self-redirect loop exhausts
+        // it and fails as a transport error.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf).unwrap();
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /latest\r\nContent-Length: 0\r\n\r\n",
+                        );
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let result = discover_latest_impl(&format!("http://127.0.0.1:{port}/latest"), 1024).await;
+        assert!(result.is_err(), "a redirect loop must exhaust the hop budget");
     }
 
     #[tokio::test]

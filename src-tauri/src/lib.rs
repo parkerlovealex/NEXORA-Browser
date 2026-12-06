@@ -3043,6 +3043,8 @@ pub fn run() {
             catalog_store::catalog_store_list_snapshots,
             catalog_store::catalog_store_restore_bundled,
             catalog_store::catalog_discover_latest,
+            catalog_store::catalog_fetch_pointer,
+            catalog_store::catalog_discover_release_list,
         ])
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());

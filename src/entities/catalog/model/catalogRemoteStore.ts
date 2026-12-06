@@ -102,3 +102,22 @@ export function tauriDiscoveryFetcher(): DiscoveryFetcher | null {
   if (!isTauri()) return null;
   return nativeDiscoveryFetcher(async (command) => invoke<DiscoveryInvokeReply>(command));
 }
+
+/** The production pointer fetcher (v2.3.0 Stage 1), backed by the
+ *  Rust `catalog_fetch_pointer` command: the caller names the
+ *  source, the URL is a Rust-side constant. Returns null outside
+ *  the Tauri app, mirroring tauriDiscoveryFetcher. */
+export function tauriPointerFetcher():
+  | ((source: "pages" | "raw") => Promise<DiscoveryInvokeReply>)
+  | null {
+  if (!isTauri()) return null;
+  return async (source) => invoke<DiscoveryInvokeReply>("catalog_fetch_pointer", { source });
+}
+
+/** The production release-list fetcher for bounded archival
+ *  recovery (v2.3.0 Stage 1), backed by the Rust
+ *  `catalog_discover_release_list` command. */
+export function tauriReleaseListFetcher(): (() => Promise<DiscoveryInvokeReply>) | null {
+  if (!isTauri()) return null;
+  return async () => invoke<DiscoveryInvokeReply>("catalog_discover_release_list");
+}

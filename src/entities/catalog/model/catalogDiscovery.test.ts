@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   CATALOG_RELEASES_ENDPOINT,
   MAX_METADATA_BYTES,
+  classifyDiscoveryHttp,
   discoverCatalogRelease,
   nativeDiscoveryFetcher,
   type DiscoveryFetcher,
@@ -304,7 +305,11 @@ test("a native transport failure is 'none' with the request-failed reason (Phase
     throw new Error("catalog discovery: request failed: dns error");
   };
   const r = await discoverCatalogRelease(nativeDiscoveryFetcher(invoke));
-  assert.deepEqual(r, { status: "none", reason: "discovery request failed" });
+  assert.equal(r.status, "none");
+  if (r.status === "none") {
+    assert.equal(r.reason, "discovery request failed");
+    assert.equal(r.failure.kind, "transport");
+  }
 });
 
 test("a native non-200 reply yields the existing status reason (Phase 5.4.8.6)", async () => {
@@ -313,7 +318,11 @@ test("a native non-200 reply yields the existing status reason (Phase 5.4.8.6)",
     body: Array.from(new TextEncoder().encode("not found")),
   });
   const r = await discoverCatalogRelease(nativeDiscoveryFetcher(invoke));
-  assert.deepEqual(r, { status: "none", reason: "unexpected HTTP status 404" });
+  assert.equal(r.status, "none");
+  if (r.status === "none") {
+    assert.equal(r.reason, "unexpected HTTP status 404");
+    assert.equal(r.failure.kind, "http");
+  }
 });
 
 test("a streamed oversized body stops being read when the cap is crossed", async () => {
@@ -412,4 +421,69 @@ test("an unacceptable unified asset URL or digest is 'none'", async () => {
   const badDigest = unifiedRelease();
   badDigest.assets[5].digest = "sha256:xyz";
   await expectNone(badDigest);
+});
+
+/* ------------- v2.3.0 Stage 1: failure classification ------------- */
+
+const headersOf = (map: Record<string, string>) => ({
+  get: (name: string) => map[name.toLowerCase()] ?? null,
+});
+
+test("classification: 403 with Retry-After is rate-limited with the delay", () => {
+  const f = classifyDiscoveryHttp(403, headersOf({ "retry-after": "120" }), 1_000_000);
+  assert.equal(f.kind, "rate-limited");
+  assert.equal(f.retryAfterMs, 120_000);
+});
+
+test("classification: 429 with remaining 0 and a reset is rate-limited until the reset", () => {
+  const now = 1_700_000_000_000;
+  const f = classifyDiscoveryHttp(
+    429,
+    headersOf({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(now / 1000 + 300) }),
+    now,
+  );
+  assert.equal(f.kind, "rate-limited");
+  assert.equal(f.retryAfterMs, 300_000);
+});
+
+test("classification: a bare 403 is http, never rate-limited", () => {
+  assert.equal(classifyDiscoveryHttp(403, headersOf({}), 0).kind, "http");
+  assert.equal(
+    classifyDiscoveryHttp(403, headersOf({ "x-ratelimit-remaining": "12" }), 0).kind,
+    "http",
+  );
+  assert.equal(classifyDiscoveryHttp(404, headersOf({ "retry-after": "5" }), 0).kind, "http");
+  assert.equal(classifyDiscoveryHttp(500, headersOf({}), 0).kind, "http");
+});
+
+test("classification: a failed request is transport; a malformed 200 is validation", async () => {
+  const { fetcher } = stubFetcher("", { throwError: true });
+  const thrown = await discoverCatalogRelease(fetcher);
+  assert.equal(thrown.status, "none");
+  if (thrown.status === "none") assert.equal(thrown.failure.kind, "transport");
+  const { fetcher: badBody } = stubFetcher("not json");
+  const malformed = await discoverCatalogRelease(badBody);
+  assert.equal(malformed.status, "none");
+  if (malformed.status === "none") assert.equal(malformed.failure.kind, "validation");
+  const { fetcher: limited } = stubFetcher("", { status: 403 });
+  const bareLimited = await discoverCatalogRelease(limited);
+  assert.equal(bareLimited.status, "none");
+  if (bareLimited.status === "none") assert.equal(bareLimited.failure.kind, "http");
+});
+
+test("the native fetcher carries the rate-limit headers into classification", async () => {
+  const invoke = async (): Promise<DiscoveryInvokeReply> => ({
+    status: 403,
+    body: [],
+    retryAfter: null,
+    rateLimitReset: String(Math.floor(Date.now() / 1000) + 300),
+    rateLimitRemaining: "0",
+  });
+  const fetcher = nativeDiscoveryFetcher(invoke);
+  const r = await discoverCatalogRelease(fetcher);
+  assert.equal(r.status, "none");
+  if (r.status === "none") {
+    assert.equal(r.failure.kind, "rate-limited");
+    assert.ok(r.failure.retryAfterMs !== null && r.failure.retryAfterMs > 0);
+  }
 });

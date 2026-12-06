@@ -64,7 +64,76 @@ export type CatalogDiscoveryResult =
         uaCatalog?: CatalogAssetOffer;
       };
     }
-  | { status: "none"; reason: string };
+  | { status: "none"; reason: string; failure: DiscoveryFailure };
+
+/** Why a discovery attempt produced no offer (v2.3.0 Stage 1).
+ *  The classes drive different user-facing states and different
+ *  fallback behavior, so they are never collapsed into one "failed":
+ *   - "transport": the request never completed (network error,
+ *     timeout, redirect refusal). Another discovery source may be
+ *     tried.
+ *   - "http": a completed HTTP response with a non-200 status that
+ *     is not a rate limit (including a BARE 403 — a 403 without
+ *     supporting rate-limit headers is never classified as a rate
+ *     limit).
+ *   - "rate-limited": a 403/429 that carries the evidence —
+ *     a Retry-After header, or X-RateLimit-Remaining: 0 (with
+ *     X-RateLimit-Reset giving the retry moment when present).
+ *   - "validation": a completed 200 response whose body is not a
+ *     well-formed catalog offer. A validation failure never falls
+ *     back to another source: the source answered, and its answer
+ *     was wrong. */
+export interface DiscoveryFailure {
+  kind: "transport" | "http" | "rate-limited" | "validation";
+  reason: string;
+  /** Milliseconds until the rate-limit window resets, when the
+   *  response carried enough information to compute one. */
+  retryAfterMs: number | null;
+}
+
+const headerValue = (
+  headers: DiscoveryResponse["headers"],
+  name: string,
+): string | null => {
+  if (!headers) return null;
+  try {
+    return headers.get(name);
+  } catch {
+    return null;
+  }
+};
+
+/** Classify a completed non-200 discovery response. Only 403/429
+ *  can be rate limits, and only with supporting headers — the
+ *  classification the pre-Stage-1 code lacked when it reported a
+ *  quota-exhausted 403 as an undifferentiated failure. */
+export function classifyDiscoveryHttp(
+  status: number,
+  headers: DiscoveryResponse["headers"],
+  nowMs: number,
+): DiscoveryFailure {
+  const reason = `unexpected HTTP status ${status}`;
+  if (status === 403 || status === 429) {
+    const retryAfter = headerValue(headers, "retry-after");
+    if (retryAfter !== null && /^\d+$/.test(retryAfter.trim())) {
+      return {
+        kind: "rate-limited",
+        reason,
+        retryAfterMs: Number(retryAfter.trim()) * 1000,
+      };
+    }
+    const remaining = headerValue(headers, "x-ratelimit-remaining");
+    if (remaining !== null && remaining.trim() === "0") {
+      const reset = headerValue(headers, "x-ratelimit-reset");
+      let retryAfterMs: number | null = null;
+      if (reset !== null && /^\d+$/.test(reset.trim())) {
+        retryAfterMs = Math.max(0, Number(reset.trim()) * 1000 - nowMs);
+      }
+      return { kind: "rate-limited", reason, retryAfterMs };
+    }
+  }
+  return { kind: "http", reason, retryAfterMs: null };
+}
 
 /** The minimal response shape discovery needs. The real fetch Response
  *  satisfies it structurally; tests inject stubs, so the suite never
@@ -75,6 +144,11 @@ export interface DiscoveryResponse {
   readonly status: number;
   readonly url?: string;
   readonly body: ReadableStream<Uint8Array> | null;
+  /** Response headers, for failure classification (v2.3.0 Stage 1):
+   *  only the rate-limit family is ever read. A real fetch Response
+   *  satisfies this structurally; the native transport synthesizes
+   *  it from the reply's header fields. */
+  readonly headers?: { get(name: string): string | null };
 }
 
 /** Reads a response body incrementally, enforcing the byte cap on
@@ -128,13 +202,38 @@ const defaultFetcher: DiscoveryFetcher = (url, init) =>
 
 /** The native discovery transport's reply (Rust
  *  `catalog_discover_latest`): an HTTP status and the raw body
- *  bytes. Tauri serializes the byte vector as a number array. */
+ *  bytes. Tauri serializes the byte vector as a number array.
+ *  The header fields (v2.3.0 Stage 1) carry the rate-limit family
+ *  only — the native side reads exactly those three headers off
+ *  the response so the classification above can be made here. */
 export interface DiscoveryInvokeReply {
   status: number;
   body: number[] | Uint8Array;
+  retryAfter?: string | null;
+  rateLimitReset?: string | null;
+  rateLimitRemaining?: string | null;
 }
 
 export type DiscoveryInvoke = (command: string) => Promise<DiscoveryInvokeReply>;
+
+/** A native reply's body as bytes (Tauri serializes byte vectors
+ *  as number arrays). */
+export function discoveryReplyBytes(reply: DiscoveryInvokeReply): Uint8Array {
+  return reply.body instanceof Uint8Array ? reply.body : Uint8Array.from(reply.body);
+}
+
+/** A native reply's rate-limit headers as a Headers-shaped getter,
+ *  so classifyDiscoveryHttp reads native and fetch replies the
+ *  same way. */
+export function discoveryReplyHeaders(
+  reply: DiscoveryInvokeReply,
+): { get(name: string): string | null } {
+  const headerMap = new Map<string, string>();
+  if (reply.retryAfter) headerMap.set("retry-after", reply.retryAfter);
+  if (reply.rateLimitReset) headerMap.set("x-ratelimit-reset", reply.rateLimitReset);
+  if (reply.rateLimitRemaining) headerMap.set("x-ratelimit-remaining", reply.rateLimitRemaining);
+  return { get: (name: string) => headerMap.get(name.toLowerCase()) ?? null };
+}
 
 /** Production discovery transport (Phase 5.4.8.6 fix). The HTTP
  *  request itself runs in the Rust catalog store — the production
@@ -153,10 +252,11 @@ export type DiscoveryInvoke = (command: string) => Promise<DiscoveryInvokeReply>
 export function nativeDiscoveryFetcher(invokeNative: DiscoveryInvoke): DiscoveryFetcher {
   return async () => {
     const reply = await invokeNative("catalog_discover_latest");
-    const bytes = reply.body instanceof Uint8Array ? reply.body : Uint8Array.from(reply.body);
+    const bytes = discoveryReplyBytes(reply);
     return {
       status: reply.status,
       url: CATALOG_RELEASES_ENDPOINT,
+      headers: discoveryReplyHeaders(reply),
       body: new ReadableStream<Uint8Array>({
         start(controller) {
           if (bytes.byteLength > 0) controller.enqueue(bytes);
@@ -167,7 +267,17 @@ export function nativeDiscoveryFetcher(invokeNative: DiscoveryInvoke): Discovery
   };
 }
 
-const none = (reason: string): CatalogDiscoveryResult => ({ status: "none", reason });
+const none = (reason: string, failure?: DiscoveryFailure): CatalogDiscoveryResult => ({
+  status: "none",
+  reason,
+  failure: failure ?? { kind: "validation", reason, retryAfterMs: null },
+});
+
+const transportFailure = (reason: string): DiscoveryFailure => ({
+  kind: "transport",
+  reason,
+  retryAfterMs: null,
+});
 
 const TAG_PATTERN = /^catalog-(\d{4}\.\d{2}\.\d{2}\.\d+)$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
@@ -223,9 +333,12 @@ export async function discoverCatalogRelease(
       headers: { Accept: "application/vnd.github+json" },
     });
   } catch {
-    return none("discovery request failed");
+    return none("discovery request failed", transportFailure("discovery request failed"));
   }
-  if (response.status !== 200) return none(`unexpected HTTP status ${response.status}`);
+  if (response.status !== 200) {
+    const failure = classifyDiscoveryHttp(response.status, response.headers, Date.now());
+    return none(failure.reason, failure);
+  }
   // Amendment A: with redirect:"error" a real fetch never lands on a
   // different origin; if a response nevertheless reports a final URL,
   // it must be the endpoint's own origin.
@@ -245,7 +358,10 @@ export async function discoverCatalogRelease(
   try {
     bodyBytes = await readBoundedBody(response);
   } catch {
-    return none("discovery response body could not be read");
+    return none(
+      "discovery response body could not be read",
+      transportFailure("discovery response body could not be read"),
+    );
   }
   if (bodyBytes === null) return none("discovery metadata is oversized");
   let bodyText: string;

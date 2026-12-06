@@ -68,25 +68,22 @@ test("discovery mapping: the active release itself is 'no-update'", () => {
   assert.equal(m.offer, null);
 });
 
+const noneResult = (reason: string): CatalogDiscoveryResult => ({
+  status: "none",
+  reason,
+  failure: { kind: "validation", reason, retryAfterMs: null },
+});
+
 test("discovery mapping: 'none' splits into no-update vs failed by reason (Amendment E)", () => {
-  const noRelease = mapDiscoveryToCheck(
-    { status: "none", reason: "latest release is not a catalog release" },
-    "2026.11.28.3",
-  );
+  const noRelease = mapDiscoveryToCheck(noneResult("latest release is not a catalog release"), "2026.11.28.3");
   assert.equal(noRelease.state, "no-update");
-  const draft = mapDiscoveryToCheck(
-    { status: "none", reason: "latest release is a draft or prerelease" },
-    "2026.11.28.3",
-  );
+  const draft = mapDiscoveryToCheck(noneResult("latest release is a draft or prerelease"), "2026.11.28.3");
   assert.equal(draft.state, "no-update");
-  const failed = mapDiscoveryToCheck(
-    { status: "none", reason: "discovery request failed" },
-    "2026.11.28.3",
-  );
+  const failed = mapDiscoveryToCheck(noneResult("discovery request failed"), "2026.11.28.3");
   assert.equal(failed.state, "failed");
   assert.equal(failed.reason, "discovery request failed");
   const malformed = mapDiscoveryToCheck(
-    { status: "none", reason: "catalog release does not carry exactly the expected assets" },
+    noneResult("catalog release does not carry exactly the expected assets"),
     "2026.11.28.3",
   );
   assert.equal(malformed.state, "failed");

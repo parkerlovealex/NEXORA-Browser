@@ -1,0 +1,94 @@
+# Full real-artifact regression for the catalog pipeline
+# (v2.3.0 Stage 1, second corrective ruling — the expanded
+# regression closure). Two consecutive Stage 1 defects passed
+# every synthetic fixture and failed only against the real
+# published catalog releases, so this workflow runs the
+# PRODUCTION pipeline against the actual published sequence 4, 5
+# and 6 releases of parkerlovealex/NEXORA:
+#
+#   1. Download every artifact of the three releases.
+#   2. Pin the trust anchors: the three manifests and the seq-6
+#      grouped index, by exact size + SHA-256. (Every other
+#      artifact is bound by the suite itself against the
+#      signature-verified manifests.)
+#   3. Run the native Rust validator over the real grouped index
+#      and have it write its attestation for the TS suite — the
+#      attestation the pipeline consumes is produced by the real
+#      validator over the real bytes, never by a fixture.
+#   4. Run the TS real-artifact suite: signature verification and
+#      complete snapshot validation for each published snapshot,
+#      the full 4→5→6 catch-up (download, native validation,
+#      staging, activation), stored-snapshot revalidation,
+#      rollback, forward update, and the negative cases.
+#
+# The downloaded artifacts (about 70 MB, dominated by the grouped
+# index) live only in the runner temp dir; nothing is committed.
+
+name: catalog-real-artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/entities/catalog/**"
+      - "src-tauri/src/catalog_store.rs"
+      - ".github/workflows/catalog-real-artifacts.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  real-artifacts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ui-kit
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download the published sequence 4, 5 and 6 releases
+        run: |
+          set -euo pipefail
+          base="https://github.com/parkerlovealex/NEXORA/releases/download"
+          dest="$RUNNER_TEMP/real-catalog"
+          for id in 2026.12.02.1 2026.12.05.1 2026.12.05.2; do
+            mkdir -p "$dest/$id"
+            for f in catalog-manifest.json catalog-manifest.sig desktop-catalog.json devices.json ua_templates.json; do
+              curl -fsL -o "$dest/$id/$f" "$base/catalog-$id/$f"
+            done
+          done
+          for id in 2026.12.05.1 2026.12.05.2; do
+            curl -fsL -o "$dest/$id/unified-catalog.json" "$base/catalog-$id/unified-catalog.json"
+          done
+          curl -fsL -o "$dest/2026.12.05.2/devices.standard.json" "$base/catalog-2026.12.05.2/devices.standard.json"
+      - name: Pin the trust anchors (manifests + grouped index) before any validation
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/real-catalog"
+          echo "43fad701fe914234bebcb8912b1a6b5750a60018c3bc423d2857912c28404ee0  $dest/2026.12.02.1/catalog-manifest.json" | sha256sum -c -
+          echo "993cc457c6791e3f1034bd388799f203086d54aac8182a2a76d89aea46722f9d  $dest/2026.12.05.1/catalog-manifest.json" | sha256sum -c -
+          echo "0909f5254a04826e04c8c97fea9932203ac8483ba2ffc0bab5db12521ce90ad8  $dest/2026.12.05.2/catalog-manifest.json" | sha256sum -c -
+          test "$(stat -c%s "$dest/2026.12.05.2/devices.standard.json")" = "68926996"
+          echo "96ad0529366e41681980131d673bbc77acabaa05ef0c47ea12a547bcc6774519  $dest/2026.12.05.2/devices.standard.json" | sha256sum -c -
+      - name: Native validator over the real grouped index (attestation for the TS suite)
+        env:
+          NEXORA_GROUPED_REAL_ARTIFACT: ${{ runner.temp }}/real-catalog/2026.12.05.2/devices.standard.json
+          NEXORA_GROUPED_ATTESTATION_OUT: ${{ runner.temp }}/real-catalog/attestation-seq6.json
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib grouped_validation_real -- --nocapture
+      - name: Run the real-artifact pipeline suite
+        env:
+          NEXORA_REAL_CATALOG_DIR: ${{ runner.temp }}/real-catalog
+        run: node --test src/entities/catalog/model/catalogRealArtifacts.test.ts

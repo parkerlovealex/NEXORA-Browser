@@ -1722,6 +1722,43 @@ mod tests {
         assert_eq!(brands.len(), 179);
     }
 
+    /// Attestation bridge for the TypeScript real-artifact
+    /// pipeline suite (workflow catalog-real-artifacts; second
+    /// corrective ruling). Runs ONLY when both
+    /// NEXORA_GROUPED_REAL_ARTIFACT (the grouped index path) and
+    /// NEXORA_GROUPED_ATTESTATION_OUT (the output path) are set:
+    /// validates the file with THIS native validator and writes
+    /// the resulting attestation as JSON, so the TS suite's
+    /// staging pipeline consumes an attestation produced by the
+    /// real validator over the real bytes — never a fixture and
+    /// never a TS-side recomputation of the structure. The
+    /// workflow pins the bytes against the signed manifest before
+    /// this runs (exact size + SHA-256), and the TS suite binds
+    /// the attestation to the signed manifest entry and to the
+    /// stored bytes on its side; the expectation passed here is
+    /// the file's own measured size/hash because the structural
+    /// validation and the device count are what this bridge
+    /// exists to carry across.
+    #[test]
+    fn grouped_validation_real_artifact_attestation_out() {
+        let (Ok(path), Ok(out)) = (
+            std::env::var("NEXORA_GROUPED_REAL_ARTIFACT"),
+            std::env::var("NEXORA_GROUPED_ATTESTATION_OUT"),
+        ) else {
+            return;
+        };
+        let bytes = fs::read(&path).expect("the pinned real artifact must be readable");
+        let root = temp_root("grouped-attestation");
+        write_grouped(&root, &bytes);
+        let v = validate_fixture(&root, &bytes)
+            .expect("the real published grouped index must attest");
+        let json = format!(
+            "{{\"sizeBytes\":{},\"sha256\":\"{}\",\"deviceCount\":{}}}",
+            v.size_bytes, v.sha256, v.device_count
+        );
+        fs::write(&out, json).expect("the attestation must be writable");
+    }
+
     #[test]
     fn catalog_store_url_policy() {
         assert!(validate_asset_url("https://github.com/parkerlovealex/NEXORA/releases/download/x/devices.json").is_ok());

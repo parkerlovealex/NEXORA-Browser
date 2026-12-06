@@ -348,29 +348,53 @@ jobs:
             # The first-run wizard is its own window ('Welcome to
             # NEXORA Browser', 3 screens) with real UIA buttons; while
             # it is up, the main window exposes almost nothing to UIA.
-            # Click Skip (or Next) until the wizard window is gone.
+            # Search lessons from this rig's first runs: the wizard
+            # is an owned window - a desktop-root name search misses
+            # it (v3), and a descendants-only search from the app
+            # root misses it when the process main-window handle IS
+            # the wizard (v4). So: enumerate the desktop's top-level
+            # windows, keep this app's, and search each one's whole
+            # SUBTREE (root included); fall back to the app root's
+            # subtree.
+            $nameCond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Welcome to NEXORA Browser')
+            function Find-Wizard {
+              $appProc = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $appProc) { return $null }
+              $desk = $AE::RootElement
+              $wins = @($desk.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
+              foreach ($w in $wins) {
+                try { if ($w.Current.ProcessId -ne $appProc.Id) { continue } } catch { continue }
+                try {
+                  $hit = $w.FindFirst([System.Windows.Automation.TreeScope]::Subtree, $nameCond)
+                  if ($hit) { return $hit }
+                } catch {}
+              }
+              $root = Get-Root
+              if ($root) {
+                try {
+                  $hit = $root.FindFirst([System.Windows.Automation.TreeScope]::Subtree, $nameCond)
+                  if ($hit) { return $hit }
+                } catch {}
+              }
+              return $null
+            }
             $deadline = (Get-Date).AddSeconds($budgetSeconds)
             $acted = $false
             while ((Get-Date) -lt $deadline) {
-              # The wizard window is an owned window of the main
-              # window: it appears in the app root's UIA tree (see
-              # the rig's own dumps) but NOT in a desktop-root search
-              # (rig v3 searched the desktop, found nothing, and
-              # reported the wizard gone while it was on screen).
-              $root = Get-Root
-              if (-not $root) { Start-Sleep 2; continue }
-              $wiz = Find-ByName $root 'Welcome to NEXORA Browser'
-              if ($wiz.Count -eq 0) {
+              $wiz = Find-Wizard
+              if (-not $wiz) {
                 if ($acted) { Note 'onboarding wizard dismissed' }
                 return $true
               }
               if (-not $acted) { Note 'onboarding wizard found - dismissing' }
-              $skip = Find-ByName $wiz[0] 'Skip'
+              $skip = @($wiz.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Skip'))))
               if ($skip.Count -gt 0) {
                 if (-not (Invoke-Element $skip[0])) { Fail 'could not invoke onboarding Skip' }
                 $acted = $true; Start-Sleep 2; continue
               }
-              $next = Find-ByName $wiz[0] 'Next'
+              $next = @($wiz.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Next'))))
               if ($next.Count -gt 0) {
                 if (-not (Invoke-Element $next[0])) { Fail 'could not invoke onboarding Next' }
                 $acted = $true; Start-Sleep 2; continue

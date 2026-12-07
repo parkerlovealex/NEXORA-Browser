@@ -43,7 +43,6 @@
 //! here.
 
 use base64::Engine as _;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use ua_validation::catalog::CatalogData;
@@ -209,18 +208,19 @@ fn verify_signed_manifest(
     if public_key_bytes.len() != 32 {
         return None;
     }
-    let key_array: [u8; 32] = public_key_bytes.try_into().ok()?;
-    let verifying_key = VerifyingKey::from_bytes(&key_array).ok()?;
-    let sig_array: [u8; 64] = signature_bytes.try_into().ok()?;
-    let signature = Signature::from_bytes(&sig_array);
     // The signed message is domain-separated from every other
     // Ed25519 use in the system: the separator string, a zero
-    // byte, then the canonical manifest bytes.
+    // byte, then the canonical manifest bytes. Verification uses
+    // ring — the Ed25519 verifier already in this crate's
+    // dependency tree (extension CRX3 signatures) — so the
+    // boundary adds no new dependency.
     let mut message = Vec::with_capacity(DOMAIN_SEPARATOR.len() + 1 + canonical.len());
     message.extend_from_slice(DOMAIN_SEPARATOR.as_bytes());
     message.push(0);
     message.extend_from_slice(canonical.as_bytes());
-    verifying_key.verify(&message, &signature).ok()?;
+    let public_key =
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public_key_bytes);
+    public_key.verify(&message, &signature_bytes).ok()?;
     // Post-verification manifest schema (the same layer of
     // verifySignedCatalogManifest): the signing block must claim
     // what the envelope proved, and the release classification
@@ -379,7 +379,7 @@ fn parse_manifest_table(raw: &Value) -> Option<ManifestTable> {
 
 /* ---------------- snapshot loading ----------------------------- */
 
-fn declared_release_id(key: &str, value: &Value) -> Option<&str> {
+fn declared_release_id<'a>(key: &str, value: &'a Value) -> Option<&'a str> {
     if key == "devices" {
         value.get("meta")?.get("catalogReleaseId")?.as_str()
     } else {
@@ -387,7 +387,7 @@ fn declared_release_id(key: &str, value: &Value) -> Option<&str> {
     }
 }
 
-fn declared_data_version(key: &str, value: &Value) -> Option<&str> {
+fn declared_data_version<'a>(key: &str, value: &'a Value) -> Option<&'a str> {
     if key == "devices" {
         value.get("meta")?.get("dataVersion")?.as_str()
     } else {

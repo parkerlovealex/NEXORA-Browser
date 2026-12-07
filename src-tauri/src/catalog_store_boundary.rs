@@ -718,9 +718,20 @@ mod tests {
         assert!(verify_signed_manifest(pretty.as_bytes(), &envelope_bytes, &slots).is_none());
     }
 
-    #[test]
-    fn a_signed_stored_snapshot_loads_through_the_pointer_and_drives_the_boundary() {
-        use ua_validation::catalog::check_catalog_from;
+    /// A fully signed synthetic snapshot staged in a test root's
+    /// catalog store with the pointer targeting it — the staging
+    /// the boundary tests share, so a test can mutate exactly one
+    /// thing (a stored artifact, the pointer) and watch the load
+    /// fail closed.
+    struct StagedSnapshot {
+        _root: crate::store::TestRoot,
+        slots: Vec<KeySlot>,
+        release: &'static str,
+        store_dir: std::path::PathBuf,
+        snap_dir: std::path::PathBuf,
+    }
+
+    fn stage_signed_snapshot(tag: &str) -> StagedSnapshot {
         let key = SigningKey::from_bytes(&[9u8; 32]);
         let slots = test_slots(&key);
         let release = "2099.01.01.1";
@@ -819,7 +830,7 @@ mod tests {
         });
         let (manifest_b, envelope_b) = signed_manifest(&key, &manifest);
 
-        let root = crate::store::test_root("catalog-boundary");
+        let root = crate::store::test_root(tag);
         let store_dir = crate::store::config_root().unwrap().join("catalog-store");
         let snap_dir = store_dir.join("snapshots").join(release);
         std::fs::create_dir_all(&snap_dir).unwrap();
@@ -841,8 +852,15 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        StagedSnapshot { _root: root, slots, release, store_dir, snap_dir }
+    }
 
-        let data = verified_snapshot_data_with_slots(release, &slots)
+    #[test]
+    fn a_signed_stored_snapshot_loads_through_the_pointer_and_drives_the_boundary() {
+        use ua_validation::catalog::check_catalog_from;
+        let staged = stage_signed_snapshot("catalog-boundary");
+        let release = staged.release;
+        let data = verified_snapshot_data_with_slots(release, &staged.slots)
             .expect("the signed stored snapshot must load through the pointer");
         assert_eq!(data.release_id, release);
         assert!(data.unified.is_some());
@@ -855,8 +873,40 @@ mod tests {
         });
         assert!(check_catalog_from(&data, EDGE_UA, &cfg, Some("158.0.0.0")).is_ok());
         // And a release the pointer does not target is unavailable.
-        assert!(verified_snapshot_data_with_slots("2026.12.05.2", &slots).is_none());
-        drop(root);
+        assert!(verified_snapshot_data_with_slots("2026.12.05.2", &staged.slots).is_none());
+    }
+
+    /// Stage 2C evidence (Point B): one flipped byte in a stored
+    /// artifact breaks its SHA-256 against the signed manifest, so
+    /// the whole snapshot is unavailable to the write boundary —
+    /// presence on disk alone is never trusted.
+    #[test]
+    fn a_snapshot_with_a_tampered_artifact_is_unavailable_to_the_boundary() {
+        let staged = stage_signed_snapshot("catalog-boundary-tampered");
+        let path = staged.snap_dir.join("unified-catalog.json");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(verified_snapshot_data_with_slots(staged.release, &staged.slots).is_none());
+    }
+
+    /// Stage 2C evidence (Point B): the signed manifest's sequence
+    /// must agree with the pointer that targets the release; a
+    /// pointer claiming a different sequence makes the snapshot
+    /// unavailable.
+    #[test]
+    fn a_snapshot_whose_sequence_disagrees_with_the_pointer_is_unavailable() {
+        let staged = stage_signed_snapshot("catalog-boundary-sequence");
+        std::fs::write(
+            staged.store_dir.join("pointer.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "activeReleaseId": staged.release, "releaseSequence": 10, "previousReleaseId": null,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(verified_snapshot_data_with_slots(staged.release, &staged.slots).is_none());
     }
 
     const EDGE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0";

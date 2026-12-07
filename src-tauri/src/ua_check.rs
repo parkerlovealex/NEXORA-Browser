@@ -288,6 +288,27 @@ mod tests {
         }
     }
 
+    /// Stage 2C (Point B): a selection naming a downloaded release
+    /// whose snapshot the boundary cannot verify — here no snapshot
+    /// is stored at all — is refused at the write boundary. The
+    /// write fails closed; the selection is never re-derived
+    /// against the bundled catalog or anything else.
+    #[test]
+    fn enforce_rejects_a_selection_whose_named_snapshot_is_unavailable() {
+        let _root = crate::store::test_root("ua-check-unavailable");
+        let cfg = json!({
+            "schema_version": 1, "mode": "browser", "custom_override": false,
+            "selected": {
+                "catalog_release_id": "2026.12.05.2", "platform": "windows",
+                "device_id": null, "browser_id": "chrome",
+                "browser_version": "158.0.0.0", "template_id": null,
+            },
+        });
+        let err = refused(&profile(UA_WIN_158, Some(cfg)));
+        assert!(err.contains("\"code\":\"CATALOG\""), "{err}");
+        assert!(err.contains("not available to the write boundary"), "{err}");
+    }
+
     /// The manual-override exemption lives in the real validator: an engine
     /// mismatch under an override is a warning (W4), not a refusal.
     #[test]

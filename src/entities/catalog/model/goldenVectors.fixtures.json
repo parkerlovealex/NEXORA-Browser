@@ -1,0 +1,3032 @@
+{
+  "corpus": "nexora-golden-vectors",
+  "corpus_version": 1,
+  "stage": "v2.3.0 Stage 2D.4",
+  "established": "2026-12-07",
+  "description": "Shared golden-vector corpus for the NEXORA unified catalog generation contract. One canonical file; byte-identical copies live in parkerlovealex/NEXORA (tests/fixtures/golden-vectors.json) and parkerlovealex/NEXORA-Browser (src/entities/catalog/model/goldenVectors.fixtures.json). Both test suites pin this file's SHA-256 and consume the actual bytes. Expected values were established independently of both implementations: from the signed catalog fixtures, from the recorded classifications/exclusions of the signed datasets, or by hand mechanical substitution over the declared token sequences (derivation notes included per derived vector). Rejections compare by normalized error code, never by message text.",
+  "catalogs": {
+    "5": {
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1"
+    },
+    "6": {
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1"
+    }
+  },
+  "error_codes": [
+    "CANDIDATE_TEMPLATE",
+    "DEFERRED_TEMPLATE",
+    "EXCLUDED_RECORD",
+    "EXCLUDED_COMBINATION",
+    "NO_VERIFIED_TEMPLATE",
+    "UNKNOWN_TEMPLATE",
+    "NO_VERSION_MAPPING",
+    "UNPAIRED_VERSION",
+    "MISSING_VERSION_INPUT",
+    "MISSING_ANDROID_BUILD",
+    "NO_UNIFIED_DATASET"
+  ],
+  "modes": {
+    "engine-template": "generateUnifiedUa(read, template_id, inputs) on the sequence's own verified snapshot/dataset",
+    "engine-pair": "resolveUnifiedTemplate(read, os_id, browser_id), then generateUnifiedUa with the vector inputs",
+    "engine-pair-materialized": "resolveUnifiedTemplate, then resolveUnifiedMaterializationInputs(read, template, browser_version), then generateUnifiedUa with the materialized inputs (plus the vector's os_version_token when present)",
+    "android-device": "the implementation's device-driven Android generation over the sequence's own device inventory: device record + recorded OS + recorded build + browser version + the unified Android templates' declared token transformation",
+    "website-only": "website-adapter extension with no unified template; the Windows suite reports it as an explicit unsupported entry, never a skip"
+  },
+  "derivations": {
+    "derived-windows-firefox-145": "tpl.windows.firefox token sequence walked by hand: platform token pt.windows.win64-x64 with the recorded OS token 10.0 (nt-version fixed point); rv segment = shared group vg.browser, format major-minor of 145.0 -> '145.0'; Gecko segment = frozen literal 20100101; Firefox segment = same group value '145.0'.",
+    "derived-android-firefox-127-5-9": "tpl.android.firefox: platform token pt.android.firefox with the recorded OS token 13 (plain); rv/Gecko/Firefox segments are the three members of shared group vg.browser, each format major-minor of 127.5.9 -> '127.5' in all three positions.",
+    "derived-windows-opera-141-158": "tpl.windows.opera: Chrome segment binds engine_version in reduced-major format: 158.0.0.0 -> '158.0.0.0'; OPR segment binds browser_version in reduced-major format: 141.0.0.0 -> '141.0.0.0'; AppleWebKit/Safari segments are the frozen literal 537.36; platform token recorded 10.0. Independent browser/engine inputs, neither derived from the other.",
+    "derived-windows-yandex-26-11": "tpl.windows.yandex: Chrome segment binds engine_version in reduced-major format: 152.0.0.0 -> '152.0.0.0'; YaBrowser segment binds browser_version in FULL format: '26.11.0.1234' verbatim; frozen 537.36 segments and recorded platform token unchanged.",
+    "derived-iphone-safari-os-17-4": "tpl.iphone.safari: platform token pt.ios.iphone declares the underscore OS-token format, so the supplied OS version token '17.4' renders as '17_4'; Version segment binds browser_version in full format ('27.0.1'); Mobile segment is the template's own frozen literal 15E148; Safari segment frozen 604.1; AppleWebKit frozen 605.1.15.",
+    "derived-windows-chrome-147-full": "tpl.windows.chrome: Chrome segment binds browser_version in reduced-major format: 147.0.7871.0 -> '147.0.0.0'; all other segments are frozen literals or the recorded platform token, so the result equals the fixture string although the input is not the fixture input.",
+    "derived-linux-headless-117-full": "tpl.linux.chrome.headless: HeadlessChrome segment binds browser_version in reduced-major format: 117.0.5931.0 -> '117.0.0.0'; the platform token pt.linux.x11 carries no OS-version placeholder; the result equals the fixture string from a non-fixture input.",
+    "derived-macos-firefox-161-5": "tpl.macos.firefox: platform token pt.macos.intel-dotted with the recorded OS token 10.15 (dotted fixed point); rv and Firefox segments are shared group vg.browser in major-minor format: 161.5 -> '161.5'; Gecko segment frozen 20100101.",
+    "android-layer2-chrome": "Device-driven contract: device record galaxy-s24 of the release's devices.json (uaModel SM-S921B), its OS 17 and the build recorded for that OS in the same record; the Chrome token follows the declared binding of tpl.android.chrome's Chrome segment (browser_version, reduced-major): 158.0.8127.93 -> '158.0.0.0'; the string shape is the device-driven form both adapters document (Mozilla/5.0 (Linux; Android <os>; <model> Build/<build>) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<token> Mobile Safari/537.36).",
+    "android-layer2-firefox": "Device-driven contract: same device record and OS; the Firefox positions follow tpl.android.firefox's shared group vg.browser in major-minor format: 161.0 -> '161.0' in rv:/Gecko/Firefox; the device-driven Firefox form carries no model/build segment.",
+    "website-only-webview": "Website-adapter extension (no unified template exists for WebView): the website's preserved device-driven WebView form with its own explicit Chromium input 159.0.8154.33, the galaxy-s24 record, its OS 17 and its recorded build. Labelled website-only; never unified parity."
+  },
+  "vectors": [
+    {
+      "id": "gv-5-001",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "chrome",
+      "template_id": "tpl.windows.chrome",
+      "inputs": {
+        "browser_version": "147.0.0.0",
+        "engine_version": "147.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-002",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "firefox",
+      "template_id": "tpl.windows.firefox",
+      "inputs": {
+        "browser_version": "144.0",
+        "engine_version": "20100101",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0"
+      }
+    },
+    {
+      "id": "gv-5-003",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "edge",
+      "template_id": "tpl.windows.edge",
+      "inputs": {
+        "browser_version": "158.0.0.0",
+        "engine_version": "158.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+      }
+    },
+    {
+      "id": "gv-5-004",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0",
+        "engine_version": "157.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0"
+      }
+    },
+    {
+      "id": "gv-5-005",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "yandex",
+      "template_id": "tpl.windows.yandex",
+      "inputs": {
+        "browser_version": "26.10.0.0",
+        "engine_version": "152.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 YaBrowser/26.10.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-006",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "safari",
+      "template_id": "tpl.macos.safari",
+      "inputs": {
+        "browser_version": "27.2",
+        "os_version_token": "10_15_7"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+      }
+    },
+    {
+      "id": "gv-5-007",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "chrome",
+      "template_id": "tpl.macos.chrome",
+      "inputs": {
+        "browser_version": "150.0.0.0",
+        "engine_version": "150.0.0.0",
+        "os_version_token": "10_15_7"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-008",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "firefox",
+      "template_id": "tpl.macos.firefox",
+      "inputs": {
+        "browser_version": "160.0",
+        "engine_version": "20100101",
+        "os_version_token": "10.15"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0"
+      }
+    },
+    {
+      "id": "gv-5-009",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "opera",
+      "template_id": "tpl.macos.opera",
+      "inputs": {
+        "browser_version": "89.0.4447.91",
+        "engine_version": "103.0.5060.134",
+        "os_version_token": "10_12_6"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.5060.134 Safari/537.36 OPR/89.0.4447.91"
+      }
+    },
+    {
+      "id": "gv-5-010",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "yandex",
+      "template_id": "tpl.macos.yandex",
+      "inputs": {
+        "browser_version": "23.9.0.2325",
+        "engine_version": "116.0.5845.2325",
+        "os_version_token": "10_13_6"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.5845.2325 YaBrowser/23.9.0.2325 Yowser/2.5 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-011",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "linux",
+      "browser_id": "chrome",
+      "template_id": "tpl.linux.chrome.headless",
+      "inputs": {
+        "browser_version": "117.0.0.0",
+        "engine_version": "117.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/117.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-012",
+      "category": "android-layer1-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "chrome",
+      "template_id": "tpl.android.chrome",
+      "inputs": {
+        "browser_version": "158.0.0.0",
+        "engine_version": "158.0.0.0",
+        "os_version_token": "10"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-013",
+      "category": "android-layer1-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": "tpl.android.firefox",
+      "inputs": {
+        "browser_version": "127.0",
+        "engine_version": "127.0",
+        "os_version_token": "13"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Android 13; Mobile; rv:127.0) Gecko/127.0 Firefox/127.0"
+      }
+    },
+    {
+      "id": "gv-5-014",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "safari",
+      "template_id": "tpl.iphone.safari",
+      "inputs": {
+        "browser_version": "27.0.1",
+        "os_version_token": "18_7"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Mobile/15E148 Safari/604.1"
+      }
+    },
+    {
+      "id": "gv-5-015",
+      "category": "fixture-reconstruction",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "chrome",
+      "template_id": "tpl.iphone.chrome",
+      "inputs": {
+        "browser_version": "157.0.8103.37",
+        "os_version_token": "18_7_11"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_11 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/157.0.8103.37 Mobile/15E148 Safari/604.1"
+      }
+    },
+    {
+      "id": "gv-5-016",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "edge",
+      "template_id": "cand.android.edge",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-017",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "opera",
+      "template_id": "cand.android.opera",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-018",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "yandex",
+      "template_id": "cand.android.yandex",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-019",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "firefox",
+      "template_id": "cand.iphone.firefox",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-020",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "edge",
+      "template_id": "cand.iphone.edge",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-021",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "opera",
+      "template_id": "cand.iphone.opera",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-022",
+      "category": "candidate-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "yandex",
+      "template_id": "cand.iphone.yandex",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-023",
+      "category": "deferred-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-ipad",
+      "browser_id": "safari",
+      "template_id": "tpl.ipad.safari",
+      "inputs": {
+        "browser_version": "26.6.1",
+        "os_version_token": "18_7"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "DEFERRED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-024",
+      "category": "deferred-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-ipad",
+      "browser_id": "chrome",
+      "template_id": "tpl.ipad.chrome",
+      "inputs": {
+        "browser_version": "133.0.6943.120",
+        "os_version_token": "17_7_5"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "DEFERRED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-025",
+      "category": "excluded-record",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": null,
+      "browser_id": null,
+      "template_id": "excl.record.3414977",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_RECORD"
+      }
+    },
+    {
+      "id": "gv-5-026",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "windows",
+      "browser_id": "safari",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-027",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "windows",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-028",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "macos",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-029",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-030",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-031",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-032",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-033",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "safari",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-034",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "safari",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-035",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-036",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-037",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-038",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-039",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-040",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-041",
+      "category": "excluded-combination",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "macos",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-5-042",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-043",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-044",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-045",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-046",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-047",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-048",
+      "category": "candidate-pair-rejection",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-049",
+      "category": "unknown-template",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "brave",
+      "template_id": "tpl.windows.brave",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "UNKNOWN_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-5-050",
+      "category": "missing-version-mapping",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0",
+        "engine_version": "157.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "dataset_mutation": {
+        "remove_version_mapping_for": "tpl.windows.opera"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERSION_MAPPING"
+      }
+    },
+    {
+      "id": "gv-5-051",
+      "category": "pair-resolution",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "windows",
+      "browser_id": "chrome",
+      "template_id": "tpl.windows.chrome",
+      "inputs": {
+        "browser_version": "147.0.0.0",
+        "engine_version": "147.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-052",
+      "category": "pair-resolution",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "chrome",
+      "template_id": "tpl.linux.chrome.headless",
+      "inputs": {
+        "browser_version": "117.0.0.0",
+        "engine_version": "117.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/117.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-053",
+      "category": "pairing-resolution",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0"
+      }
+    },
+    {
+      "id": "gv-5-054",
+      "category": "pairing-resolution",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "edge",
+      "template_id": "tpl.windows.edge",
+      "inputs": {
+        "browser_version": "158.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+      }
+    },
+    {
+      "id": "gv-5-055",
+      "category": "pairing-resolution",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "yandex",
+      "template_id": "tpl.windows.yandex",
+      "inputs": {
+        "browser_version": "26.10.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 YaBrowser/26.10.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-056",
+      "category": "pairing-resolution",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "macos",
+      "browser_id": "yandex",
+      "template_id": "tpl.macos.yandex",
+      "inputs": {
+        "browser_version": "23.9.0.2325"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.5845.2325 YaBrowser/23.9.0.2325 Yowser/2.5 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-057",
+      "category": "unpaired-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "141.0.0.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "UNPAIRED_VERSION"
+      }
+    },
+    {
+      "id": "gv-5-058",
+      "category": "unpaired-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "macos",
+      "browser_id": "opera",
+      "template_id": "tpl.macos.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "UNPAIRED_VERSION"
+      }
+    },
+    {
+      "id": "gv-5-059",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "firefox",
+      "template_id": "tpl.windows.firefox",
+      "inputs": {
+        "browser_version": "145.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-firefox-145",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
+      }
+    },
+    {
+      "id": "gv-5-060",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": "tpl.android.firefox",
+      "inputs": {
+        "browser_version": "127.5.9"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-android-firefox-127-5-9",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Android 13; Mobile; rv:127.5) Gecko/127.5 Firefox/127.5"
+      }
+    },
+    {
+      "id": "gv-5-061",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "141.0.0.0",
+        "engine_version": "158.0.0.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-opera-141-158",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 OPR/141.0.0.0"
+      }
+    },
+    {
+      "id": "gv-5-062",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "yandex",
+      "template_id": "tpl.windows.yandex",
+      "inputs": {
+        "browser_version": "26.11.0.1234",
+        "engine_version": "152.0.0.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-yandex-26-11",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 YaBrowser/26.11.0.1234 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-063",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "safari",
+      "template_id": "tpl.iphone.safari",
+      "inputs": {
+        "browser_version": "27.0.1",
+        "os_version_token": "17.4"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-iphone-safari-os-17-4",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Mobile/15E148 Safari/604.1"
+      }
+    },
+    {
+      "id": "gv-5-064",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "chrome",
+      "template_id": "tpl.windows.chrome",
+      "inputs": {
+        "browser_version": "147.0.7871.0",
+        "engine_version": "147.0.7871.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-chrome-147-full",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-065",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "linux",
+      "browser_id": "chrome",
+      "template_id": "tpl.linux.chrome.headless",
+      "inputs": {
+        "browser_version": "117.0.5931.0",
+        "engine_version": "117.0.5931.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-linux-headless-117-full",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/117.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-066",
+      "category": "derived-version",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "firefox",
+      "template_id": "tpl.macos.firefox",
+      "inputs": {
+        "browser_version": "161.5"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-macos-firefox-161-5",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.5) Gecko/20100101 Firefox/161.5"
+      }
+    },
+    {
+      "id": "gv-5-067",
+      "category": "missing-version-input",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "MISSING_VERSION_INPUT"
+      }
+    },
+    {
+      "id": "gv-5-068",
+      "category": "missing-version-input",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": "tpl.android.firefox",
+      "inputs": {},
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "MISSING_VERSION_INPUT"
+      }
+    },
+    {
+      "id": "gv-5-069",
+      "category": "android-layer2-device",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "chrome",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "158.0.8127.93"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "source": "contract-derived",
+      "derivation": "android-layer2-chrome",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-5-070",
+      "category": "android-layer2-device",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "161.0"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "source": "contract-derived",
+      "derivation": "android-layer2-firefox",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Android 17; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"
+      }
+    },
+    {
+      "id": "gv-5-071",
+      "category": "android-layer2-missing-build",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "chrome",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "158.0.8127.93"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "device_mutation": {
+        "strip_builds": true
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "MISSING_ANDROID_BUILD"
+      }
+    },
+    {
+      "id": "gv-5-072",
+      "category": "android-layer2-candidate",
+      "sequence": 5,
+      "release_id": "2026.12.05.1",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "158.0.4370.33"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-001",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "chrome",
+      "template_id": "tpl.windows.chrome",
+      "inputs": {
+        "browser_version": "147.0.0.0",
+        "engine_version": "147.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-002",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "firefox",
+      "template_id": "tpl.windows.firefox",
+      "inputs": {
+        "browser_version": "144.0",
+        "engine_version": "20100101",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0"
+      }
+    },
+    {
+      "id": "gv-6-003",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "edge",
+      "template_id": "tpl.windows.edge",
+      "inputs": {
+        "browser_version": "158.0.0.0",
+        "engine_version": "158.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+      }
+    },
+    {
+      "id": "gv-6-004",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0",
+        "engine_version": "157.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0"
+      }
+    },
+    {
+      "id": "gv-6-005",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "yandex",
+      "template_id": "tpl.windows.yandex",
+      "inputs": {
+        "browser_version": "26.10.0.0",
+        "engine_version": "152.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 YaBrowser/26.10.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-006",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "safari",
+      "template_id": "tpl.macos.safari",
+      "inputs": {
+        "browser_version": "27.2",
+        "os_version_token": "10_15_7"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+      }
+    },
+    {
+      "id": "gv-6-007",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "chrome",
+      "template_id": "tpl.macos.chrome",
+      "inputs": {
+        "browser_version": "150.0.0.0",
+        "engine_version": "150.0.0.0",
+        "os_version_token": "10_15_7"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-008",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "firefox",
+      "template_id": "tpl.macos.firefox",
+      "inputs": {
+        "browser_version": "160.0",
+        "engine_version": "20100101",
+        "os_version_token": "10.15"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0"
+      }
+    },
+    {
+      "id": "gv-6-009",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "opera",
+      "template_id": "tpl.macos.opera",
+      "inputs": {
+        "browser_version": "89.0.4447.91",
+        "engine_version": "103.0.5060.134",
+        "os_version_token": "10_12_6"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.5060.134 Safari/537.36 OPR/89.0.4447.91"
+      }
+    },
+    {
+      "id": "gv-6-010",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "yandex",
+      "template_id": "tpl.macos.yandex",
+      "inputs": {
+        "browser_version": "23.9.0.2325",
+        "engine_version": "116.0.5845.2325",
+        "os_version_token": "10_13_6"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.5845.2325 YaBrowser/23.9.0.2325 Yowser/2.5 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-011",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "linux",
+      "browser_id": "chrome",
+      "template_id": "tpl.linux.chrome.headless",
+      "inputs": {
+        "browser_version": "117.0.0.0",
+        "engine_version": "117.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/117.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-012",
+      "category": "android-layer1-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "chrome",
+      "template_id": "tpl.android.chrome",
+      "inputs": {
+        "browser_version": "158.0.0.0",
+        "engine_version": "158.0.0.0",
+        "os_version_token": "10"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-013",
+      "category": "android-layer1-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": "tpl.android.firefox",
+      "inputs": {
+        "browser_version": "127.0",
+        "engine_version": "127.0",
+        "os_version_token": "13"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Android 13; Mobile; rv:127.0) Gecko/127.0 Firefox/127.0"
+      }
+    },
+    {
+      "id": "gv-6-014",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "safari",
+      "template_id": "tpl.iphone.safari",
+      "inputs": {
+        "browser_version": "27.0.1",
+        "os_version_token": "18_7"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Mobile/15E148 Safari/604.1"
+      }
+    },
+    {
+      "id": "gv-6-015",
+      "category": "fixture-reconstruction",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "chrome",
+      "template_id": "tpl.iphone.chrome",
+      "inputs": {
+        "browser_version": "157.0.8103.37",
+        "os_version_token": "18_7_11"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_11 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/157.0.8103.37 Mobile/15E148 Safari/604.1"
+      }
+    },
+    {
+      "id": "gv-6-016",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "edge",
+      "template_id": "cand.android.edge",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-017",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "opera",
+      "template_id": "cand.android.opera",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-018",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "yandex",
+      "template_id": "cand.android.yandex",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-019",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "firefox",
+      "template_id": "cand.iphone.firefox",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-020",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "edge",
+      "template_id": "cand.iphone.edge",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-021",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "opera",
+      "template_id": "cand.iphone.opera",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-022",
+      "category": "candidate-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "yandex",
+      "template_id": "cand.iphone.yandex",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "CANDIDATE_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-023",
+      "category": "deferred-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-ipad",
+      "browser_id": "safari",
+      "template_id": "tpl.ipad.safari",
+      "inputs": {
+        "browser_version": "26.6.1",
+        "os_version_token": "18_7"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "DEFERRED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-024",
+      "category": "deferred-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-ipad",
+      "browser_id": "chrome",
+      "template_id": "tpl.ipad.chrome",
+      "inputs": {
+        "browser_version": "133.0.6943.120",
+        "os_version_token": "17_7_5"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "DEFERRED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-025",
+      "category": "excluded-record",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": null,
+      "browser_id": null,
+      "template_id": "excl.record.3414977",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_RECORD"
+      }
+    },
+    {
+      "id": "gv-6-026",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "windows",
+      "browser_id": "safari",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-027",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "windows",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-028",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "macos",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-029",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-030",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-031",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-032",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-033",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "safari",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-034",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "safari",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-035",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-036",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-037",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-038",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-039",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-040",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-ipad",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-041",
+      "category": "excluded-combination",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "macos",
+      "browser_id": "ie",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "EXCLUDED_COMBINATION"
+      }
+    },
+    {
+      "id": "gv-6-042",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-043",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-044",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "android",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-045",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-046",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-047",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "opera",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-048",
+      "category": "candidate-pair-rejection",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "ios-iphone",
+      "browser_id": "yandex",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-049",
+      "category": "unknown-template",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "brave",
+      "template_id": "tpl.windows.brave",
+      "inputs": {
+        "browser_version": "1.0",
+        "engine_version": "1.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "UNKNOWN_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-050",
+      "category": "missing-version-mapping",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0",
+        "engine_version": "157.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "dataset_mutation": {
+        "remove_version_mapping_for": "tpl.windows.opera"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERSION_MAPPING"
+      }
+    },
+    {
+      "id": "gv-6-051",
+      "category": "pair-resolution",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "windows",
+      "browser_id": "chrome",
+      "template_id": "tpl.windows.chrome",
+      "inputs": {
+        "browser_version": "147.0.0.0",
+        "engine_version": "147.0.0.0",
+        "os_version_token": "10.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-052",
+      "category": "pair-resolution",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair",
+      "os_id": "linux",
+      "browser_id": "chrome",
+      "template_id": "tpl.linux.chrome.headless",
+      "inputs": {
+        "browser_version": "117.0.0.0",
+        "engine_version": "117.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/117.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-053",
+      "category": "pairing-resolution",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0"
+      }
+    },
+    {
+      "id": "gv-6-054",
+      "category": "pairing-resolution",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "edge",
+      "template_id": "tpl.windows.edge",
+      "inputs": {
+        "browser_version": "158.0.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+      }
+    },
+    {
+      "id": "gv-6-055",
+      "category": "pairing-resolution",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "yandex",
+      "template_id": "tpl.windows.yandex",
+      "inputs": {
+        "browser_version": "26.10.0.0"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 YaBrowser/26.10.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-056",
+      "category": "pairing-resolution",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "macos",
+      "browser_id": "yandex",
+      "template_id": "tpl.macos.yandex",
+      "inputs": {
+        "browser_version": "23.9.0.2325"
+      },
+      "source": "signed-fixture",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.5845.2325 YaBrowser/23.9.0.2325 Yowser/2.5 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-057",
+      "category": "unpaired-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "141.0.0.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "UNPAIRED_VERSION"
+      }
+    },
+    {
+      "id": "gv-6-058",
+      "category": "unpaired-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-pair-materialized",
+      "os_id": "macos",
+      "browser_id": "opera",
+      "template_id": "tpl.macos.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "UNPAIRED_VERSION"
+      }
+    },
+    {
+      "id": "gv-6-059",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "firefox",
+      "template_id": "tpl.windows.firefox",
+      "inputs": {
+        "browser_version": "145.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-firefox-145",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
+      }
+    },
+    {
+      "id": "gv-6-060",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": "tpl.android.firefox",
+      "inputs": {
+        "browser_version": "127.5.9"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-android-firefox-127-5-9",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Android 13; Mobile; rv:127.5) Gecko/127.5 Firefox/127.5"
+      }
+    },
+    {
+      "id": "gv-6-061",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "141.0.0.0",
+        "engine_version": "158.0.0.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-opera-141-158",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 OPR/141.0.0.0"
+      }
+    },
+    {
+      "id": "gv-6-062",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "yandex",
+      "template_id": "tpl.windows.yandex",
+      "inputs": {
+        "browser_version": "26.11.0.1234",
+        "engine_version": "152.0.0.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-yandex-26-11",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 YaBrowser/26.11.0.1234 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-063",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "ios-iphone",
+      "browser_id": "safari",
+      "template_id": "tpl.iphone.safari",
+      "inputs": {
+        "browser_version": "27.0.1",
+        "os_version_token": "17.4"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-iphone-safari-os-17-4",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Mobile/15E148 Safari/604.1"
+      }
+    },
+    {
+      "id": "gv-6-064",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "chrome",
+      "template_id": "tpl.windows.chrome",
+      "inputs": {
+        "browser_version": "147.0.7871.0",
+        "engine_version": "147.0.7871.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-windows-chrome-147-full",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-065",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "linux",
+      "browser_id": "chrome",
+      "template_id": "tpl.linux.chrome.headless",
+      "inputs": {
+        "browser_version": "117.0.5931.0",
+        "engine_version": "117.0.5931.0"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-linux-headless-117-full",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/117.0.0.0 Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-066",
+      "category": "derived-version",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "macos",
+      "browser_id": "firefox",
+      "template_id": "tpl.macos.firefox",
+      "inputs": {
+        "browser_version": "161.5"
+      },
+      "source": "contract-derived",
+      "derivation": "derived-macos-firefox-161-5",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.5) Gecko/20100101 Firefox/161.5"
+      }
+    },
+    {
+      "id": "gv-6-067",
+      "category": "missing-version-input",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "windows",
+      "browser_id": "opera",
+      "template_id": "tpl.windows.opera",
+      "inputs": {
+        "browser_version": "140.0.0.0"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "MISSING_VERSION_INPUT"
+      }
+    },
+    {
+      "id": "gv-6-068",
+      "category": "missing-version-input",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "engine-template",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": "tpl.android.firefox",
+      "inputs": {},
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "MISSING_VERSION_INPUT"
+      }
+    },
+    {
+      "id": "gv-6-069",
+      "category": "android-layer2-device",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "chrome",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "158.0.8127.93"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "source": "contract-derived",
+      "derivation": "android-layer2-chrome",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
+      }
+    },
+    {
+      "id": "gv-6-070",
+      "category": "android-layer2-device",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "firefox",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "161.0"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "source": "contract-derived",
+      "derivation": "android-layer2-firefox",
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Android 17; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"
+      }
+    },
+    {
+      "id": "gv-6-071",
+      "category": "android-layer2-missing-build",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "chrome",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "158.0.8127.93"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "device_mutation": {
+        "strip_builds": true
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "MISSING_ANDROID_BUILD"
+      }
+    },
+    {
+      "id": "gv-6-072",
+      "category": "android-layer2-candidate",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "android-device",
+      "os_id": "android",
+      "browser_id": "edge",
+      "template_id": null,
+      "inputs": {
+        "browser_version": "158.0.4370.33"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "source": "contract-rejection",
+      "expected": {
+        "status": "rejected",
+        "code": "NO_VERIFIED_TEMPLATE"
+      }
+    },
+    {
+      "id": "gv-6-webview",
+      "category": "website-only-webview",
+      "sequence": 6,
+      "release_id": "2026.12.05.2",
+      "data_revision": "2026.12.05.1",
+      "mode": "website-only",
+      "os_id": "android",
+      "browser_id": "webview",
+      "template_id": null,
+      "inputs": {
+        "engine_version": "159.0.8154.33"
+      },
+      "device": {
+        "device_id": "galaxy-s24",
+        "os_version": "17",
+        "build": "S921BXXSIEZJ1",
+        "ua_model": "SM-S921B"
+      },
+      "expected": {
+        "status": "ok",
+        "ua": "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.33 Mobile Safari/537.36"
+      },
+      "source": "contract-derived",
+      "derivation": "website-only-webview"
+    }
+  ]
+}

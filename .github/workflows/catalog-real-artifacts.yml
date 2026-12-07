@@ -92,3 +92,7 @@ jobs:
         env:
           NEXORA_REAL_CATALOG_DIR: ${{ runner.temp }}/real-catalog
         run: node --test src/entities/catalog/model/catalogRealArtifacts.test.ts
+      - name: Run the shared golden-vector corpus suite (Stage 2D.4)
+        env:
+          NEXORA_REAL_CATALOG_DIR: ${{ runner.temp }}/real-catalog
+        run: node --test src/entities/catalog/model/goldenVectors.test.ts

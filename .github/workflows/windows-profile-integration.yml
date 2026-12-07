@@ -734,6 +734,22 @@ jobs:
               Start-Sleep 2
             }
             Dump-Tree "uia-apply-$($rowLabel -replace '[^A-Za-z0-9]','_').txt"; Save-Shot 'fail-apply.png'
+            # Name the catalog field's actual UIA shape in the log:
+            # every element mentioning a browser, a platform, the
+            # catalog or an Apply/Selected button, with its type
+            # and vertical position.
+            $root2 = Get-Root
+            if ($root2) {
+              foreach ($el in (All-Elements $root2)) {
+                try {
+                  $n = $el.Current.Name
+                  if ($n -and $n -match '(?i)chrome|edge|opera|firefox|safari|yandex|windows|macos|catalog|apply|selected') {
+                    $r = $el.Current.BoundingRectangle
+                    Note "applydiag: [$($el.Current.ControlType.ProgrammaticName)] y=$([int]$r.Y) h=$([int]$r.Height) name=$n"
+                  }
+                } catch {}
+              }
+            }
             Fail "Apply button not found for catalog row: $rowLabel"
           }
           function Create-ProfileWithPick($name, $rowLabel) {

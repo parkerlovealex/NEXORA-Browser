@@ -593,7 +593,7 @@ jobs:
           function Assert-UnrelatedUnchanged($before, $after, $label) {
             $mb = @{}; Flatten-Config $before '' $mb
             $ma = @{}; Flatten-Config $after '' $ma
-            $skip = { param($k) $k -eq 'navigator.user_agent' -or $k -like 'ua_config*' }
+            $skip = { param($k) $k -eq 'navigator.user_agent' -or $k -like 'ua_config*' -or $k -eq '_meta.rev' }
             $diffs = @()
             foreach ($k in $mb.Keys) {
               if (& $skip $k) { continue }

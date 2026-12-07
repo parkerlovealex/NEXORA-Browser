@@ -21,6 +21,22 @@
 //! descriptor is consumed it is first validated strictly — the whole
 //! string must be a dotted numeric version, the TypeScript catalog rule.
 //!
+//! Stage 2C (v2.3.0): the derivation is parameterized over catalog
+//! DATA. The bundled functions below keep the pinned embedded
+//! snapshot; `check_catalog_from` and its generation counterparts
+//! derive from a caller-supplied snapshot instead — the app
+//! supplies the ACTIVE verified snapshot it resolved and verified
+//! from its catalog store (signature, artifact hashes, cross-file
+//! agreement, dataset checksum), so a selection recorded against a
+//! downloaded release re-derives against that release's own data.
+//! On a unified snapshot the desktop derivation is the unified
+//! engine's (see `unified.rs`), including the Stage 2C
+//! materialization pairing resolution; Android and application
+//! templates derive from the same snapshot's device and template
+//! records. A selection naming any other release than the data's
+//! is stale and fails, exactly as the TypeScript generator's
+//! release check fails against the active facade.
+//!
 //! Write-boundary policy (the manual-override safeguard):
 //! - a profile with no catalog selection is untouched by this module;
 //! - a normal selection: the stored effective UA must equal the
@@ -129,6 +145,33 @@ fn load_snapshot() -> Result<Snapshot, String> {
         desktop: desktop.clone(),
         devices: devices.clone(),
         ua_templates: ua_templates.clone(),
+    })
+}
+
+/// One catalog snapshot's derivation data (Stage 2C): the release
+/// identity plus the parsed artifact payloads the generator reads.
+/// The bundled snapshot converts into this shape with `unified`
+/// None (the bundled release predates the unified dataset); a
+/// downloaded snapshot supplies its unified dataset root
+/// ({dataset, sections}) when its manifest lists one.
+#[derive(Debug, Clone)]
+pub struct CatalogData {
+    pub release_id: String,
+    pub desktop: Value,
+    pub devices: Value,
+    pub ua_templates: Value,
+    pub unified: Option<Value>,
+}
+
+/// The pinned bundled snapshot as derivation data.
+pub fn bundled_data() -> Result<CatalogData, String> {
+    let snap = snapshot()?;
+    Ok(CatalogData {
+        release_id: CATALOG_RELEASE_ID.to_string(),
+        desktop: snap.desktop.clone(),
+        devices: snap.devices.clone(),
+        ua_templates: snap.ua_templates.clone(),
+        unified: None,
     })
 }
 
@@ -328,12 +371,12 @@ fn judge_compatibility(compat: Option<&Value>, engine_version: Option<&str>) -> 
     }
 }
 
-fn check_release(selection: &CatalogSelection) -> Result<(), String> {
-    if selection.catalog_release_id.as_deref() != Some(CATALOG_RELEASE_ID) {
+fn check_release(expected_release: &str, selection: &CatalogSelection) -> Result<(), String> {
+    if selection.catalog_release_id.as_deref() != Some(expected_release) {
         return Err(format!(
             "stale selection: it names catalog release {}, the bundled catalog is {}",
             selection.catalog_release_id.as_deref().unwrap_or("(none)"),
-            CATALOG_RELEASE_ID
+            expected_release
         ));
     }
     Ok(())
@@ -346,6 +389,47 @@ fn verdict_application(v: Verdict) -> Application {
     }
 }
 
+/// Desktop generation from a unified dataset (Stage 2C) — the
+/// mirror of generateDesktopUaUnified in the TypeScript generator:
+/// the (platform, browser) pair resolves to its one verified
+/// unified template, the selection's versions resolve through the
+/// template's recorded pairing, the unified engine assembles the
+/// UA, and applicability is judged from the record's own engine
+/// family under the H2 Chromium-major rule.
+fn generate_desktop_ua_unified(
+    unified: &Value,
+    platform: &str,
+    browser_id: &str,
+    browser_version: &str,
+    engine_version: Option<&str>,
+) -> Result<GeneratedUa, String> {
+    let template = crate::unified::resolve_unified_template(unified, platform, browser_id)?;
+    let inputs = crate::unified::resolve_materialization_inputs(unified, template, browser_version)?;
+    let template_id = template.get("id").and_then(Value::as_str).unwrap_or("");
+    let ua = crate::unified::generate_unified_ua(unified, template_id, &inputs)?;
+    let family = template.get("engine_family").and_then(Value::as_str).unwrap_or("undefined");
+    match family {
+        "gecko" | "webkit" => Ok(GeneratedUa { ua, application: Application::NotApplicable }),
+        "blink" => {
+            if let Some(token_major) = chromium_token_major(&ua) {
+                let installed = major_of(engine_version).ok_or_else(|| {
+                    "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied"
+                        .to_string()
+                })?;
+                if token_major != installed {
+                    return Err(format!(
+                        "engine major mismatch: the template's Chromium major is {token_major}, the installed engine is {installed}"
+                    ));
+                }
+            }
+            Ok(GeneratedUa { ua, application: Application::Eligible })
+        }
+        _ => Err(format!(
+            "the unified catalog records an unrecognised engine family \"{family}\" for template \"{template_id}\""
+        )),
+    }
+}
+
 /// Re-derive the UA for a browser selection — the Rust mirror of the
 /// TypeScript generator's generateBrowserUa (desktop + Android; iOS
 /// remains rejected until its generation is separately authorized).
@@ -353,8 +437,20 @@ pub fn generate_browser_ua(
     selection: &CatalogSelection,
     engine_version: Option<&str>,
 ) -> Result<GeneratedUa, String> {
-    let snap = snapshot()?;
-    check_release(selection)?;
+    generate_browser_ua_from(&bundled_data()?, selection, engine_version)
+}
+
+/// generate_browser_ua against caller-supplied snapshot data
+/// (Stage 2C): the same derivation, with the release check and
+/// every artifact read bound to `data` — and, when the data
+/// carries a unified dataset, the desktop path served by the
+/// unified engine from that dataset.
+pub fn generate_browser_ua_from(
+    data: &CatalogData,
+    selection: &CatalogSelection,
+    engine_version: Option<&str>,
+) -> Result<GeneratedUa, String> {
+    check_release(&data.release_id, selection)?;
     if selection.template_id.is_some() {
         return Err("this selection names an application template; use generate_app_ua".to_string());
     }
@@ -369,7 +465,10 @@ pub fn generate_browser_ua(
     }
 
     if platform == "windows" || platform == "macos" {
-        let browser = snap
+        if let Some(unified) = &data.unified {
+            return generate_desktop_ua_unified(unified, platform, browser_id, browser_version, engine_version);
+        }
+        let browser = data
             .desktop
             .get("platforms")
             .and_then(|p| p.get(platform))
@@ -415,7 +514,7 @@ pub fn generate_browser_ua(
     }
 
     if platform == "android" {
-        let device = snap
+        let device = data
             .devices
             .get("android")
             .and_then(Value::as_array)
@@ -461,7 +560,7 @@ pub fn generate_browser_ua(
             "opera" => "operaAndroid",
             _ => return Err(format!("\"{browser_id}\" is not a catalog browser for Android")),
         };
-        let meta = snap.devices.get("meta");
+        let meta = data.devices.get("meta");
         let versions = meta
             .and_then(|m| m.get("browserVersions"))
             .and_then(|b| b.get(list_key))
@@ -529,8 +628,17 @@ pub fn generate_app_ua(
     selection: &CatalogSelection,
     engine_version: Option<&str>,
 ) -> Result<GeneratedUa, String> {
-    let snap = snapshot()?;
-    check_release(selection)?;
+    generate_app_ua_from(&bundled_data()?, selection, engine_version)
+}
+
+/// generate_app_ua against caller-supplied snapshot data
+/// (Stage 2C).
+pub fn generate_app_ua_from(
+    data: &CatalogData,
+    selection: &CatalogSelection,
+    engine_version: Option<&str>,
+) -> Result<GeneratedUa, String> {
+    check_release(&data.release_id, selection)?;
     let template_id = selection
         .template_id
         .as_deref()
@@ -541,7 +649,7 @@ pub fn generate_app_ua(
                 .to_string(),
         );
     }
-    let record = snap
+    let record = data
         .ua_templates
         .get("records")
         .and_then(Value::as_array)
@@ -601,7 +709,7 @@ pub fn generate_app_ua(
             .and_then(Value::as_str)
             .filter(|p| !p.is_empty())
             .ok_or_else(|| format!("template \"{template_id}\" slot {{{name}}} has no catalog source"))?;
-        let mut value: Option<&Value> = Some(&snap.devices);
+        let mut value: Option<&Value> = Some(&data.devices);
         for part in path.split('.') {
             value = value.and_then(|v| v.get(part));
         }
@@ -629,6 +737,19 @@ pub fn generate_app_ua(
 /// says no catalog comparison applies. Err with a diagnostic otherwise —
 /// the caller fails the write closed.
 pub fn check_catalog(
+    stored_user_agent: &str,
+    ua_config: &Value,
+    engine_version: Option<&str>,
+) -> Result<(), String> {
+    check_catalog_from(&bundled_data()?, stored_user_agent, ua_config, engine_version)
+}
+
+/// The write-boundary catalog check against caller-supplied
+/// snapshot data (Stage 2C): identical policy to check_catalog,
+/// with re-derivation bound to `data` — the active verified
+/// snapshot the app resolved from its catalog store.
+pub fn check_catalog_from(
+    data: &CatalogData,
     stored_user_agent: &str,
     ua_config: &Value,
     engine_version: Option<&str>,
@@ -663,9 +784,9 @@ pub fn check_catalog(
         stored_user_agent
     };
     let derived = if selection.template_id.is_some() {
-        generate_app_ua(&selection, engine_version)?
+        generate_app_ua_from(data, &selection, engine_version)?
     } else {
-        generate_browser_ua(&selection, engine_version)?
+        generate_browser_ua_from(data, &selection, engine_version)?
     };
     if derived.ua != target {
         return Err(

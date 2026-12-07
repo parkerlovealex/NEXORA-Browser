@@ -18,6 +18,7 @@ use serde_json::Value;
 
 pub mod catalog;
 pub mod classifier;
+pub mod unified;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

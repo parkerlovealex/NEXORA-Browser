@@ -6,7 +6,7 @@ import { SelectField, optionsOf } from "../../../../shared/ui/SelectField";
 import { CPU_OPTIONS, MEMORY_OPTIONS, REFRESH_RATE_OPTIONS } from "../../../../shared/constants";
 import { useT } from "../../../../shared/i18n";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
-import { useBundledCatalog } from "../../../../entities/catalog/model/catalogStore";
+import { useCatalogRead } from "../../../../entities/catalog/model/catalogStore";
 import { CatalogUaField } from "./CatalogUaField";
 import { AndroidCatalogUaField } from "./AndroidCatalogUaField";
 import { AppTemplateUaField } from "./AppTemplateUaField";
@@ -33,7 +33,7 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
   const host = useHostHardware();
   const caps = useGpuCompat((s) => s.caps);
   const engineMajor = engineMajorFromVersion(caps?.engine_version);
-  const snapshot = useBundledCatalog();
+  const read = useCatalogRead();
   const engine = catalogEngineVersion(caps);
   // Manual UA override (Phase 4.3c.6): the first hand edit captures the UA
   // in effect before it as the baseline. Its provenance is the three-way
@@ -48,7 +48,7 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
   const baseSource: UaOverrideBaseSource = template
     ? "engine-default"
     : uaEditBaseSource({
-        snapshot,
+        read,
         engine,
         cfg: f.ua_config,
         currentUa: f.user_agent,
@@ -69,7 +69,7 @@ export function HardwareFields({ f, u, os, template }: FieldProps & { os?: strin
   // byte-match the captured baseline. The token-alignment restore below
   // serves every non-catalog baseline and is never used for catalog ones.
   const isCatalogBase = override && f.ua_config?.override_base?.source === "catalog";
-  const catalogClear = isCatalogBase ? catalogClearOverride(f.ua_config, snapshot, engine) : null;
+  const catalogClear = isCatalogBase ? catalogClearOverride(f.ua_config, read, engine) : null;
   const clearable =
     override && (isCatalogBase ? catalogClear?.ok === true : uaRestoredBaseline(f.ua_config, engineMajor) != null);
   const onClearOverride = () => {

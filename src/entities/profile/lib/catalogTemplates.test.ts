@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadCatalogSnapshot, type CatalogFiles, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import { catalogRead } from "../../catalog/model/catalogRead.ts";
 import { catalogEngineVersion } from "./catalogEngine.ts";
 import { verifyCatalogBaseline } from "./catalogPicker.ts";
 import {
@@ -42,7 +43,7 @@ function facebook(options: AppTemplateOption[]): AppTemplateOption {
 }
 
 test("enumeration: 12 records — 1 eligible, 11 not-applicable candidates, none rejected at engine 158", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   assert.equal(res.options.length, 12);
@@ -52,7 +53,7 @@ test("enumeration: 12 records — 1 eligible, 11 not-applicable candidates, none
 });
 
 test("eligible: the verified Facebook Android template generates its golden UA at engine 158", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const fb = facebook(res.options);
@@ -71,7 +72,7 @@ test("eligible: the verified Facebook Android template generates its golden UA a
 });
 
 test("candidates: never applicable, with the generator's own not-verified reason", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   for (const opt of res.options.filter((o) => o.status === "not-applicable")) {
@@ -83,7 +84,7 @@ test("candidates: never applicable, with the generator's own not-verified reason
 });
 
 test("rejected at engine 159: the template's literal Chrome 158 is never rewritten to fit", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine159);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine159);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const fb = facebook(res.options);
@@ -93,12 +94,12 @@ test("rejected at engine 159: the template's literal Chrome 158 is never rewritt
 });
 
 test("unknown engine: the enumeration fails closed", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engineUnknown);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engineUnknown);
   assert.equal(res.ok, false);
 });
 
 test("pick patch: exactly the application config and the Android platform mappings", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const patch = appTemplatePickPatch({ ua_config: null }, facebook(res.options));
@@ -113,7 +114,7 @@ test("pick patch: exactly the application config and the Android platform mappin
 });
 
 test("pick patch: provenance preserved, override base dropped, unparsed refused", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const fb = facebook(res.options);
@@ -133,7 +134,7 @@ test("pick patch: provenance preserved, override base dropped, unparsed refused"
 
 test("baseline: a stored template pick verifies; a tampered UA is superseded", async () => {
   const snapshot = await realSnapshot();
-  const res = appTemplateOptions(snapshot, engine158);
+  const res = appTemplateOptions(catalogRead(snapshot), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const fb = facebook(res.options);
@@ -141,17 +142,17 @@ test("baseline: a stored template pick verifies; a tampered UA is superseded", a
   assert.equal(patch.ok, true);
   if (!patch.ok) return;
   assert.equal(
-    verifyCatalogBaseline(snapshot, engine158, patch.ua_config, patch.user_agent).state,
+    verifyCatalogBaseline(catalogRead(snapshot), engine158, patch.ua_config, patch.user_agent).state,
     "verified",
   );
   assert.equal(
-    verifyCatalogBaseline(snapshot, engine158, patch.ua_config, "Mozilla/5.0 (tampered)").state,
+    verifyCatalogBaseline(catalogRead(snapshot), engine158, patch.ua_config, "Mozilla/5.0 (tampered)").state,
     "superseded",
   );
 });
 
 test("current identity: template, platform and release must all match", async () => {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const fb = facebook(res.options);

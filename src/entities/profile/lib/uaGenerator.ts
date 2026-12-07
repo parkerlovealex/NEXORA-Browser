@@ -1,9 +1,11 @@
-import type { CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import type { CatalogRead } from "../../catalog/model/catalogRead.ts";
 import type { UaSelection } from "../model/types.ts";
 
 /** Catalog UA generation core (Phase 5.4.2.1). Pure and deterministic: the
- *  validated bundled snapshot (Phase 5.4.1) and an existing UaSelection go
- *  in, a result comes out. No DOM, no Tauri, no fetching, no profile
+ *  CatalogRead facade over the active verified snapshot (v2.3.0 Stage 2A)
+ *  and an existing UaSelection go in, a result comes out. Every catalog
+ *  read below resolves through the facade, from the one snapshot it
+ *  wraps. No DOM, no Tauri, no fetching, no profile
  *  mutation, and no invented data — a missing catalog entry, engine version,
  *  or device build is an explicit failure, never a guess.
  *
@@ -125,19 +127,19 @@ function judgeCompatibility(compat: any, engineVersion: string | null | undefine
   return { error: "the catalog records an unrecognised engine family for this selection" };
 }
 
-function checkRelease(snapshot: CatalogSnapshot, selection: UaSelection): string | null {
-  if (selection.catalog_release_id !== snapshot.releaseId) {
-    return `stale selection: it names catalog release ${selection.catalog_release_id ?? "(none)"}, the bundled catalog is ${snapshot.releaseId}`;
+function checkRelease(read: CatalogRead, selection: UaSelection): string | null {
+  if (selection.catalog_release_id !== read.releaseId) {
+    return `stale selection: it names catalog release ${selection.catalog_release_id ?? "(none)"}, the bundled catalog is ${read.releaseId}`;
   }
   return null;
 }
 
 export function generateBrowserUa(
-  snapshot: CatalogSnapshot,
+  read: CatalogRead,
   selection: UaSelection,
   opts: UaGeneratorOptions = {},
 ): UaGenerationResult {
-  const releaseError = checkRelease(snapshot, selection);
+  const releaseError = checkRelease(read, selection);
   if (releaseError) return fail(releaseError);
   if (selection.template_id) {
     return fail("this selection names an application template; use generateVerifiedAppUa");
@@ -152,7 +154,7 @@ export function generateBrowserUa(
   }
 
   if (platform === "windows" || platform === "macos") {
-    const platformData = snapshot.desktop?.platforms?.[platform];
+    const platformData = read.desktopPlatform(platform);
     const browser = platformData?.browsers?.[browserId];
     if (!browser) return fail(`the catalog has no ${browserId} browser for ${platform}`);
     const record = Array.isArray(browser.versions)
@@ -184,9 +186,7 @@ export function generateBrowserUa(
   }
 
   if (platform === "android") {
-    const device = Array.isArray(snapshot.devices?.android)
-      ? snapshot.devices.android.find((d: any) => d.id === selection.device_id)
-      : null;
+    const device = read.androidDevice(selection.device_id);
     if (!device) return fail(`the catalog has no Android device "${selection.device_id ?? "(none)"}"`);
     const osVersion = Array.isArray(device.osVersions) ? latestVersion(device.osVersions.map(String)) : null;
     if (!osVersion) return fail(`device ${device.id} has no supported OS versions in the catalog`);
@@ -199,11 +199,11 @@ export function generateBrowserUa(
       { chrome: "chromeAndroid", firefox: "firefoxAndroid", edge: "edgeAndroid", opera: "operaAndroid" } as Record<string, string>
     )[browserId];
     if (!listKey) return fail(`"${browserId}" is not a catalog browser for Android`);
-    const versions = snapshot.devices?.meta?.browserVersions?.[listKey];
+    const versions = read.browserVersionList(listKey);
     if (!Array.isArray(versions) || !versions.includes(browserVersion)) {
       return fail(`the catalog has no ${browserId} version ${browserVersion} for Android`);
     }
-    const compat = snapshot.devices?.meta?.browserVersionCompatibility?.[listKey]?.[browserVersion];
+    const compat = read.browserVersionCompatibility(listKey, browserVersion);
     if (!compat) return fail(`the catalog records no compatibility entry for ${browserId} ${browserVersion} on Android`);
     const head = `Mozilla/5.0 (Linux; Android ${osVersion}; ${model} Build/${build}) AppleWebKit/537.36 (KHTML, like Gecko) `;
     let ua: string;
@@ -235,19 +235,17 @@ export function generateBrowserUa(
  *  be resolved fails the generation. Literal template content — including
  *  its Android and Chrome tokens — is never altered. */
 export function generateVerifiedAppUa(
-  snapshot: CatalogSnapshot,
+  read: CatalogRead,
   selection: UaSelection,
   opts: UaGeneratorOptions = {},
 ): UaGenerationResult {
-  const releaseError = checkRelease(snapshot, selection);
+  const releaseError = checkRelease(read, selection);
   if (releaseError) return fail(releaseError);
   if (!selection.template_id) return fail("this selection does not name an application template");
   if (selection.browser_id != null || selection.browser_version != null) {
     return fail("a mixed selection: an application template selection must not name a browser or browser version");
   }
-  const record = Array.isArray(snapshot.uaTemplates?.records)
-    ? snapshot.uaTemplates.records.find((r: any) => r.id === selection.template_id)
-    : null;
+  const record = read.uaTemplateRecord(selection.template_id);
   if (!record) return fail(`the catalog has no template "${selection.template_id}"`);
   if (record.status !== "verified") {
     return fail(`template "${record.id}" is not verified (status: ${record.status}); candidate templates are never generated`);
@@ -268,10 +266,7 @@ export function generateVerifiedAppUa(
     if (typeof path !== "string" || path === "") {
       return fail(`template "${record.id}" slot {${name}} has no catalog source`);
     }
-    let value: any = snapshot.devices;
-    for (const part of path.split(".")) {
-      value = value?.[part];
-    }
+    const value: unknown = read.deviceSlotValue(path);
     if (typeof value !== "string" || value === "") {
       return fail(`template "${record.id}" slot {${name}} cannot be resolved from the catalog (${path})`);
     }

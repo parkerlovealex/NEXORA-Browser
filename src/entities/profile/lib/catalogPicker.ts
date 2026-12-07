@@ -1,4 +1,4 @@
-import type { CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import type { CatalogRead } from "../../catalog/model/catalogRead.ts";
 import type { UaConfig, UaOverrideBaseSource, UaSelection } from "../model/types.ts";
 import type { CatalogEngineResult } from "./catalogEngine.ts";
 import { platformFieldsForOs } from "./platformFields.ts";
@@ -6,7 +6,7 @@ import { generateBrowserUa, generateVerifiedAppUa, type UaGenerationResult } fro
 import { normalizeOs } from "./uaConsistency.ts";
 
 /** Catalog picker model (Phase 5.4.3.1). Pure and leaf-local: a validated
- *  bundled snapshot and the catalog engine descriptor go in; the desktop
+ *  CatalogRead facade (v2.3.0 Stage 2A) and the catalog engine descriptor go in; the desktop
  *  options and the form patch for a chosen option come out. No UI, no
  *  profile writes, no fetching.
  *
@@ -64,20 +64,20 @@ function optionFromGeneration(selection: UaSelection, res: UaGenerationResult): 
 }
 
 export function desktopCatalogOptions(
-  snapshot: CatalogSnapshot,
+  read: CatalogRead,
   engine: CatalogEngineResult,
 ): CatalogOptionsResult {
   if (!engine.ok) return { ok: false, error: engine.error };
   const options: CatalogOption[] = [];
   for (const platform of ["windows", "macos"] as const) {
-    const browsers = snapshot.desktop?.platforms?.[platform]?.browsers ?? {};
+    const browsers = read.desktopBrowsers(platform);
     for (const [browserId, browser] of Object.entries<any>(browsers)) {
       const versions = Array.isArray(browser?.versions) ? browser.versions : [];
       for (const record of versions) {
         const browserVersion = record?.uaVersion;
         if (typeof browserVersion !== "string" || browserVersion === "") continue;
         const selection: UaSelection = {
-          catalog_release_id: snapshot.releaseId,
+          catalog_release_id: read.releaseId,
           platform,
           device_id: null,
           browser_id: browserId,
@@ -85,7 +85,7 @@ export function desktopCatalogOptions(
           template_id: null,
         };
         options.push(
-          optionFromGeneration(selection, generateBrowserUa(snapshot, selection, { engineVersion: engine.engineVersion })),
+          optionFromGeneration(selection, generateBrowserUa(read, selection, { engineVersion: engine.engineVersion })),
         );
       }
     }
@@ -118,21 +118,21 @@ const ANDROID_BROWSER_LISTS: Record<string, string> = {
  *  enumeration. An unknown engine fails the whole enumeration closed,
  *  exactly as on desktop. */
 export function androidCatalogOptions(
-  snapshot: CatalogSnapshot,
+  read: CatalogRead,
   engine: CatalogEngineResult,
 ): AndroidCatalogOptionsResult {
   if (!engine.ok) return { ok: false, error: engine.error };
-  const devices = Array.isArray(snapshot.devices?.android) ? snapshot.devices.android : [];
-  const lists = snapshot.devices?.meta?.browserVersions ?? {};
+  const devices = read.androidDevices();
   return {
     ok: true,
     devices: devices.map((device: any) => {
       const options: CatalogOption[] = [];
       for (const [browserId, listKey] of Object.entries(ANDROID_BROWSER_LISTS)) {
-        const versions = Array.isArray(lists[listKey]) ? lists[listKey] : [];
+        const list = read.browserVersionList(listKey);
+        const versions = Array.isArray(list) ? list : [];
         for (const browserVersion of versions) {
           const selection: UaSelection = {
-            catalog_release_id: snapshot.releaseId,
+            catalog_release_id: read.releaseId,
             platform: "android",
             device_id: device.id,
             browser_id: browserId,
@@ -140,7 +140,7 @@ export function androidCatalogOptions(
             template_id: null,
           };
           options.push(
-            optionFromGeneration(selection, generateBrowserUa(snapshot, selection, { engineVersion: engine.engineVersion })),
+            optionFromGeneration(selection, generateBrowserUa(read, selection, { engineVersion: engine.engineVersion })),
           );
         }
       }
@@ -206,15 +206,15 @@ export function catalogPickPatch(
  *  browser path, or the verified-template path for application
  *  selections. The single regeneration route for provenance and Clear. */
 export function regenerateSelection(
-  snapshot: CatalogSnapshot,
+  read: CatalogRead,
   selection: UaSelection,
   engine: CatalogEngineResult,
 ): UaGenerationResult {
   if (!engine.ok) return { ok: false, error: engine.error };
   const opts = { engineVersion: engine.engineVersion };
   return selection.template_id
-    ? generateVerifiedAppUa(snapshot, selection, opts)
-    : generateBrowserUa(snapshot, selection, opts);
+    ? generateVerifiedAppUa(read, selection, opts)
+    : generateBrowserUa(read, selection, opts);
 }
 
 export type CatalogBaselineVerification =
@@ -234,16 +234,16 @@ export type CatalogBaselineVerification =
  *    unavailable (including still loading), engine unknown, stale
  *    release, or generator rejection. */
 export function verifyCatalogBaseline(
-  snapshot: CatalogSnapshot | null,
+  read: CatalogRead | null,
   engine: CatalogEngineResult,
   cfg: UaConfig | null,
   currentUa: string,
 ): CatalogBaselineVerification {
   const selected = cfg?.selected;
   if (!selected) return { state: "no-selection" };
-  if (!snapshot) return { state: "unverifiable", error: "the bundled catalog is unavailable" };
+  if (!read) return { state: "unverifiable", error: "the bundled catalog is unavailable" };
   if (!engine.ok) return { state: "unverifiable", error: engine.error };
-  const res = regenerateSelection(snapshot, selected, engine);
+  const res = regenerateSelection(read, selected, engine);
   if (!res.ok) return { state: "unverifiable", error: res.error };
   return res.ua === currentUa ? { state: "verified" } : { state: "superseded" };
 }
@@ -264,14 +264,14 @@ export function verifyCatalogBaseline(
  *    donor/stored, whose generic token-alignment Clear would grant
  *    restoration privileges verification never established. */
 export function uaEditBaseSource(input: {
-  snapshot: CatalogSnapshot | null;
+  read: CatalogRead | null;
   engine: CatalogEngineResult;
   cfg: UaConfig | null;
   currentUa: string;
   donorBound: boolean;
   existingProfile: boolean;
 }): UaOverrideBaseSource {
-  const v = verifyCatalogBaseline(input.snapshot, input.engine, input.cfg, input.currentUa);
+  const v = verifyCatalogBaseline(input.read, input.engine, input.cfg, input.currentUa);
   if (v.state === "verified" || v.state === "unverifiable") return "catalog";
   if (input.donorBound) return "donor";
   if (input.existingProfile) return "stored";
@@ -291,7 +291,7 @@ export type CatalogClearResult =
  *  selection itself remains intact. */
 export function catalogClearOverride(
   cfg: UaConfig | null,
-  snapshot: CatalogSnapshot | null,
+  read: CatalogRead | null,
   engine: CatalogEngineResult,
 ): CatalogClearResult {
   const base = cfg?.override_base;
@@ -301,10 +301,10 @@ export function catalogClearOverride(
   if (!cfg.selected) {
     return { ok: false, error: "the catalog selection is missing, so the baseline cannot be re-derived" };
   }
-  if (!snapshot) {
+  if (!read) {
     return { ok: false, error: "the bundled catalog is unavailable, so the baseline cannot be re-derived" };
   }
-  const res = regenerateSelection(snapshot, cfg.selected, engine);
+  const res = regenerateSelection(read, cfg.selected, engine);
   if (!res.ok) return { ok: false, error: res.error };
   if (res.application !== "eligible") {
     return { ok: false, error: res.reason ?? "the regenerated selection is not eligible for a live runtime" };

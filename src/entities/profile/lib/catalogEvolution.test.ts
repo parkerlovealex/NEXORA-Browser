@@ -13,6 +13,7 @@ import {
   type CatalogStepOffer,
 } from "../../catalog/model/catalogStaging.ts";
 import { loadCatalogSnapshot, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import { catalogRead } from "../../catalog/model/catalogRead.ts";
 import { catalogEngineVersion } from "./catalogEngine.ts";
 import {
   androidCatalogOptions,
@@ -375,7 +376,7 @@ const reopenAndResave = (f: Fixture): string => {
 };
 
 function pickDesktop(snapshot: CatalogSnapshot, version: string): CatalogOption {
-  const res = desktopCatalogOptions(snapshot, engine158);
+  const res = desktopCatalogOptions(catalogRead(snapshot), engine158);
   assert.ok(res.ok);
   const hit = res.options.find(
     (o) => o.platform === "windows" && o.browserId === "chrome" && o.browserVersion === version,
@@ -384,7 +385,7 @@ function pickDesktop(snapshot: CatalogSnapshot, version: string): CatalogOption 
   return hit;
 }
 function pickAndroid(snapshot: CatalogSnapshot, deviceId: string): CatalogOption {
-  const res = androidCatalogOptions(snapshot, engine158);
+  const res = androidCatalogOptions(catalogRead(snapshot), engine158);
   assert.ok(res.ok);
   const device = res.devices.find((d) => d.deviceId === deviceId);
   assert.ok(device, `${deviceId} is enumerated`);
@@ -403,7 +404,7 @@ function fixtures(): Promise<Record<string, Fixture>> {
     assert.ok(s24.ok);
     const a55 = catalogPickPatch({ ua_config: null }, pickAndroid(snapN, REMOVED_DEVICE));
     assert.ok(a55.ok);
-    const tplRes = appTemplateOptions(snapN, engine158);
+    const tplRes = appTemplateOptions(catalogRead(snapN), engine158);
     assert.ok(tplRes.ok);
     const fb = tplRes.options.find((o) => o.templateId === "facebook-android-fb4a-observed-2026-v1");
     assert.ok(fb && fb.status === "eligible");
@@ -447,7 +448,7 @@ test("P2: the Galaxy S24 profile under N+1 — unverifiable (stale release) unti
   const f = await fixtures();
   // GPT's Option-1 ruling: a selection from another release classifies
   // unverifiable — guarded, not damaged. The device remains offered.
-  const verdict = verifyCatalogBaseline(snapN1, engine158, f.s24.ua_config, f.s24.user_agent);
+  const verdict = verifyCatalogBaseline(catalogRead(snapN1), engine158, f.s24.ua_config, f.s24.user_agent);
   assert.equal(verdict.state, "unverifiable", JSON.stringify(verdict));
   if (verdict.state === "unverifiable") assert.match(verdict.error, /stale selection/);
   const opt = pickAndroid(snapN1, "galaxy-s24");
@@ -457,14 +458,14 @@ test("P2: the Galaxy S24 profile under N+1 — unverifiable (stale release) unti
   assert.equal(reapplied.user_agent, f.s24.user_agent); // same UA, byte for byte
   assert.equal(reapplied.ua_config.selected?.catalog_release_id, N1_ID); // release refreshed
   // Explicit re-apply is the ONLY migration action — and it verifies.
-  const after = verifyCatalogBaseline(snapN1, engine158, reapplied.ua_config, reapplied.user_agent);
+  const after = verifyCatalogBaseline(catalogRead(snapN1), engine158, reapplied.ua_config, reapplied.user_agent);
   assert.equal(after.state, "verified", JSON.stringify(after));
 });
 
 test("P3a: desktop Chrome 158 under N+1 — unverifiable (stale release), 159 offered, re-apply verifies", async () => {
   const { snapN1 } = await world();
   const f = await fixtures();
-  const verdict = verifyCatalogBaseline(snapN1, engine158, f.desktop.ua_config, f.desktop.user_agent);
+  const verdict = verifyCatalogBaseline(catalogRead(snapN1), engine158, f.desktop.ua_config, f.desktop.user_agent);
   assert.equal(verdict.state, "unverifiable", JSON.stringify(verdict));
   if (verdict.state === "unverifiable") assert.match(verdict.error, /stale selection/);
   const opt158 = pickDesktop(snapN1, "158.0.0.0");
@@ -475,7 +476,7 @@ test("P3a: desktop Chrome 158 under N+1 — unverifiable (stale release), 159 of
   assert.ok(reapplied.ok);
   assert.equal(reapplied.user_agent, f.desktop.user_agent);
   assert.equal(reapplied.ua_config.selected?.catalog_release_id, N1_ID);
-  const after = verifyCatalogBaseline(snapN1, engine158, reapplied.ua_config, reapplied.user_agent);
+  const after = verifyCatalogBaseline(catalogRead(snapN1), engine158, reapplied.ua_config, reapplied.user_agent);
   assert.equal(after.state, "verified", JSON.stringify(after));
 });
 
@@ -483,11 +484,11 @@ test("P3b: the Facebook template profile under N+1 — unverifiable (stale), sto
   const { snapN1 } = await world();
   const f = await fixtures();
   assert.match(f.fb.user_agent, /FBAV\/588\.0\.0\.42\.55/);
-  const verdict = verifyCatalogBaseline(snapN1, engine158, f.fb.ua_config, f.fb.user_agent);
+  const verdict = verifyCatalogBaseline(catalogRead(snapN1), engine158, f.fb.ua_config, f.fb.user_agent);
   assert.equal(verdict.state, "unverifiable", JSON.stringify(verdict));
   if (verdict.state === "unverifiable") assert.match(verdict.error, /stale selection/);
   // The newer template is offered, carrying the advanced app version…
-  const res = appTemplateOptions(snapN1, engine158);
+  const res = appTemplateOptions(catalogRead(snapN1), engine158);
   assert.ok(res.ok);
   const fbNext = res.options.find((o) => o.templateId === "facebook-android-fb4a-observed-2026-v1");
   assert.ok(fbNext && fbNext.status === "eligible");
@@ -500,27 +501,27 @@ test("P3b: the Facebook template profile under N+1 — unverifiable (stale), sto
   const reapplied = appTemplatePickPatch({ ua_config: f.fb.ua_config }, fbNext);
   assert.ok(reapplied.ok);
   assert.match(reapplied.user_agent, /FBAV\/590\.0\.0\.38\.71/);
-  const after = verifyCatalogBaseline(snapN1, engine158, reapplied.ua_config, reapplied.user_agent);
+  const after = verifyCatalogBaseline(catalogRead(snapN1), engine158, reapplied.ua_config, reapplied.user_agent);
   assert.equal(after.state, "verified", JSON.stringify(after));
 });
 
 test("P4: under N+2 the removed device is gone from the picker, its profile is unverifiable — and intact", async () => {
   const { snapN2 } = await world();
   const f = await fixtures();
-  const res = androidCatalogOptions(snapN2, engine158);
+  const res = androidCatalogOptions(catalogRead(snapN2), engine158);
   assert.ok(res.ok);
   assert.equal(res.devices.some((d) => d.deviceId === REMOVED_DEVICE), false);
-  const verdict = verifyCatalogBaseline(snapN2, engine158, f.a55.ua_config, f.a55.user_agent);
+  const verdict = verifyCatalogBaseline(catalogRead(snapN2), engine158, f.a55.ua_config, f.a55.user_agent);
   assert.equal(verdict.state, "unverifiable", JSON.stringify(verdict));
   // The stored profile was not re-derived onto any other device.
   assert.equal(f.a55.ua_config.selected?.device_id, REMOVED_DEVICE);
   assert.equal(reopenAndResave(f.a55), storedForm(f.a55));
   // The other declared removals are real in the resolved snapshot too.
-  const desk = desktopCatalogOptions(snapN2, engine158);
+  const desk = desktopCatalogOptions(catalogRead(snapN2), engine158);
   assert.ok(desk.ok);
   assert.equal(desk.options.some((o) => o.browserVersion === "154.0.0.0"), false);
   assert.equal(desk.options.some((o) => o.browserVersion === "158.0.0.0"), true);
-  const tpl = appTemplateOptions(snapN2, engine158);
+  const tpl = appTemplateOptions(catalogRead(snapN2), engine158);
   assert.ok(tpl.ok);
   assert.equal(tpl.options.some((o) => o.templateId === REMOVED_TEMPLATE), false);
 });
@@ -591,12 +592,12 @@ test("P8: rollback from N+2 to N+1 restores the removed device's validity; store
   // (stale release) until the user explicitly re-applies it — then it
   // verifies, with the same UA the profile always held.
   const opt = pickAndroid(snap, REMOVED_DEVICE);
-  const verdict = verifyCatalogBaseline(snap, engine158, f.a55.ua_config, f.a55.user_agent);
+  const verdict = verifyCatalogBaseline(catalogRead(snap), engine158, f.a55.ua_config, f.a55.user_agent);
   assert.equal(verdict.state, "unverifiable", JSON.stringify(verdict));
   const reapplied = catalogPickPatch({ ua_config: f.a55.ua_config }, opt);
   assert.ok(reapplied.ok);
   assert.equal(reapplied.user_agent, f.a55.user_agent);
-  const after = verifyCatalogBaseline(snap, engine158, reapplied.ua_config, reapplied.user_agent);
+  const after = verifyCatalogBaseline(catalogRead(snap), engine158, reapplied.ua_config, reapplied.user_agent);
   assert.equal(after.state, "verified", JSON.stringify(after));
   assert.equal(reopenAndResave(f.a55), storedForm(f.a55));
 });

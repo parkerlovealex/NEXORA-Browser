@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadCatalogSnapshot, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import { catalogRead } from "../../catalog/model/catalogRead.ts";
 import { generateBrowserUa, generateVerifiedAppUa } from "./uaGenerator.ts";
 import type { UaSelection } from "../model/types.ts";
 
@@ -49,8 +50,8 @@ for (const fixture of fixtureFile.fixtures) {
     const snapshot = await loadSnapshot();
     const res =
       fixture.kind === "browser"
-        ? generateBrowserUa(snapshot, fixture.selection, { engineVersion: fixture.engineVersion })
-        : generateVerifiedAppUa(snapshot, fixture.selection, { engineVersion: fixture.engineVersion });
+        ? generateBrowserUa(catalogRead(snapshot), fixture.selection, { engineVersion: fixture.engineVersion })
+        : generateVerifiedAppUa(catalogRead(snapshot), fixture.selection, { engineVersion: fixture.engineVersion });
     if (fixture.expected.outcome === "rejected") {
       assert.equal(res.ok, false, `expected rejection, got ${JSON.stringify(res)}`);
       if (!res.ok) assert.ok(res.error.includes(fixture.expected.errorIncludes), `error "${res.error}" should mention "${fixture.expected.errorIncludes}"`);
@@ -74,21 +75,21 @@ const baseSelection: UaSelection = {
 
 test("a stale catalog release id is rejected", async () => {
   const snapshot = await loadSnapshot();
-  const res = generateBrowserUa(snapshot, { ...baseSelection, catalog_release_id: "2026.11.28.2" }, { engineVersion: "158.0.0.0" });
+  const res = generateBrowserUa(catalogRead(snapshot), { ...baseSelection, catalog_release_id: "2026.11.28.2" }, { engineVersion: "158.0.0.0" });
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /stale selection/);
 });
 
 test("an unknown desktop browser version is rejected", async () => {
   const snapshot = await loadSnapshot();
-  const res = generateBrowserUa(snapshot, { ...baseSelection, browser_version: "999.0.0.0" }, { engineVersion: "158.0.0.0" });
+  const res = generateBrowserUa(catalogRead(snapshot), { ...baseSelection, browser_version: "999.0.0.0" }, { engineVersion: "158.0.0.0" });
   assert.equal(res.ok, false);
 });
 
 test("an unknown Android device is rejected", async () => {
   const snapshot = await loadSnapshot();
   const res = generateBrowserUa(
-    snapshot,
+    catalogRead(snapshot),
     { ...baseSelection, platform: "android", device_id: "no-such-device", browser_version: "159.0.8154.33" },
     { engineVersion: "159.0.8154.33" },
   );
@@ -97,7 +98,7 @@ test("an unknown Android device is rejected", async () => {
 
 test("a Chromium selection with an unknown engine is rejected, never substituted", async () => {
   const snapshot = await loadSnapshot();
-  const res = generateBrowserUa(snapshot, baseSelection, { engineVersion: null });
+  const res = generateBrowserUa(catalogRead(snapshot), baseSelection, { engineVersion: null });
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /engine unknown/);
 });
@@ -110,7 +111,7 @@ test("an Android device whose latest OS version has no catalog build is rejected
   s24.buildsRecent = (s24.buildsRecent ?? []).filter((x: any) => String(x.version) !== "17");
   const mutated = { ...snapshot, devices };
   const res = generateBrowserUa(
-    mutated,
+    catalogRead(mutated),
     { ...baseSelection, platform: "android", device_id: "galaxy-s24", browser_version: "159.0.8154.33" },
     { engineVersion: "159.0.8154.33" },
   );
@@ -121,7 +122,7 @@ test("an Android device whose latest OS version has no catalog build is rejected
 test("unknown compatibility surfaces the catalog's own reason", async () => {
   const snapshot = await loadSnapshot();
   const res = generateBrowserUa(
-    snapshot,
+    catalogRead(snapshot),
     { ...baseSelection, platform: "android", device_id: "galaxy-s24", browser_id: "edge", browser_version: "158.0.4370.33" },
     { engineVersion: "159.0.0.0" },
   );
@@ -140,13 +141,13 @@ test("the browser and app entry points reject each other's selections", async ()
     browser_version: null,
     template_id: "facebook-android-fb4a-observed-2026-v1",
   };
-  assert.equal(generateBrowserUa(snapshot, appSelection).ok, false);
-  assert.equal(generateVerifiedAppUa(snapshot, baseSelection).ok, false);
+  assert.equal(generateBrowserUa(catalogRead(snapshot), appSelection).ok, false);
+  assert.equal(generateVerifiedAppUa(catalogRead(snapshot), baseSelection).ok, false);
 });
 
 test("an unknown template id is rejected", async () => {
   const snapshot = await loadSnapshot();
-  const res = generateVerifiedAppUa(snapshot, {
+  const res = generateVerifiedAppUa(catalogRead(snapshot), {
     ...baseSelection,
     platform: "android",
     browser_id: null,
@@ -159,7 +160,7 @@ test("an unknown template id is rejected", async () => {
 test("the verified Facebook template keeps its literal tokens when the engine matches", async () => {
   const snapshot = await loadSnapshot();
   const res = generateVerifiedAppUa(
-    snapshot,
+    catalogRead(snapshot),
     {
       ...baseSelection,
       platform: "android",
@@ -180,7 +181,7 @@ test("the verified Facebook template keeps its literal tokens when the engine ma
 test("an application selection claiming the wrong platform is rejected", async () => {
   const snapshot = await loadSnapshot();
   const res = generateVerifiedAppUa(
-    snapshot,
+    catalogRead(snapshot),
     {
       ...baseSelection,
       platform: "ios",
@@ -197,7 +198,7 @@ test("an application selection claiming the wrong platform is rejected", async (
 test("a mixed browser/application selection is rejected", async () => {
   const snapshot = await loadSnapshot();
   const res = generateVerifiedAppUa(
-    snapshot,
+    catalogRead(snapshot),
     {
       ...baseSelection,
       platform: "android",

@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadCatalogSnapshot, type CatalogFiles, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import { catalogRead } from "../../catalog/model/catalogRead.ts";
 import { catalogEngineVersion } from "./catalogEngine.ts";
 import {
   appTemplateOptionIsCurrent, appTemplateOptions, appTemplatePickPatch, type AppTemplateOption,
@@ -164,7 +165,7 @@ function applyAndStore(option: AppTemplateOption): { patch: any; form: any; stor
 }
 
 async function facebookOption(): Promise<AppTemplateOption> {
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) throw new Error("enumeration failed");
   const hit = res.options.find((o) => o.templateId === VERIFIED_ID);
@@ -207,17 +208,17 @@ test("A1: every candidate is refused by the authoritative generator, addressed d
   for (const record of candidateRecords(snapshot)) {
     const id = String(record.id);
     const selection = selectionFor(snapshot, record);
-    const direct = generateVerifiedAppUa(snapshot, selection, { engineVersion: "158.0.8127.36" });
+    const direct = generateVerifiedAppUa(catalogRead(snapshot), selection, { engineVersion: "158.0.8127.36" });
     assert.equal(direct.ok, false, `${id}: a candidate must never generate`);
     if (!direct.ok) assert.equal(direct.error, notVerifiedError(id), `${id}: the refusal is the not-verified rule itself`);
     // The status gate precedes the engine gate: an unknown engine
     // cannot soften the refusal into a different outcome.
-    const noEngine = generateVerifiedAppUa(snapshot, selection, { engineVersion: null });
+    const noEngine = generateVerifiedAppUa(catalogRead(snapshot), selection, { engineVersion: null });
     assert.equal(noEngine.ok, false, `${id}: refused with an unknown engine too`);
     if (!noEngine.ok) assert.equal(noEngine.error, notVerifiedError(id));
     // The regeneration route (baseline verification and Clear) refuses
     // the same selection with the same error — no second path in.
-    const regen = regenerateSelection(snapshot, selection, engine158);
+    const regen = regenerateSelection(catalogRead(snapshot), selection, engine158);
     assert.equal(regen.ok, false, `${id}: regeneration refuses the candidate`);
     if (!regen.ok) assert.equal(regen.error, notVerifiedError(id));
   }
@@ -237,7 +238,7 @@ test("A2: a stored profile naming any candidate classifies unverifiable — neve
     // template text, derivation fails at the status gate, so the
     // classification is unverifiable (fail-closed), never verified.
     const ua = typeof record.template === "string" ? record.template : "";
-    const verdict = verifyCatalogBaseline(snapshot, engine158, cfg as any, ua);
+    const verdict = verifyCatalogBaseline(catalogRead(snapshot), engine158, cfg as any, ua);
     assert.equal(verdict.state, "unverifiable", `${id}: got ${verdict.state}`);
     if (verdict.state === "unverifiable") assert.equal(verdict.error, notVerifiedError(id));
   }
@@ -245,7 +246,7 @@ test("A2: a stored profile naming any candidate classifies unverifiable — neve
 
 test("A3: a candidate pick attempted through the full editor flow leaves no trace in the stored profile", async () => {
   const snapshot = await realSnapshot();
-  const res = appTemplateOptions(snapshot, engine158);
+  const res = appTemplateOptions(catalogRead(snapshot), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const candidates = res.options.filter((o) => o.status === "not-applicable");
@@ -305,14 +306,14 @@ test("B3: the materialized profile re-opens and verifies against its own catalog
   const { stored } = applyAndStore(fb);
   const cfg = parseUaConfig(stored.ua_config);
   assert.ok(cfg, "the stored config parses back");
-  assert.equal(verifyCatalogBaseline(snapshot, engine158, cfg, stored.navigator.user_agent).state, "verified");
+  assert.equal(verifyCatalogBaseline(catalogRead(snapshot), engine158, cfg, stored.navigator.user_agent).state, "verified");
   assert.equal(appTemplateOptionIsCurrent(cfg.selected, fb), true);
 });
 
 test("the materialization flow mutates neither the stored profile nor the library entry it was given", async () => {
   const fresh = loadFixture();
   applyAndStore(await facebookOption());
-  const res = appTemplateOptions(await realSnapshot(), engine158);
+  const res = appTemplateOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   for (const option of res.options.filter((o) => o.status === "not-applicable")) applyAndStore(option);

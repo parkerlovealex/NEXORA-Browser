@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadCatalogSnapshot, type CatalogFiles, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import { catalogRead } from "../../catalog/model/catalogRead.ts";
 import { catalogEngineVersion } from "./catalogEngine.ts";
 import { catalogPickPatch, desktopCatalogOptions, type CatalogOption } from "./catalogPicker.ts";
 
@@ -33,7 +34,7 @@ function find(options: CatalogOption[], platform: string, browserId: string, ver
 }
 
 test("eligible: Windows Chrome 158 at engine 158, with the golden UA", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const chrome = find(res.options, "windows", "chrome", "158.0.0.0");
@@ -46,7 +47,7 @@ test("eligible: Windows Chrome 158 at engine 158, with the golden UA", async () 
 });
 
 test("not-applicable: Firefox and Safari are generated but laboratory-only", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const firefox = find(res.options, "windows", "firefox", "161.0");
@@ -57,7 +58,7 @@ test("not-applicable: Firefox and Safari are generated but laboratory-only", asy
 });
 
 test("rejected: Opera 140 under engine 158 carries the generator's mismatch reason", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const opera = find(res.options, "windows", "opera", "140.0.0.0");
@@ -68,7 +69,7 @@ test("rejected: Opera 140 under engine 158 carries the generator's mismatch reas
 
 test("rejected: a different installed engine rejects the 158 selections", async () => {
   const engine159 = catalogEngineVersion({ engine_version: "159.0.0.0" });
-  const res = desktopCatalogOptions(await realSnapshot(), engine159);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine159);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const chrome = find(res.options, "windows", "chrome", "158.0.0.0");
@@ -76,13 +77,13 @@ test("rejected: a different installed engine rejects the 158 selections", async 
 });
 
 test("engine unknown: the whole enumeration fails closed", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), catalogEngineVersion(null));
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), catalogEngineVersion(null));
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /engine unknown/);
 });
 
 test("patch: an eligible pick on a fresh profile writes selection + UA", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const chrome = find(res.options, "windows", "chrome", "158.0.0.0");
@@ -96,7 +97,7 @@ test("patch: an eligible pick on a fresh profile writes selection + UA", async (
 });
 
 test("patch: provenance is preserved and an old override is cleared", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const chrome = find(res.options, "macos", "chrome", "158.0.0.0");
@@ -122,7 +123,7 @@ test("patch: provenance is preserved and an old override is cleared", async () =
 });
 
 test("patch: a malformed stored configuration is never replaced", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const chrome = find(res.options, "windows", "chrome", "158.0.0.0");
@@ -131,7 +132,7 @@ test("patch: a malformed stored configuration is never replaced", async () => {
 });
 
 test("patch: a not-applicable option cannot be applied", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const firefox = find(res.options, "windows", "firefox", "161.0");
@@ -168,7 +169,7 @@ function catalogOverrideCfg(overrides: Partial<UaConfig> = {}): UaConfig {
 }
 
 test("patch: a pick carries the approved platform mapping for its OS", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const win = catalogPickPatch({ ua_config: null }, find(res.options, "windows", "chrome", "158.0.0.0"));
@@ -186,7 +187,7 @@ test("patch: a pick carries the approved platform mapping for its OS", async () 
 });
 
 test("mappings: a picked profile validates with no H3, H4, or W1 findings", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   for (const [platform, browserId] of [["windows", "chrome"], ["macos", "chrome"]] as const) {
@@ -208,10 +209,10 @@ test("mappings: a picked profile validates with no H3, H4, or W1 findings", asyn
 test("provenance decision: a byte-matching selection captures a catalog baseline", async () => {
   const snapshot = await realSnapshot();
   const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
-  assert.equal(verifyCatalogBaseline(snapshot, engine158, cfg, WIN_CHROME_UA).state, "verified");
+  assert.equal(verifyCatalogBaseline(catalogRead(snapshot), engine158, cfg, WIN_CHROME_UA).state, "verified");
   // …and the catalog source outranks a bound GPU preset.
   assert.equal(
-    uaEditBaseSource({ snapshot, engine: engine158, cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
+    uaEditBaseSource({ read: catalogRead(snapshot), engine: engine158, cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
     "catalog",
   );
 });
@@ -221,13 +222,13 @@ test("provenance decision: a superseded UA falls back to donor/stored priority",
   const cfg = catalogOverrideCfg({ custom_override: false, override_base: undefined });
   const donorUa =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
-  assert.equal(verifyCatalogBaseline(snapshot, engine158, cfg, donorUa).state, "superseded");
+  assert.equal(verifyCatalogBaseline(catalogRead(snapshot), engine158, cfg, donorUa).state, "superseded");
   assert.equal(
-    uaEditBaseSource({ snapshot, engine: engine158, cfg, currentUa: donorUa, donorBound: true, existingProfile: true }),
+    uaEditBaseSource({ read: catalogRead(snapshot), engine: engine158, cfg, currentUa: donorUa, donorBound: true, existingProfile: true }),
     "donor",
   );
   assert.equal(
-    uaEditBaseSource({ snapshot, engine: engine158, cfg, currentUa: donorUa, donorBound: false, existingProfile: true }),
+    uaEditBaseSource({ read: catalogRead(snapshot), engine: engine158, cfg, currentUa: donorUa, donorBound: false, existingProfile: true }),
     "stored",
   );
 });
@@ -240,33 +241,33 @@ test("provenance decision: unverifiable derivation retains a GUARDED catalog bas
   // never a fall-through to donor/stored and their generic Clear.
   assert.equal(verifyCatalogBaseline(null, engine158, cfg, WIN_CHROME_UA).state, "unverifiable");
   assert.equal(
-    uaEditBaseSource({ snapshot: null, engine: engine158, cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
+    uaEditBaseSource({ read: null, engine: engine158, cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
     "catalog",
   );
   assert.equal(
-    uaEditBaseSource({ snapshot, engine: catalogEngineVersion(null), cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
+    uaEditBaseSource({ read: catalogRead(snapshot), engine: catalogEngineVersion(null), cfg, currentUa: WIN_CHROME_UA, donorBound: true, existingProfile: true }),
     "catalog",
   );
   const stale: UaConfig = { ...cfg, selected: { ...winChromeSelection, catalog_release_id: "2026.11.24.1" } };
-  assert.equal(verifyCatalogBaseline(snapshot, engine158, stale, WIN_CHROME_UA).state, "unverifiable");
+  assert.equal(verifyCatalogBaseline(catalogRead(snapshot), engine158, stale, WIN_CHROME_UA).state, "unverifiable");
   assert.equal(
-    uaEditBaseSource({ snapshot, engine: engine158, cfg: stale, currentUa: WIN_CHROME_UA, donorBound: false, existingProfile: true }),
+    uaEditBaseSource({ read: catalogRead(snapshot), engine: engine158, cfg: stale, currentUa: WIN_CHROME_UA, donorBound: false, existingProfile: true }),
     "catalog",
   );
 });
 
 test("provenance decision: no selection uses the ordinary priority", async () => {
   const snapshot = await realSnapshot();
-  assert.equal(verifyCatalogBaseline(snapshot, engine158, null, WIN_CHROME_UA).state, "no-selection");
+  assert.equal(verifyCatalogBaseline(catalogRead(snapshot), engine158, null, WIN_CHROME_UA).state, "no-selection");
   assert.equal(
-    uaEditBaseSource({ snapshot, engine: engine158, cfg: null, currentUa: WIN_CHROME_UA, donorBound: false, existingProfile: false }),
+    uaEditBaseSource({ read: catalogRead(snapshot), engine: engine158, cfg: null, currentUa: WIN_CHROME_UA, donorBound: false, existingProfile: false }),
     "engine-default",
   );
 });
 
 test("clear: a valid catalog baseline re-derives and clears, selection intact", async () => {
   const snapshot = await realSnapshot();
-  const res = catalogClearOverride(catalogOverrideCfg(), snapshot, engine158);
+  const res = catalogClearOverride(catalogOverrideCfg(), catalogRead(snapshot), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   assert.equal(res.user_agent, WIN_CHROME_UA);
@@ -281,19 +282,19 @@ test("clear: a baseline the generator no longer reproduces blocks Clear", async 
   const tampered = catalogOverrideCfg({
     override_base: { user_agent: WIN_CHROME_UA.replace("158.0.0.0", "157.0.0.0"), source: "catalog" },
   });
-  const res = catalogClearOverride(tampered, snapshot, engine158);
+  const res = catalogClearOverride(tampered, catalogRead(snapshot), engine158);
   assert.equal(res.ok, false);
 });
 
 test("clear: engine mismatch, unknown engine, and stale release all block", async () => {
   const snapshot = await realSnapshot();
   const cfg = catalogOverrideCfg();
-  assert.equal(catalogClearOverride(cfg, snapshot, catalogEngineVersion({ engine_version: "159.0.0.0" })).ok, false);
-  assert.equal(catalogClearOverride(cfg, snapshot, catalogEngineVersion(null)).ok, false);
+  assert.equal(catalogClearOverride(cfg, catalogRead(snapshot), catalogEngineVersion({ engine_version: "159.0.0.0" })).ok, false);
+  assert.equal(catalogClearOverride(cfg, catalogRead(snapshot), catalogEngineVersion(null)).ok, false);
   const stale = catalogOverrideCfg({
     selected: { ...winChromeSelection, catalog_release_id: "2026.11.24.1" },
   });
-  assert.equal(catalogClearOverride(stale, snapshot, engine158).ok, false);
+  assert.equal(catalogClearOverride(stale, catalogRead(snapshot), engine158).ok, false);
   assert.equal(catalogClearOverride(cfg, null, engine158).ok, false);
 });
 
@@ -304,7 +305,7 @@ test("clear: a not-applicable selection blocks Clear", async () => {
     selected: { ...winChromeSelection, browser_id: "firefox", browser_version: "161.0" },
     override_base: { user_agent: firefoxUa, source: "catalog" },
   });
-  assert.equal(catalogClearOverride(cfg, snapshot, engine158).ok, false);
+  assert.equal(catalogClearOverride(cfg, catalogRead(snapshot), engine158).ok, false);
 });
 
 import { catalogPresetGate } from "./catalogPicker.ts";
@@ -336,7 +337,7 @@ test("preset gate: an Android preset mismatches every desktop option", () => {
 });
 
 test("current identity: the full selection, release included, must match", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const chrome = find(res.options, "windows", "chrome", "158.0.0.0");
@@ -355,7 +356,7 @@ test("current identity: the full selection, release included, must match", async
 });
 
 test("integration: a pick changes exactly the four approved fields", async () => {
-  const res = desktopCatalogOptions(await realSnapshot(), engine158);
+  const res = desktopCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const patch = catalogPickPatch({ ua_config: null }, find(res.options, "macos", "chrome", "158.0.0.0"));
@@ -369,7 +370,7 @@ test("integration: a pick changes exactly the four approved fields", async () =>
 
 test("integration: save and reload preserves the selection and platform mappings", async () => {
   const snapshot = await realSnapshot();
-  const res = desktopCatalogOptions(snapshot, engine158);
+  const res = desktopCatalogOptions(catalogRead(snapshot), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   for (const platform of ["windows", "macos"] as const) {
@@ -395,7 +396,7 @@ test("integration: save and reload preserves the selection and platform mappings
     const cfg = parseUaConfig(stored.ua_config);
     assert.ok(cfg, "the reloaded ua_config parses");
     assert.equal(
-      verifyCatalogBaseline(snapshot, engine158, cfg, stored.navigator.user_agent).state,
+      verifyCatalogBaseline(catalogRead(snapshot), engine158, cfg, stored.navigator.user_agent).state,
       "verified",
     );
     const findings = validateUaConsistency({
@@ -422,7 +423,7 @@ const S24_CHROME_158_UA =
   "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.93 Mobile Safari/537.36";
 
 test("android options: every catalog device, judged by the generator at the real engine", async () => {
-  const res = androidCatalogOptions(await realSnapshot(), engine158);
+  const res = androidCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   assert.equal(res.devices.length, 44);
@@ -449,12 +450,12 @@ test("android options: every catalog device, judged by the generator at the real
 });
 
 test("android options: an unknown engine fails the enumeration closed", async () => {
-  const res = androidCatalogOptions(await realSnapshot(), { ok: false, error: "engine unknown" });
+  const res = androidCatalogOptions(catalogRead(await realSnapshot()), { ok: false, error: "engine unknown" });
   assert.equal(res.ok, false);
 });
 
 test("android pick: the patch carries the approved Android platform mappings", async () => {
-  const res = androidCatalogOptions(await realSnapshot(), engine158);
+  const res = androidCatalogOptions(catalogRead(await realSnapshot()), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const s24 = res.devices.find((d) => d.deviceId === "galaxy-s24");
@@ -473,7 +474,7 @@ import { composeClientHints } from "./engineDefault.ts";
 
 test("android interaction: pick, save, reopen — the device selection persists end to end", async () => {
   const snapshot = await realSnapshot();
-  const res = androidCatalogOptions(snapshot, engine158);
+  const res = androidCatalogOptions(catalogRead(snapshot), engine158);
   assert.equal(res.ok, true);
   if (!res.ok) return;
   const s24 = res.devices.find((d) => d.deviceId === "galaxy-s24");
@@ -509,7 +510,7 @@ test("android interaction: pick, save, reopen — the device selection persists 
   assert.ok(cfg);
   assert.equal(cfg.selected?.device_id, "galaxy-s24");
   assert.equal(
-    verifyCatalogBaseline(snapshot, engine158, cfg, stored.navigator.user_agent).state,
+    verifyCatalogBaseline(catalogRead(snapshot), engine158, cfg, stored.navigator.user_agent).state,
     "verified",
   );
   assert.equal(catalogOptionIsCurrent(cfg.selected, pick), true);

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { Button } from "@proxyshard/shardx-ui-kit";
 import { useT } from "../../../../shared/i18n";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
-import { useBundledCatalog, useCatalogStore } from "../../../../entities/catalog/model/catalogStore";
+import { useCatalogRead, useCatalogStore } from "../../../../entities/catalog/model/catalogStore";
 import {
   catalogEngineVersion, catalogOptionIsCurrent, catalogPickPatch, catalogPresetGate,
   desktopCatalogOptions, useProfile, type CatalogOption,
@@ -34,16 +34,16 @@ const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", macos: "mac
 export function CatalogUaField({ f, u }: FieldProps) {
   const t = useT();
   const caps = useGpuCompat((s) => s.caps);
-  const snapshot = useBundledCatalog();
+  const read = useCatalogRead();
   const catalogLoaded = useCatalogStore((s) => s.loaded);
   const fingerprints = useProfile((s) => s.fingerprints);
   const engine = catalogEngineVersion(caps);
   const engineKey = engine.ok ? engine.engineVersion : engine.error;
   const result = useMemo(
-    () => (snapshot ? desktopCatalogOptions(snapshot, engine) : null),
+    () => (read ? desktopCatalogOptions(read, engine) : null),
     // engine is rebuilt per render; its discriminated content is the key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [snapshot, engineKey],
+    [read, engineKey],
   );
 
   const bound = f.gpu_preset_id ? fingerprints.find((x) => x.id === f.gpu_preset_id) : undefined;
@@ -79,7 +79,7 @@ export function CatalogUaField({ f, u }: FieldProps) {
       <span className="text-section-label text-text-soft-400">{t("uaCatalog.title")}</span>
       <p className="m-0 text-secondary text-text-soft-400">{t("uaCatalog.help")}</p>
       {!catalogLoaded && <p className="m-0 text-secondary text-text-soft-400">{t("uaCatalog.loading")}</p>}
-      {catalogLoaded && !snapshot && (
+      {catalogLoaded && !read && (
         <p className="m-0 text-secondary text-text-soft-400">{t("uaCatalog.unavailable")}</p>
       )}
       {f.ua_config_unparsed && (

@@ -1,4 +1,4 @@
-import type { CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import type { CatalogRead } from "../../catalog/model/catalogRead.ts";
 import type { UaConfig, UaSelection } from "../model/types.ts";
 import type { CatalogEngineResult } from "./catalogEngine.ts";
 import { platformFieldsForOs } from "./platformFields.ts";
@@ -7,7 +7,7 @@ import type { CatalogOptionStatus, CatalogPickResult } from "./catalogPicker.ts"
 
 /** Verified application template model (Phase 5.4.5.1). Pure and
  *  leaf-local, the sibling of the browser picker model: a validated
- *  bundled snapshot and the catalog engine descriptor go in; the
+ *  CatalogRead facade (v2.3.0 Stage 2A) and the catalog engine descriptor go in; the
  *  application-template options and the form patch for a chosen option
  *  come out. No UI, no profile writes, no fetching.
  *
@@ -44,23 +44,23 @@ export type AppTemplateOptionsResult =
  *  unavailable engine fails the whole enumeration closed: compatibility
  *  cannot be established, so no option is offered. */
 export function appTemplateOptions(
-  snapshot: CatalogSnapshot,
+  read: CatalogRead,
   engine: CatalogEngineResult,
 ): AppTemplateOptionsResult {
   if (!engine.ok) return { ok: false, error: engine.error };
-  const records = Array.isArray(snapshot.uaTemplates?.records) ? snapshot.uaTemplates.records : [];
+  const records = read.uaTemplateRecords();
   return {
     ok: true,
     options: records.map((record: any) => {
       const selection: UaSelection = {
-        catalog_release_id: snapshot.releaseId,
+        catalog_release_id: read.releaseId,
         platform: typeof record.platform === "string" ? record.platform : null,
         device_id: null,
         browser_id: null,
         browser_version: null,
         template_id: String(record.id),
       };
-      const generated = generateVerifiedAppUa(snapshot, selection, { engineVersion: engine.engineVersion });
+      const generated = generateVerifiedAppUa(read, selection, { engineVersion: engine.engineVersion });
       if (record.status !== "verified") {
         // Candidate (or any non-verified) record: never applicable. The
         // reason is the generator's own refusal for this selection.

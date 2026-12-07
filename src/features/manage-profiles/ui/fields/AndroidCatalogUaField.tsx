@@ -3,7 +3,7 @@ import { Button } from "@proxyshard/shardx-ui-kit";
 import { useT } from "../../../../shared/i18n";
 import { SelectField } from "../../../../shared/ui/SelectField";
 import { useGpuCompat } from "../../../../shared/model/gpuCompat";
-import { useBundledCatalog, useCatalogStore } from "../../../../entities/catalog/model/catalogStore";
+import { useCatalogRead, useCatalogStore } from "../../../../entities/catalog/model/catalogStore";
 import {
   androidCatalogOptions, catalogEngineVersion, catalogOptionIsCurrent, catalogPickPatch,
   catalogPresetGate, useProfile, type CatalogOption,
@@ -29,16 +29,16 @@ const BROWSER_NAMES: Record<string, string> = {
 export function AndroidCatalogUaField({ f, u }: FieldProps) {
   const t = useT();
   const caps = useGpuCompat((s) => s.caps);
-  const snapshot = useBundledCatalog();
+  const read = useCatalogRead();
   const catalogLoaded = useCatalogStore((s) => s.loaded);
   const fingerprints = useProfile((s) => s.fingerprints);
   const engine = catalogEngineVersion(caps);
   const engineKey = engine.ok ? engine.engineVersion : engine.error;
   const result = useMemo(
-    () => (snapshot ? androidCatalogOptions(snapshot, engine) : null),
+    () => (read ? androidCatalogOptions(read, engine) : null),
     // engine is rebuilt per render; its discriminated content is the key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [snapshot, engineKey],
+    [read, engineKey],
   );
 
   const selected = f.ua_config?.selected ?? null;
@@ -82,7 +82,7 @@ export function AndroidCatalogUaField({ f, u }: FieldProps) {
       <span className="text-section-label text-text-soft-400">{t("uaCatalog.androidTitle")}</span>
       <p className="m-0 text-secondary text-text-soft-400">{t("uaCatalog.androidHelp")}</p>
       {!catalogLoaded && <p className="m-0 text-secondary text-text-soft-400">{t("uaCatalog.loading")}</p>}
-      {catalogLoaded && !snapshot && (
+      {catalogLoaded && !read && (
         <p className="m-0 text-secondary text-text-soft-400">{t("uaCatalog.unavailable")}</p>
       )}
       {f.ua_config_unparsed && (

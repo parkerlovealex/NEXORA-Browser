@@ -607,22 +607,41 @@ jobs:
             if ($diffs.Count -gt 0) { Fail "unrelated fingerprint fields changed ($label): $($diffs -join '; ')" }
             Note "unrelated fingerprint fields unchanged ($label)"
           }
+          function Click-ByNameLike($pattern, $timeoutSec, $label) {
+            # For controls whose accessible name carries a suffix
+            # (the sidebar's All profiles item reads
+            # "All profiles 0 profiles": its count badge is part of
+            # the name). Matches by regex over the enumerated tree,
+            # prefers a Button, and invokes it like Click-ByName.
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $fallback = $null
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    $n = $el.Current.Name
+                    if ($n -and $n -match $pattern) {
+                      if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                        if (Invoke-Element $el) { Note "clicked (like): $n"; Start-Sleep 2; return $true }
+                      } elseif (-not $fallback) { $fallback = $el }
+                    }
+                  } catch {}
+                }
+                if ($fallback) {
+                  if (Invoke-Element $fallback) { Note "clicked (like): $($fallback.Current.Name)"; Start-Sleep 2; return $true }
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree "uia-missing-like-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Fail "UI element not found (like): $label"
+          }
           function Open-ProfilesSection {
             if (-not (Activate-App)) { Fail 'could not activate the app window' }
             Dismiss-Onboarding 20 | Out-Null
             $np = Wait-TextLike 'New profile' 5
             if (-not $np) {
-              # Name what the sidebar actually exposes before
-              # clicking, so a rig iteration can see it in the log.
-              $root = Get-Root
-              if ($root) {
-                $names = @()
-                foreach ($el in (All-Elements $root)) {
-                  try { $n = $el.Current.Name; if ($n -and $n -match '(?i)profile|prox|settings') { $names += $n } } catch {}
-                }
-                Note "sidebar candidates: $(($names | Select-Object -Unique) -join ' | ')"
-              }
-              Click-ByName 'All profiles' 60
+              Click-ByNameLike '^All profiles' 60 'All profiles'
               $np = Wait-TextLike 'New profile' 60
             }
             if (-not $np) { Dump-Tree 'uia-profiles-open-fail.txt'; Save-Shot 'fail-profiles-open.png'; Fail 'Profiles section did not open' }

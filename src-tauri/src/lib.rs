@@ -3455,4 +3455,67 @@ mod save_here_boundary_tests {
         assert!(back.meta.temporary);
         assert_eq!(back.config["navigator"]["user_agent"], json!(UA_WIN_158));
     }
+
+    /// A payload whose catalog selection names a downloaded release
+    /// (2026.12.05.2) the write boundary cannot verify in the test
+    /// root — no snapshot is stored there — so the catalog check
+    /// rejects the save (Stage 2C).
+    fn catalog_selection_payload() -> Value {
+        let mut p = payload();
+        p["ua_config"] = json!({
+            "schema_version": 1, "mode": "browser", "custom_override": false,
+            "selected": {
+                "catalog_release_id": "2026.12.05.2", "platform": "windows",
+                "device_id": null, "browser_id": "chrome",
+                "browser_version": "158.0.0.0", "template_id": null,
+            },
+        });
+        p
+    }
+
+    fn profile_file_count() -> usize {
+        let dir = crate::store::profiles_dir().unwrap();
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .count()
+    }
+
+    /// Stage 2C evidence (Point C): a save whose catalog generation
+    /// the boundary rejects creates no profile record at all — the
+    /// rejection lands in `enforce`, before any write.
+    #[test]
+    fn save_profile_here_refuses_an_unverifiable_catalog_selection_and_writes_nothing() {
+        let _root = crate::store::test_root("save-here-catalog-refuse");
+        let err = save_profile_here(None, catalog_selection_payload(), false)
+            .expect_err("an unverifiable catalog selection must be refused");
+        assert!(err.contains("\"code\":\"CATALOG\""), "{err}");
+        assert!(!a_profile_file_exists(), "a refused save writes nothing");
+    }
+
+    /// Stage 2C evidence (Point C): the same rejection aimed at an
+    /// EXISTING profile — an edit carrying a different UA and a
+    /// catalog selection the boundary cannot verify — leaves the
+    /// stored profile file byte-identical and creates no second
+    /// record.
+    #[test]
+    fn save_profile_here_leaves_an_existing_profile_untouched_on_a_catalog_rejection() {
+        let _root = crate::store::test_root("save-here-catalog-preserve");
+        let mut first = payload();
+        first["_meta"]["temporary"] = json!(true);
+        let meta = save_profile_here(None, first, false).expect("a valid profile saves");
+        let path = crate::store::profiles_dir().unwrap().join(format!("{}.json", meta.id));
+        let before = std::fs::read(&path).unwrap();
+        let mut edit = catalog_selection_payload();
+        edit["_meta"]["id"] = json!(meta.id);
+        edit["navigator"]["user_agent"] = json!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+        );
+        let err = save_profile_here(None, edit, false).expect_err("the edit must be refused");
+        assert!(err.contains("\"code\":\"CATALOG\""), "{err}");
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(before, after, "a refused save must not modify the stored profile");
+        assert_eq!(profile_file_count(), 1, "only the original profile file exists");
+    }
 }

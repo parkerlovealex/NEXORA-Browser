@@ -101,6 +101,27 @@ function syntheticUnifiedDataset(): any {
     lit("s09", " "),
     tok("s10", "YaBrowser", "browser_version", { roles: ["browser-version"], version_format: "full" }),
   ];
+  const androidChromeSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    plat("s02", "pt.android.chrome", "plain"),
+    lit("s03", "; K"),
+    lit("s04", ") "),
+    frozen("s05", "AppleWebKit", "537.36"),
+    lit("s06", " (KHTML, like Gecko) "),
+    tok("s07", "Chrome", "browser_version", { roles: ["browser-version", "engine-version"], version_format: "reduced-major" }),
+    lit("s08", " Mobile "),
+    frozen("s09", "Safari", "537.36"),
+  ];
+  const androidFirefoxSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    plat("s02", "pt.android.firefox", "plain"),
+    lit("s03", "; "),
+    seg({ segment_id: "s04", kind: "token", token_name: "rv", joiner: ":", roles: ["auxiliary", "browser-version"], version_source: "shared_version_group", version_group_id: "vg.browser", version_format: "major-minor" }),
+    lit("s05", ") "),
+    tok("s06", "Gecko", "shared_version_group", { roles: ["browser-version"], version_group_id: "vg.browser", version_format: "major-minor" }),
+    lit("s07", " "),
+    tok("s08", "Firefox", "shared_version_group", { roles: ["browser-version"], version_group_id: "vg.browser", version_format: "major-minor" }),
+  ];
   const safariSeq = [
     lit("s01", "Mozilla/5.0 ("),
     plat("s02", "pt.macos.intel", "underscore"),
@@ -124,17 +145,19 @@ function syntheticUnifiedDataset(): any {
     dataset: {
       catalog_version: "2026.11.28.3",
       schema_version: 1,
-      verified_template_count: 5,
-      candidate_count: 0,
+      verified_template_count: 7,
+      candidate_count: 3,
       deferred_template_count: 0,
-      total_known_combinations: 5,
+      total_known_combinations: 10,
     },
     sections: {
-      operating_systems: [{ id: "windows" }, { id: "macos" }],
+      operating_systems: [{ id: "windows" }, { id: "macos" }, { id: "android" }],
       browsers: [{ id: "chrome" }, { id: "firefox" }, { id: "opera" }, { id: "safari" }, { id: "edge" }, { id: "yandex" }],
       platform_tokens: [
         { id: "pt.windows.win64-x64", os_id: "windows", token_text: "Windows NT {os_version_token}; Win64; x64", os_version_token_format: "nt-version" },
         { id: "pt.macos.intel", os_id: "macos", token_text: "Macintosh; Intel Mac OS X {os_version_token}", os_version_token_format: "underscore" },
+        { id: "pt.android.chrome", os_id: "android", token_text: "Linux; Android {os_version_token}", os_version_token_format: "plain" },
+        { id: "pt.android.firefox", os_id: "android", token_text: "Android {os_version_token}; Mobile", os_version_token_format: "plain" },
       ],
       ua_templates: [
         tpl({ id: "tpl.windows.chrome", os_id: "windows", browser_id: "chrome", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: chromeSeq }),
@@ -147,6 +170,8 @@ function syntheticUnifiedDataset(): any {
           id: "tpl.windows.yandex", os_id: "windows", browser_id: "yandex", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: yandexSeq,
           fixture: { ua_string: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 YaBrowser/26.10.0.0", browser_version: "26.10.0.0", engine_version: "152.0.0.0", os_version_token: "10.0" },
         }),
+        tpl({ id: "tpl.android.chrome", os_id: "android", browser_id: "chrome", platform_token_id: "pt.android.chrome", engine_family: "blink", ua_os_version_token: "10", token_sequence: androidChromeSeq }),
+        tpl({ id: "tpl.android.firefox", os_id: "android", browser_id: "firefox", platform_token_id: "pt.android.firefox", engine_family: "gecko", actual_os_version: "13", ua_os_version_token: "13", token_sequence: androidFirefoxSeq }),
         tpl({
           id: "tpl.macos.safari",
           os_id: "macos",
@@ -168,6 +193,12 @@ function syntheticUnifiedDataset(): any {
         { template_id: "tpl.windows.opera", coupling: ["independent"], version_groups: [] },
         { template_id: "tpl.windows.yandex", coupling: ["independent"], version_groups: [] },
         { template_id: "tpl.macos.safari", coupling: ["frozen-engine"], version_groups: [] },
+        { template_id: "tpl.android.chrome", coupling: ["same-value-two-tokens"], version_groups: [] },
+        {
+          template_id: "tpl.android.firefox",
+          coupling: ["shared-version-source"],
+          version_groups: [{ group_id: "vg.browser", source: "browser_version", member_segment_ids: ["s04", "s06", "s08"] }],
+        },
       ],
       webgl_references: [],
       screen_references: [],
@@ -177,7 +208,11 @@ function syntheticUnifiedDataset(): any {
         { id: "excl.combo.macos.edge", exclusion_kind: "combination", os_id: "macos", browser_slug: "edge", materialization_prohibited: true },
       ],
       version_sources: [],
-      candidate_examples: [],
+      candidate_examples: [
+        { id: "cand.android.edge", os_id: "android", browser_id: "edge" },
+        { id: "cand.android.opera", os_id: "android", browser_id: "opera" },
+        { id: "cand.android.yandex", os_id: "android", browser_id: "yandex" },
+      ],
     },
   };
 }
@@ -363,7 +398,7 @@ test("unified snapshot: the Chromium H2 rule still applies to unified output", a
   if (!res.ok) assert.match(res.error, /engine major mismatch/);
 });
 
-test("unified snapshot: Android device generation keeps the legacy device path of the same snapshot", async () => {
+test("unified snapshot: Android Chrome applies the unified template's declared reduced-major transformation (Stage 2D.4 correction)", async () => {
   const snapshot = await unifiedSnapshot();
   const res = generateBrowserUa(
     catalogRead(snapshot),
@@ -372,8 +407,45 @@ test("unified snapshot: Android device generation keeps the legacy device path o
   );
   assert.equal(res.ok, true, JSON.stringify(res));
   if (!res.ok) return;
-  assert.ok(res.ua.includes("Android 17; SM-S921B Build/"), res.ua);
-  assert.ok(res.ua.includes("Chrome/159.0.8154.33 Mobile Safari/537.36"), res.ua);
+  // Device model, OS version and the recorded build come from the
+  // device record; only the Chrome token follows tpl.android.chrome's
+  // declared reduced-major binding — the catalog version is NOT
+  // rendered verbatim on a unified snapshot.
+  assert.equal(
+    res.ua,
+    "Mozilla/5.0 (Linux; Android 17; SM-S921B Build/S921BXXSIEZJ1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
+  );
+});
+
+test("unified snapshot: Android Firefox device generation is byte-identical to the legacy form", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ platform: "android", device_id: "galaxy-s24", browser_id: "firefox", browser_version: "161.0" }),
+    { engineVersion: null },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(res.ua, "Mozilla/5.0 (Android 17; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0");
+});
+
+test("unified snapshot: the Android candidates (Edge, Opera, Yandex) are rejected at generation — no legacy EdgA/OPR form (Stage 2D.4 correction)", async () => {
+  const snapshot = await unifiedSnapshot();
+  for (const [browser_id, browser_version] of [
+    ["edge", "158.0.4370.33"],
+    ["opera", "104.1.5262.91393"],
+    ["yandex", "26.6.3.115"],
+  ] as const) {
+    const res = generateBrowserUa(
+      catalogRead(snapshot),
+      selection({ platform: "android", device_id: "galaxy-s24", browser_id, browser_version }),
+      { engineVersion: "158.0.4370.33" },
+    );
+    assert.equal(res.ok, false, `${browser_id} must be rejected on a unified snapshot`);
+    if (!res.ok) {
+      assert.match(res.error, /records no verified template for android/, `${browser_id}: ${res.error}`);
+    }
+  }
 });
 
 test("unified snapshot: a missing Android build still fails closed — never fabricated, never replaced by a unified UA", async () => {

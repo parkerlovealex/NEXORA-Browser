@@ -1,6 +1,7 @@
 import type { CatalogRead } from "../../catalog/model/catalogRead.ts";
 import {
   generateUnifiedUa,
+  renderUnifiedSegmentVersion,
   resolveUnifiedMaterializationInputs,
   resolveUnifiedTemplate,
 } from "../../catalog/model/unifiedEngine.ts";
@@ -45,6 +46,15 @@ import type { UaSelection } from "../model/types.ts";
  *  profile field was added to carry an engine version; the
  *  resolution is re-derived from the active snapshot on every
  *  generation, exactly like the UA itself.
+ *
+ *  Android Layer-2 correction (v2.3.0 Stage 2D.4 amendment): on a
+ *  unified snapshot the Android device path is governed by the
+ *  unified contract — verified-only eligibility at generation time
+ *  (the Android candidates resolve no verified template and are
+ *  rejected) and the Chrome token rendered in tpl.android.chrome's
+ *  declared format. Device model, OS version and build still come
+ *  from the snapshot's device record; legacy-only snapshots are
+ *  unchanged.
  *
  *  The runtime engine descriptor is an explicit input (Phase 5.4.2.3,
  *  catalog flows only): it comes from runtime::engine_version() via the
@@ -269,6 +279,26 @@ export function generateBrowserUa(
   }
 
   if (platform === "android") {
+    // Unified contract (v2.3.0 Stage 2D.4 corrective amendment —
+    // the golden-vector gate's ruling that the unified contract
+    // governs the Android Layer-2 divergences): when the active
+    // snapshot carries a verified unified dataset, the (android,
+    // browser) pair must first resolve to a verified unified
+    // template. The Android candidates (Edge, Opera, Yandex) are
+    // recorded only as candidate examples, so they resolve none
+    // and are rejected here — the legacy EdgA/OPR forms are never
+    // produced on a unified snapshot. The device record below
+    // still supplies the model, OS version and recorded build,
+    // and the Chrome token is rendered in the format the resolved
+    // template's declared binding records (tpl.android.chrome:
+    // reduced-major), never verbatim. A genuinely legacy-only
+    // snapshot keeps the legacy construction exactly as before.
+    let androidTemplate: any = null;
+    if (read.hasUnifiedDataset()) {
+      const resolved = resolveUnifiedTemplate(read, "android", browserId);
+      if (!resolved.ok) return fail(resolved.error);
+      androidTemplate = resolved.template;
+    }
     const device = read.androidDevice(selection.device_id);
     if (!device) return fail(`the catalog has no Android device "${selection.device_id ?? "(none)"}"`);
     const osVersion = Array.isArray(device.osVersions) ? latestVersion(device.osVersions.map(String)) : null;
@@ -291,10 +321,25 @@ export function generateBrowserUa(
     const head = `Mozilla/5.0 (Linux; Android ${osVersion}; ${model} Build/${build}) AppleWebKit/537.36 (KHTML, like Gecko) `;
     let ua: string;
     if (browserId === "chrome") {
-      ua = `${head}Chrome/${browserVersion} Mobile Safari/537.36`;
+      let chromeVersion = browserVersion;
+      if (androidTemplate !== null) {
+        const rendered = renderUnifiedSegmentVersion(read, androidTemplate, "Chrome", browserVersion);
+        if (rendered === null) {
+          return fail(
+            `the Chrome version "${browserVersion}" cannot be rendered in the format template "${androidTemplate.id}" declares for its Chrome token`,
+          );
+        }
+        chromeVersion = rendered;
+      }
+      ua = `${head}Chrome/${chromeVersion} Mobile Safari/537.36`;
     } else if (browserId === "firefox") {
       ua = `Mozilla/5.0 (Android ${osVersion}; Mobile; rv:${browserVersion}) Gecko/${browserVersion} Firefox/${browserVersion}`;
     } else {
+      if (androidTemplate !== null) {
+        return fail(
+          `the unified catalog verifies template "${androidTemplate.id}" for android + ${browserId}, but no device-driven generation form is defined for it`,
+        );
+      }
       const engineVersion = opts.engineVersion ?? "";
       if (!engineVersion) {
         return fail("engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied");

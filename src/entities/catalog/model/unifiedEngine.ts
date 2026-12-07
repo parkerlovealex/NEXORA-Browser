@@ -295,6 +295,31 @@ export function resolveUnifiedTemplate(
   return { ok: true, template: matches[0] };
 }
 
+/** Render a version value in the format one named token segment of
+ *  a template declares — the declared transformation of that token,
+ *  read from the template's own token sequence in the active
+ *  catalog (never a hardcoded per-browser rule). Used by the
+ *  device-driven (Layer-2) paths, whose UA shape is built around
+ *  the selected device while the browser token still follows the
+ *  verified template's declared binding. Returns null when the
+ *  template records no such token segment or the value cannot be
+ *  rendered in the declared format — callers fail closed. */
+export function renderUnifiedSegmentVersion(
+  read: CatalogRead,
+  template: any,
+  tokenName: string,
+  value: string,
+): string | null {
+  const sequence = read.tokenSequence(template?.id);
+  if (sequence === null) return null;
+  const segment = sequence.find(
+    (s: any) => isObj(s) && s.kind === "token" && s.token_name === tokenName,
+  );
+  if (segment === undefined) return null;
+  const format = isNonEmptyStr(segment.version_format) ? segment.version_format : "full";
+  return formatVersion(format, value);
+}
+
 /** Whether assembling this template requires an engine-version
  *  input: a token segment bound directly to the engine version, or
  *  a member of a shared version group whose declared source is the

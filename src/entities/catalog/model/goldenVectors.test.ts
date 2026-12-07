@@ -36,13 +36,14 @@ import type { UaSelection } from "../../profile/model/types.ts";
  *  Every vector produces exactly one recorded outcome — a match, a
  *  mismatch, or (for the corpus's one website-only vector) an
  *  explicit unsupported entry. Nothing is skipped silently.
- *  Mismatches fail this suite EXCEPT the divergences registered in
- *  KNOWN_DIVERGENCES: those are pre-existing, documented
- *  cross-implementation divergences in the Android Layer-2 device
- *  path, reported here — and in the Stage 2D.4 evidence — as open
- *  items for the acceptance gate, never silently fixed. A
- *  divergence that starts matching also fails the suite, so the
- *  registry must be updated deliberately when the gate rules on it.
+ *  Mismatches fail this suite EXCEPT any divergence registered in
+ *  KNOWN_DIVERGENCES. The registry is currently EMPTY: the two
+ *  Android Layer-2 divergences it once carried were resolved by
+ *  the Stage 2D.4 corrective amendment (the gate ruled the unified
+ *  contract governs; the Windows device path now applies it), and
+ *  the registry was emptied deliberately as part of that fix. A
+ *  registered divergence that starts matching also fails the
+ *  suite, so the registry can only ever change deliberately.
  *
  *  Gating: like the other real-artifact suites, the corpus runs
  *  against the ACTUAL published snapshots, loaded through the
@@ -230,30 +231,23 @@ function describe(outcome: Outcome): string {
   return `unsupported: ${outcome.note}`;
 }
 
-/** Registered cross-implementation divergences in the Android
- *  Layer-2 device path (see the Stage 2D.4 evidence for the full
- *  analysis; open items for the acceptance gate):
- *  - android-layer2-device / chrome: the website applies the unified
- *    template's declared reduced-major transformation to the Chrome
- *    token; the Windows device path (preserved legacy path of the
- *    same snapshot, Stage 2C) renders the catalog version verbatim.
- *  - android-layer2-candidate / edge: the website enforces unified
- *    eligibility in Layer 2 and rejects the candidate; the Windows
- *    device path generates the legacy EdgA form.
- *  Identified by (category, browser_id) so the registry covers both
- *  sequences. */
-const KNOWN_DIVERGENCES: { category: string; browser_id: string; note: string }[] = [
-  {
-    category: "android-layer2-device",
-    browser_id: "chrome",
-    note: "Windows renders the catalog Chrome version verbatim; the corpus expectation applies tpl.android.chrome's declared reduced-major transformation",
-  },
-  {
-    category: "android-layer2-candidate",
-    browser_id: "edge",
-    note: "Windows device path generates the legacy EdgA form; the corpus expectation enforces unified candidate eligibility (NO_VERIFIED_TEMPLATE)",
-  },
-];
+/** Registered cross-implementation divergences, identified by
+ *  (category, browser_id) so an entry covers both sequences.
+ *
+ *  CURRENTLY EMPTY — resolution record: the registry previously
+ *  carried the two Android Layer-2 divergences documented in the
+ *  Stage 2D.4 evidence (DIV-1: Layer-2 Android Chrome rendered the
+ *  catalog version verbatim instead of tpl.android.chrome's
+ *  declared reduced-major transformation; DIV-2: the Layer-2
+ *  device path generated the legacy EdgA form for the Android
+ *  Edge candidate instead of enforcing verified-only eligibility).
+ *  The acceptance gate ruled the unified contract governs both,
+ *  the Stage 2D.4 corrective amendment brought the Windows device
+ *  path under that contract, and both vectors now match — so the
+ *  entries were removed deliberately, as this registry's design
+ *  intends: it names exactly the vectors that diverge, and today
+ *  none do. */
+const KNOWN_DIVERGENCES: { category: string; browser_id: string; note: string }[] = [];
 
 function isKnownDivergence(v: any): boolean {
   return KNOWN_DIVERGENCES.some(

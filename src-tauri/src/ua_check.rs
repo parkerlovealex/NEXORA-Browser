@@ -73,6 +73,44 @@ fn input_of(stored: &StoredProfile) -> ValidationInput {
     }
 }
 
+/// The write boundary's catalog check, dispatched by the release
+/// the profile's selection names (v2.3.0 Stage 2C):
+/// - no selection, or a selection naming the bundled release: the
+///   pinned bundled check, exactly as before;
+/// - a selection naming a downloaded release: re-derivation
+///   against that release's stored snapshot, re-verified end to
+///   end by the catalog store boundary (signature, artifact
+///   hashes, cross-file agreement, dataset checksum). When the
+///   snapshot is not a live pointer target or fails verification,
+///   the write fails closed — a selection the boundary cannot
+///   re-derive is never waved through.
+fn check_profile_catalog(user_agent: &str, ua_config: &Value) -> Result<(), String> {
+    let engine_version = crate::runtime::engine_version();
+    let named_release = ua_config
+        .get("selected")
+        .and_then(|s| s.get("catalog_release_id"))
+        .and_then(Value::as_str);
+    match named_release {
+        None | Some(ua_validation::catalog::CATALOG_RELEASE_ID) => {
+            ua_validation::catalog::check_catalog(user_agent, ua_config, engine_version.as_deref())
+        }
+        Some(release_id) => {
+            let data = crate::catalog_store_boundary::verified_snapshot_data(release_id)
+                .ok_or_else(|| {
+                    format!(
+                        "the catalog snapshot for release {release_id} is not available to the write boundary; the selection cannot be verified"
+                    )
+                })?;
+            ua_validation::catalog::check_catalog_from(
+                &data,
+                user_agent,
+                ua_config,
+                engine_version.as_deref(),
+            )
+        }
+    }
+}
+
 /// Validate a profile about to be written. Ok(findings) when the save may
 /// proceed (findings may still carry warnings); Err with the structured
 /// findings JSON when a hard rule blocks it.
@@ -100,13 +138,11 @@ pub fn enforce(stored: &StoredProfile) -> anyhow::Result<Vec<Finding>> {
     // Phase 5.4.2.4: catalog re-derivation at the write boundary. When the
     // profile carries a catalog selection, the effective UA (or, for a
     // manual override, the catalog baseline) must equal the UA re-derived
-    // from the pinned bundled catalog. The engine descriptor here is the
-    // runtime's actual installed engine — never the compiled-in fallback
-    // engine_major() uses for the legacy validator.
+    // from the catalog the selection names. The engine descriptor here is
+    // the runtime's actual installed engine — never the compiled-in
+    // fallback engine_major() uses for the legacy validator.
     if let Some(cfg) = stored.config.get("ua_config") {
-        if let Err(message) =
-            ua_validation::catalog::check_catalog(&input.user_agent, cfg, crate::runtime::engine_version().as_deref())
-        {
+        if let Err(message) = check_profile_catalog(&input.user_agent, cfg) {
             let mut all: Vec<Value> = findings
                 .iter()
                 .map(|f| json!({

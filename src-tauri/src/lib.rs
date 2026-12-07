@@ -18,6 +18,7 @@ mod store;
 mod sync_bus;
 mod cdp;
 mod catalog_store;
+mod catalog_store_boundary;
 mod requests;
 mod db;
 mod modguard;

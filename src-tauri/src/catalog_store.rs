@@ -1367,6 +1367,41 @@ pub fn catalog_store_read_pointer(which: String) -> Result<Option<Vec<u8>>, Stri
     read_pointer_impl(&root, &which)
 }
 
+/* ---- Write-boundary reads (v2.3.0 Stage 2C) --------------------
+ * The profile-write boundary re-derives catalog selections against
+ * the active verified snapshot (see catalog_store_boundary.rs).
+ * These are the store's own read primitives, exposed crate-locally
+ * — same root confinement, same release-ID and file-name
+ * validation as the Tauri command surface; nothing new is
+ * reachable from outside the process. */
+
+pub(crate) fn boundary_read_pointer(which: &str) -> Result<Option<Vec<u8>>, String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    read_pointer_impl(&root, which)
+}
+
+pub(crate) fn boundary_read_snapshot_file(
+    release_id: &str,
+    name: &str,
+) -> Result<Vec<u8>, String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    read_file_impl(&root, "snapshots", release_id, name)
+}
+
+pub(crate) fn boundary_snapshot_file_path(
+    release_id: &str,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let root = store_root()?;
+    ensure_root(&root)?;
+    if !valid_file_name(name) {
+        return err("catalog store: unknown file name");
+    }
+    Ok(area_dir(&root, "snapshots", release_id)?.join(name))
+}
+
 #[tauri::command]
 pub fn catalog_store_restore_bundled() -> Result<(), String> {
     let root = store_root()?;

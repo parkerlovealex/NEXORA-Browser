@@ -236,9 +236,25 @@ jobs:
           Add-Type -AssemblyName UIAutomationTypes
           $AE = [System.Windows.Automation.AutomationElement]
           function Get-Root {
-            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-            if (-not $p) { return $null }
-            try { return $AE::FromHandle($p.MainWindowHandle) } catch { return $null }
+            # The process can hold more than one window over a long
+            # session (a recreated main window, a stub left by an
+            # earlier instance): score every candidate window by its
+            # UIA tree size and drive the richest one. (First rig
+            # run: after the catalog phase the first handle's tree
+            # had collapsed to 89 elements and 'All profiles' was
+            # unreachable through it, while the gate check moments
+            # earlier had seen the full tree.)
+            $best = $null; $bestCount = -1
+            $procs = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+            foreach ($p in $procs) {
+              try {
+                $r = $AE::FromHandle($p.MainWindowHandle)
+                if (-not $r) { continue }
+                $c = (All-Elements $r).Count
+                if ($c -gt $bestCount) { $best = $r; $bestCount = $c }
+              } catch {}
+            }
+            return $best
           }
           function Find-ByName($root, $name) {
             # Manual enumeration, NOT a Name PropertyCondition search:
@@ -269,6 +285,12 @@ jobs:
             }
             $lines | Set-Content (Join-Path $ev $file)
             Note "UIA tree dumped: $file ($($lines.Count) elements)"
+            # A small tree means the driven window is not the loaded
+            # app: echo its names into the step log itself, where a
+            # rig iteration can read them without the artifact.
+            if ($lines.Count -le 200) {
+              foreach ($l in $lines) { Note "tree: $l" }
+            }
           }
           function Wait-Element($name, $timeoutSec) {
             for ($i = 0; $i -lt $timeoutSec; $i++) {
@@ -590,6 +612,16 @@ jobs:
             Dismiss-Onboarding 20 | Out-Null
             $np = Wait-TextLike 'New profile' 5
             if (-not $np) {
+              # Name what the sidebar actually exposes before
+              # clicking, so a rig iteration can see it in the log.
+              $root = Get-Root
+              if ($root) {
+                $names = @()
+                foreach ($el in (All-Elements $root)) {
+                  try { $n = $el.Current.Name; if ($n -and $n -match '(?i)profile|prox|settings') { $names += $n } } catch {}
+                }
+                Note "sidebar candidates: $(($names | Select-Object -Unique) -join ' | ')"
+              }
               Click-ByName 'All profiles' 60
               $np = Wait-TextLike 'New profile' 60
             }

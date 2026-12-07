@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import type { CatalogLoadResult, CatalogSnapshot } from "./catalogLoader.ts";
+import { catalogRead, type CatalogRead } from "./catalogRead.ts";
 import {
   resolveCatalog,
   rollBackCatalog,
@@ -665,4 +666,16 @@ export function useBundledCatalog(): CatalogSnapshot | null {
     void load();
   }, [load]);
   return snapshot;
+}
+
+/** The CatalogRead facade over the active snapshot (v2.3.0
+ *  Stage 2A): the single read interface catalog consumers use.
+ *  Null exactly when useBundledCatalog is null; the facade is
+ *  rebuilt only when the resolved snapshot changes, so every read
+ *  a consumer makes in a session resolves from the one release the
+ *  resolver settled on — rollback and fallback included, since
+ *  they decide which snapshot that is. */
+export function useCatalogRead(): CatalogRead | null {
+  const snapshot = useBundledCatalog();
+  return useMemo(() => (snapshot === null ? null : catalogRead(snapshot)), [snapshot]);
 }

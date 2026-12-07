@@ -69,6 +69,7 @@ export function desktopCatalogOptions(
 ): CatalogOptionsResult {
   if (!engine.ok) return { ok: false, error: engine.error };
   const options: CatalogOption[] = [];
+  const enumerated = new Set<string>();
   for (const platform of ["windows", "macos"] as const) {
     const browsers = read.desktopBrowsers(platform);
     for (const [browserId, browser] of Object.entries<any>(browsers)) {
@@ -76,6 +77,7 @@ export function desktopCatalogOptions(
       for (const record of versions) {
         const browserVersion = record?.uaVersion;
         if (typeof browserVersion !== "string" || browserVersion === "") continue;
+        enumerated.add(`${platform}:${browserId}`);
         const selection: UaSelection = {
           catalog_release_id: read.releaseId,
           platform,
@@ -88,6 +90,38 @@ export function desktopCatalogOptions(
           optionFromGeneration(selection, generateBrowserUa(read, selection, { engineVersion: engine.engineVersion })),
         );
       }
+    }
+  }
+  // Unified-only desktop browsers (v2.3.0 Stage 2C): a verified
+  // unified template whose (platform, browser) pair the legacy
+  // desktop records do not enumerate at all — Yandex is the live
+  // case — is offered at the one browser version the unified
+  // catalog records for it, its fixture pairing's browser version,
+  // and judged by the same generator. Pairs the legacy enumeration
+  // already covers are never duplicated here; their versions are
+  // judged through the unified engine by the loop above.
+  if (read.hasUnifiedDataset()) {
+    for (const template of read.unifiedTemplates() ?? []) {
+      const platform = template?.os_id;
+      const browserId = template?.browser_id;
+      if (platform !== "windows" && platform !== "macos") continue;
+      if (typeof browserId !== "string" || browserId === "") continue;
+      if (template?.scope_status !== "active") continue;
+      if (enumerated.has(`${platform}:${browserId}`)) continue;
+      const browserVersion = template?.fixture?.browser_version;
+      if (typeof browserVersion !== "string" || browserVersion === "") continue;
+      enumerated.add(`${platform}:${browserId}`);
+      const selection: UaSelection = {
+        catalog_release_id: read.releaseId,
+        platform,
+        device_id: null,
+        browser_id: browserId,
+        browser_version: browserVersion,
+        template_id: null,
+      };
+      options.push(
+        optionFromGeneration(selection, generateBrowserUa(read, selection, { engineVersion: engine.engineVersion })),
+      );
     }
   }
   return { ok: true, options };

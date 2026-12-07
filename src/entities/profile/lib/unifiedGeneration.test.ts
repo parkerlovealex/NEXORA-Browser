@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadCatalogSnapshot, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
 import { catalogRead } from "../../catalog/model/catalogRead.ts";
+import { catalogEngineVersion } from "./catalogEngine.ts";
+import { desktopCatalogOptions } from "./catalogPicker.ts";
 import { generateBrowserUa } from "./uaGenerator.ts";
 import type { UaSelection } from "../model/types.ts";
 
@@ -87,6 +89,18 @@ function syntheticUnifiedDataset(): any {
     lit("s09", " "),
     tok("s10", "OPR", "browser_version", { roles: ["browser-version"], version_format: "reduced-major" }),
   ];
+  const yandexSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    winPlat,
+    lit("s03", ") "),
+    frozen("s04", "AppleWebKit", "537.36"),
+    lit("s05", " (KHTML, like Gecko) "),
+    tok("s06", "Chrome", "engine_version", { roles: ["engine-version"], version_format: "reduced-major" }),
+    lit("s07", " "),
+    frozen("s08", "Safari", "537.36"),
+    lit("s09", " "),
+    tok("s10", "YaBrowser", "browser_version", { roles: ["browser-version"], version_format: "full" }),
+  ];
   const safariSeq = [
     lit("s01", "Mozilla/5.0 ("),
     plat("s02", "pt.macos.intel", "underscore"),
@@ -110,14 +124,14 @@ function syntheticUnifiedDataset(): any {
     dataset: {
       catalog_version: "2026.11.28.3",
       schema_version: 1,
-      verified_template_count: 4,
+      verified_template_count: 5,
       candidate_count: 0,
       deferred_template_count: 0,
-      total_known_combinations: 4,
+      total_known_combinations: 5,
     },
     sections: {
       operating_systems: [{ id: "windows" }, { id: "macos" }],
-      browsers: [{ id: "chrome" }, { id: "firefox" }, { id: "opera" }, { id: "safari" }, { id: "edge" }],
+      browsers: [{ id: "chrome" }, { id: "firefox" }, { id: "opera" }, { id: "safari" }, { id: "edge" }, { id: "yandex" }],
       platform_tokens: [
         { id: "pt.windows.win64-x64", os_id: "windows", token_text: "Windows NT {os_version_token}; Win64; x64", os_version_token_format: "nt-version" },
         { id: "pt.macos.intel", os_id: "macos", token_text: "Macintosh; Intel Mac OS X {os_version_token}", os_version_token_format: "underscore" },
@@ -125,7 +139,14 @@ function syntheticUnifiedDataset(): any {
       ua_templates: [
         tpl({ id: "tpl.windows.chrome", os_id: "windows", browser_id: "chrome", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: chromeSeq }),
         tpl({ id: "tpl.windows.firefox", os_id: "windows", browser_id: "firefox", platform_token_id: "pt.windows.win64-x64", engine_family: "gecko", token_sequence: firefoxSeq }),
-        tpl({ id: "tpl.windows.opera", os_id: "windows", browser_id: "opera", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: operaSeq }),
+        tpl({
+          id: "tpl.windows.opera", os_id: "windows", browser_id: "opera", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: operaSeq,
+          fixture: { ua_string: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0", browser_version: "140.0.0.0", engine_version: "157.0.0.0", os_version_token: "10.0" },
+        }),
+        tpl({
+          id: "tpl.windows.yandex", os_id: "windows", browser_id: "yandex", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: yandexSeq,
+          fixture: { ua_string: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 YaBrowser/26.10.0.0", browser_version: "26.10.0.0", engine_version: "152.0.0.0", os_version_token: "10.0" },
+        }),
         tpl({
           id: "tpl.macos.safari",
           os_id: "macos",
@@ -145,6 +166,7 @@ function syntheticUnifiedDataset(): any {
           version_groups: [{ group_id: "vg.browser", source: "browser_version", member_segment_ids: ["s04", "s08"] }],
         },
         { template_id: "tpl.windows.opera", coupling: ["independent"], version_groups: [] },
+        { template_id: "tpl.windows.yandex", coupling: ["independent"], version_groups: [] },
         { template_id: "tpl.macos.safari", coupling: ["frozen-engine"], version_groups: [] },
       ],
       webgl_references: [],
@@ -209,15 +231,65 @@ test("unified desktop: a Firefox selection generates through the shared group an
   assert.equal(res.application, "not-applicable");
 });
 
-test("unified desktop: an Opera selection fails closed — a selection carries no engine version and none is borrowed", async () => {
+test("unified desktop: an Opera selection resolves its engine version from the catalog's recorded pairing (Stage 2C)", async () => {
   const snapshot = await unifiedSnapshot();
+  // The template record pairs Opera 140.0.0.0 with engine 157.0.0.0;
+  // the two are resolved independently and neither rewrites the
+  // other — the UA carries Chrome/157 and OPR/140.
   const res = generateBrowserUa(
     catalogRead(snapshot),
     selection({ browser_id: "opera", browser_version: "140.0.0.0" }),
+    { engineVersion: "157.0.0.0" },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(
+    res.ua,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0",
+  );
+  assert.equal(res.application, "eligible");
+});
+
+test("unified desktop: an Opera selection at a browser version with no recorded pairing fails closed", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_id: "opera", browser_version: "141.0.0.0" }),
     { engineVersion: "158.0.0.0" },
   );
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /never inferred from the browser version/);
+});
+
+test("unified desktop: a template whose record carries no pairing fails closed", async () => {
+  const snapshot = await unifiedSnapshot();
+  const dataset = JSON.parse(JSON.stringify(snapshot.unifiedCatalog));
+  const opera = dataset.sections.ua_templates.find((t: any) => t.id === "tpl.windows.opera");
+  opera.fixture = null;
+  const mutated = { ...snapshot, unifiedCatalog: dataset };
+  const res = generateBrowserUa(
+    catalogRead(mutated),
+    selection({ browser_id: "opera", browser_version: "140.0.0.0" }),
+    { engineVersion: "157.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /records no browser\/engine version pairing/);
+});
+
+test("unified desktop: a Yandex selection resolves through its recorded pairing (Stage 2C)", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_id: "yandex", browser_version: "26.10.0.0" }),
+    { engineVersion: "152.0.0.0" },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(
+    res.ua,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 YaBrowser/26.10.0.0",
+  );
+  assert.equal(res.application, "eligible");
 });
 
 test("unified desktop: an excluded combination (Windows + Safari) is refused as excluded", async () => {
@@ -256,6 +328,28 @@ test("unified desktop: macOS Safari generates from its template and is not-appli
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
   );
   assert.equal(res.application, "not-applicable");
+});
+
+test("unified picker: the unified-only Yandex pair is offered once, at its recorded version (Stage 2C)", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = desktopCatalogOptions(
+    catalogRead(snapshot),
+    catalogEngineVersion({ engine_version: "152.0.0.0" }),
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  const yandex = res.options.filter((o) => o.browserId === "yandex");
+  assert.equal(yandex.length, 1);
+  assert.equal(yandex[0].platform, "windows");
+  assert.equal(yandex[0].browserVersion, "26.10.0.0");
+  assert.equal(yandex[0].status, "eligible");
+  assert.equal(
+    yandex[0].ua,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 YaBrowser/26.10.0.0",
+  );
+  // No legacy-covered pair is duplicated by the unified pass.
+  const keys = res.options.map((o) => `${o.platform}:${o.browserId}:${o.browserVersion}`);
+  assert.equal(new Set(keys).size, keys.length);
 });
 
 test("unified snapshot: the Chromium H2 rule still applies to unified output", async () => {

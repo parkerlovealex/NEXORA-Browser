@@ -1,5 +1,9 @@
 import type { CatalogRead } from "../../catalog/model/catalogRead.ts";
-import { generateUnifiedUa, resolveUnifiedTemplate } from "../../catalog/model/unifiedEngine.ts";
+import {
+  generateUnifiedUa,
+  resolveUnifiedMaterializationInputs,
+  resolveUnifiedTemplate,
+} from "../../catalog/model/unifiedEngine.ts";
 import type { UaSelection } from "../model/types.ts";
 
 /** Catalog UA generation core (Phase 5.4.2.1). Pure and deterministic: the
@@ -26,8 +30,21 @@ import type { UaSelection } from "../model/types.ts";
  *  records of any snapshot. A genuinely legacy-only snapshot keeps
  *  the legacy construction below, unchanged. Android device
  *  generation (whose unified templates deliberately carry no
- *  device or build segments) and the iOS deferral are untouched;
- *  profile materialization migration is a later stage.
+ *  device or build segments) and the iOS deferral are untouched.
+ *
+ *  Materialization (v2.3.0 Stage 2C): this generator is the one
+ *  route every profile-generation path funnels through — the
+ *  desktop and Android pickers, explicit UA regeneration, and the
+ *  template path — so on a unified snapshot a desktop selection now
+ *  resolves its engine version at generation time through the
+ *  unified catalog's own recorded pairing for the resolved
+ *  template (see resolveUnifiedMaterializationInputs): Edge,
+ *  Opera and Yandex selections generate with the engine version
+ *  the catalog pairs with the selected browser version, and a
+ *  browser version with no recorded pairing fails closed. No
+ *  profile field was added to carry an engine version; the
+ *  resolution is re-derived from the active snapshot on every
+ *  generation, exactly like the UA itself.
  *
  *  The runtime engine descriptor is an explicit input (Phase 5.4.2.3,
  *  catalog flows only): it comes from runtime::engine_version() via the
@@ -146,19 +163,19 @@ function checkRelease(read: CatalogRead, selection: UaSelection): string | null 
   return null;
 }
 
-/** Desktop generation from the unified dataset (v2.3.0 Stage 2B).
+/** Desktop generation from the unified dataset (v2.3.0 Stage 2B;
+ *  materialization resolution added in Stage 2C).
  *  When the active snapshot carries a verified unified dataset it
  *  is the authoritative generation source for desktop selections:
  *  the (platform, browser) pair resolves to its one verified
  *  unified template — an excluded combination or a pair with no
- *  verified template fails closed — and the unified engine
- *  assembles the UA from the template's token sequence. The
- *  selection supplies only the browser version; a template whose
- *  bindings require an engine version (the independent couplings)
- *  fails here, because a selection carries no engine version and
- *  one is never borrowed from the legacy desktop record or inferred
- *  from the browser version. Applicability is judged from the
- *  unified record's own engine family, with the same H2 rule the
+ *  verified template fails closed — the selection's versions are
+ *  resolved through the template's declared bindings (an engine
+ *  version comes only from the catalog's recorded pairing for
+ *  that template; a browser version without one fails closed),
+ *  and the unified engine assembles the UA from the template's
+ *  token sequence. Applicability is judged from the unified
+ *  record's own engine family, with the same H2 rule the
  *  application-template path enforces: a Chromium token in the
  *  rendered UA must match the installed engine major. */
 function generateDesktopUaUnified(
@@ -171,7 +188,9 @@ function generateDesktopUaUnified(
   const resolved = resolveUnifiedTemplate(read, platform, browserId);
   if (!resolved.ok) return fail(resolved.error);
   const template = resolved.template;
-  const generated = generateUnifiedUa(read, template.id, { browserVersion });
+  const inputs = resolveUnifiedMaterializationInputs(read, template, browserVersion);
+  if (!inputs.ok) return fail(inputs.error);
+  const generated = generateUnifiedUa(read, template.id, inputs.inputs);
   if (!generated.ok) return fail(generated.error);
   const family = template.engine_family;
   if (family === "gecko" || family === "webkit") {

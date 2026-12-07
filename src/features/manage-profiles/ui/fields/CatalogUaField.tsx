@@ -28,6 +28,7 @@ const BROWSER_NAMES: Record<string, string> = {
   opera: "Opera",
   firefox: "Firefox",
   safari: "Safari",
+  yandex: "Yandex",
 };
 const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", macos: "macOS" };
 

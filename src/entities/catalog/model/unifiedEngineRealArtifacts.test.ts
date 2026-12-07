@@ -13,6 +13,8 @@ import {
 import { catalogRead, type CatalogRead } from "./catalogRead.ts";
 import { generateUnifiedUa, resolveUnifiedTemplate } from "./unifiedEngine.ts";
 import { generateBrowserUa } from "../../profile/lib/uaGenerator.ts";
+import { catalogEngineVersion } from "../../profile/lib/catalogEngine.ts";
+import { desktopCatalogOptions, regenerateSelection } from "../../profile/lib/catalogPicker.ts";
 
 /** Real-artifact unified-engine suite (v2.3.0 Stage 2B).
  *
@@ -245,6 +247,12 @@ realTest("sequence 6: desktop selections route through the unified engine in gen
     assert.equal(chrome.ua, chromeTemplate.fixture.ua_string);
     assert.equal(chrome.application, "eligible");
   }
+  // Stage 2C: the Opera selection now resolves its recorded
+  // pairing (Opera 140.0.0.0 → engine 157.0.0.0) and generates —
+  // against a 158 descriptor the generated Chromium token (157)
+  // then fails the H2 engine-major rule, which is the failure
+  // this assertion pins. The pairing resolution itself is proven
+  // by the materialization tests below.
   const opera = generateBrowserUa(
     read,
     {
@@ -258,7 +266,105 @@ realTest("sequence 6: desktop selections route through the unified engine in gen
     { engineVersion: "158.0.0.0" },
   );
   assert.equal(opera.ok, false);
-  if (!opera.ok) assert.match(opera.error, /never inferred from the browser version/);
+  if (!opera.ok) assert.match(opera.error, /engine major mismatch/);
+});
+
+/** Stage 2C materialization: a desktop browser selection carries
+ *  only a browser version; the engine version an independent
+ *  coupling needs must come from the template's recorded pairing.
+ *  These tests drive the REAL profile-generation entry points
+ *  (generateBrowserUa, the picker, regenerateSelection) over the
+ *  published datasets. */
+function browserSelection(releaseId: string, template: any): any {
+  return {
+    catalog_release_id: releaseId,
+    platform: template.os_id,
+    device_id: null,
+    browser_id: template.browser_id,
+    browser_version: template.fixture.browser_version,
+    template_id: null,
+  };
+}
+
+for (const releaseId of [SEQ5, SEQ6]) {
+  realTest(`${releaseId}: every verified desktop template materializes through generateBrowserUa at its recorded inputs`, async () => {
+    const read = catalogRead(await loadRealSnapshot(releaseId));
+    const desktop = (read.unifiedTemplates() ?? []).filter(
+      (t: any) => t.scope_status === "active" && (t.os_id === "windows" || t.os_id === "macos"),
+    );
+    assert.equal(desktop.length, 10, `${releaseId}: 10 verified desktop templates`);
+    for (const template of desktop) {
+      const descriptor = template.fixture.engine_version ?? template.fixture.browser_version;
+      const res = generateBrowserUa(read, browserSelection(releaseId, template), { engineVersion: descriptor });
+      assert.equal(res.ok, true, `${releaseId}/${template.id}: ${JSON.stringify(res)}`);
+      if (!res.ok) continue;
+      assert.equal(res.ua, template.fixture.ua_string, `${releaseId}/${template.id}: byte-exact vs the recorded fixture`);
+    }
+  });
+
+  realTest(`${releaseId}: Edge, Opera and Yandex resolve their engine versions from the recorded pairing — and only from it`, async () => {
+    const read = catalogRead(await loadRealSnapshot(releaseId));
+    const independent = (read.unifiedTemplates() ?? []).filter(
+      (t: any) =>
+        t.scope_status === "active" &&
+        (t.os_id === "windows" || t.os_id === "macos") &&
+        ["edge", "opera", "yandex"].includes(t.browser_id),
+    );
+    assert.equal(independent.length, 5, `${releaseId}: Edge/Opera/Yandex desktop templates (macOS Edge is an excluded pair)`);
+    for (const template of independent) {
+      const fx = template.fixture;
+      const res = generateBrowserUa(read, browserSelection(releaseId, template), { engineVersion: fx.engine_version });
+      assert.equal(res.ok, true, `${releaseId}/${template.id}: ${JSON.stringify(res)}`);
+      if (res.ok) {
+        assert.equal(res.ua, fx.ua_string, `${releaseId}/${template.id}: byte-exact`);
+        assert.equal(res.application, "eligible", `${releaseId}/${template.id}`);
+      }
+      // A browser version the catalog does not pair with an engine
+      // version fails closed — never inferred, never substituted.
+      const unrecorded = generateBrowserUa(
+        read,
+        { ...browserSelection(releaseId, template), browser_version: "999.0.0.0" },
+        { engineVersion: fx.engine_version },
+      );
+      assert.equal(unrecorded.ok, false, `${releaseId}/${template.id}: an unpaired version must fail`);
+      if (!unrecorded.ok) assert.match(unrecorded.error, /never inferred/, `${releaseId}/${template.id}`);
+    }
+  });
+}
+
+realTest("sequence 6: explicit regeneration of a stored Edge selection re-derives the same UA through the unified engine", async () => {
+  const read = catalogRead(await loadRealSnapshot(SEQ6));
+  const template = read.unifiedTemplate("tpl.windows.edge");
+  const engine = catalogEngineVersion({ engine_version: template.fixture.engine_version });
+  const res = regenerateSelection(read, browserSelection(SEQ6, template), engine);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(res.ua, template.fixture.ua_string);
+});
+
+realTest("sequence 6: the picker offers the unified-only Yandex pairs and the recorded Edge pair as eligible options", async () => {
+  const read = catalogRead(await loadRealSnapshot(SEQ6));
+  const at158 = desktopCatalogOptions(read, catalogEngineVersion({ engine_version: "158.0.0.0" }));
+  assert.equal(at158.ok, true, JSON.stringify(at158));
+  if (!at158.ok) return;
+  const yandex = at158.options.filter((o) => o.browserId === "yandex");
+  assert.equal(yandex.length, 2, "windows + macos Yandex, offered once each");
+  for (const option of yandex) {
+    const template = read.unifiedTemplate(`tpl.${option.platform}.yandex`);
+    assert.equal(option.browserVersion, template.fixture.browser_version);
+    assert.equal(option.selection.catalog_release_id, SEQ6);
+  }
+  const edge = at158.options.find((o) => o.platform === "windows" && o.browserId === "edge" && o.browserVersion === "158.0.0.0");
+  assert.ok(edge, "the recorded Edge pair is enumerated");
+  assert.equal(edge.status, "eligible");
+  assert.equal(edge.ua, read.unifiedTemplate("tpl.windows.edge").fixture.ua_string);
+  const at152 = desktopCatalogOptions(read, catalogEngineVersion({ engine_version: "152.0.0.0" }));
+  assert.equal(at152.ok, true, JSON.stringify(at152));
+  if (!at152.ok) return;
+  const winYandex = at152.options.find((o) => o.platform === "windows" && o.browserId === "yandex");
+  assert.ok(winYandex);
+  assert.equal(winYandex.status, "eligible");
+  assert.equal(winYandex.ua, read.unifiedTemplate("tpl.windows.yandex").fixture.ua_string);
 });
 
 realTest("sequence 6: a missing Android build fails closed on the unified snapshot too", async () => {

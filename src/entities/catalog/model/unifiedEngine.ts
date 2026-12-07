@@ -295,6 +295,76 @@ export function resolveUnifiedTemplate(
   return { ok: true, template: matches[0] };
 }
 
+/** Whether assembling this template requires an engine-version
+ *  input: a token segment bound directly to the engine version, or
+ *  a member of a shared version group whose declared source is the
+ *  engine version. Judged only from the template's own token
+ *  sequence and its version mapping's declared bindings. */
+function templateNeedsEngineVersion(read: CatalogRead, template: any): boolean {
+  const mapping = read.versionMapping(template.id);
+  const groups = new Map<string, any>(
+    (Array.isArray(mapping?.version_groups) ? mapping.version_groups : [])
+      .filter((g: any) => isObj(g) && isNonEmptyStr(g.group_id))
+      .map((g: any) => [g.group_id as string, g]),
+  );
+  for (const segment of read.tokenSequence(template.id) ?? []) {
+    if (!isObj(segment) || segment.kind !== "token") continue;
+    if (segment.version_source === "engine_version") return true;
+    if (segment.version_source === "shared_version_group") {
+      const group = groups.get(segment.version_group_id);
+      if (group !== undefined && group.source === "engine_version") return true;
+    }
+  }
+  return false;
+}
+
+export type UnifiedMaterializationResult =
+  | { ok: true; inputs: UnifiedVersionInputs }
+  | { ok: false; error: string };
+
+/** Materialization-time version resolution (v2.3.0 Stage 2C).
+ *  Profile generation selects a template and a browser version; the
+ *  engine version such a selection needs is resolved HERE, from the
+ *  active catalog alone: when the template's declared bindings
+ *  require an engine version, the only engine version the catalog
+ *  supplies for that template is the one its own record pairs with
+ *  a browser version — the template's recorded fixture pairing,
+ *  which its version mapping's coupling declares (for the
+ *  independent couplings — Edge, Opera, Yandex — the two values are
+ *  separate recorded facts, never assumed equal). A selection whose
+ *  browser version is the recorded one resolves to the recorded
+ *  pair; any other browser version has NO recorded pairing and
+ *  fails closed. An engine version is never inferred from the
+ *  browser version, never borrowed from another record, and never
+ *  replaced by a hardcoded substitute. Templates whose bindings
+ *  need no engine version resolve to the browser version alone. */
+export function resolveUnifiedMaterializationInputs(
+  read: CatalogRead,
+  template: any,
+  browserVersion: string,
+): UnifiedMaterializationResult {
+  const failMat = (error: string): UnifiedMaterializationResult => ({ ok: false, error });
+  if (!templateNeedsEngineVersion(read, template)) {
+    return { ok: true, inputs: { browserVersion } };
+  }
+  const fixture = isObj(template?.fixture) ? template.fixture : null;
+  const recordedBrowser =
+    fixture !== null && isNonEmptyStr(fixture.browser_version) ? (fixture.browser_version as string) : null;
+  const recordedEngine =
+    fixture !== null && isNonEmptyStr(fixture.engine_version) ? (fixture.engine_version as string) : null;
+  if (recordedBrowser === null || recordedEngine === null) {
+    return failMat(
+      `template "${template.id}" requires an engine version from its version mapping, but the catalog records no browser/engine version pairing for it; generation fails closed — an engine version is never inferred from the browser version`,
+    );
+  }
+  if (recordedBrowser !== browserVersion) {
+    return failMat(
+      `the unified catalog records an engine version for ${template.browser_id} only paired with browser version ${recordedBrowser} (engine ${recordedEngine}); no engine version is recorded for browser version ${browserVersion}, and one is never inferred from the browser version`,
+    );
+  }
+  return { ok: true, inputs: { browserVersion, engineVersion: recordedEngine } };
+}
+
 /** Generate a UA from one verified unified template, by its exact
  *  template id, assembling its ordered token sequence from the
  *  declared bindings and the supplied version inputs. */

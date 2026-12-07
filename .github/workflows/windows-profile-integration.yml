@@ -740,6 +740,31 @@ jobs:
             Dump-Tree "uia-apply-$($browser -replace '[^A-Za-z0-9]','_').txt"; Save-Shot 'fail-apply.png'
             Fail "Apply button not found for catalog row: $browser $version"
           }
+          function Wait-CatalogRows($timeoutSec) {
+            # The picker's decisions need the installed engine
+            # descriptor (the GPU-compat probe supplies it
+            # asynchronously): opened too early, the field renders
+            # "engine unknown: the installed engine descriptor is
+            # unavailable" and no rows at all (fifth rig run). Wait
+            # until at least one eligible row's Apply button exists.
+            $deadline = (Get-Date).AddSeconds($timeoutSec)
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $el.Current.Name -eq 'Apply') {
+                      Note 'catalog rows ready (an eligible Apply exists)'
+                      return $true
+                    }
+                  } catch {}
+                }
+              }
+              Start-Sleep 3
+            }
+            Dump-Tree 'uia-catalog-rows-fail.txt'; Save-Shot 'fail-catalog-rows.png'
+            Fail "catalog rows never became ready within ${timeoutSec}s (engine descriptor unavailable?)"
+          }
           function Create-ProfileWithPick($name, $browser, $version) {
             Open-ProfilesSection
             Click-ByName 'New profile' 60
@@ -752,6 +777,7 @@ jobs:
             Click-ByName 'Fingerprint' 60
             $ct = Wait-TextLike 'Catalog user agent' 60
             if (-not $ct) { Dump-Tree 'uia-catalog-field-fail.txt'; Save-Shot 'fail-catalog-field.png'; Fail 'Catalog user agent field did not appear' }
+            Wait-CatalogRows 420 | Out-Null
             Click-ApplyFor $browser $version
             Save-Shot "ui-create-$($name -replace '[^A-Za-z0-9]','_').png"
             Click-ByName 'Create profile' 60
@@ -769,6 +795,7 @@ jobs:
             Click-ByName 'Fingerprint' 60
             $ct = Wait-TextLike 'Catalog user agent' 60
             if (-not $ct) { Dump-Tree 'uia-edit-catalog-fail.txt'; Fail "Catalog user agent field did not appear in edit form for: $name" }
+            Wait-CatalogRows 420 | Out-Null
             Note "edit form open: $name"
           }
 

@@ -4,11 +4,13 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
+  loadCatalogSnapshot,
   parseManifestTable,
   validateCatalogSnapshot,
   type CatalogFiles,
   type GroupedIndexAttestation,
 } from "./catalogLoader.ts";
+import { catalogRead } from "./catalogRead.ts";
 import { verifySignedCatalogManifest } from "./catalogVerify.ts";
 import { catalogReleaseAssetUrl } from "./catalogPointer.ts";
 import {
@@ -430,4 +432,130 @@ realTest("snapshot validation rejects a wrong grouped attestation and a tampered
   const bad2 = await validateCatalogSnapshot({ ...files, uaCatalog: tampered });
   assert.equal(bad2.ok, false);
   if (!bad2.ok) assert.match(bad2.error, /unified-catalog\.json hash does not match/);
+});
+
+/* ---- The CatalogRead facade over the real snapshots (Stage 2A) ---- */
+
+function bundledBytes(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(new URL(`../../../../public/catalog/${name}`, import.meta.url)));
+}
+
+realTest("CatalogRead facade: one release per facade across catch-up, rollback and the bundled fallback", async () => {
+  const releases = RELEASES.map(({ id, sequence }) => loadRelease(id, sequence));
+  const attestation = loadAttestation();
+  const store = new RealStore(networkFor(releases), attestation);
+  const bundledBaseline: CatalogBaseline = {
+    releaseId: "2026.11.28.3",
+    releaseSequence: 3,
+    source: "bundled",
+  };
+  const chain = await runCatalogCatchUp(releases.map(offerFor), bundledBaseline, { store });
+  assert.equal(chain.status, "activated", JSON.stringify(chain));
+
+  // Sequence 6 active: the facade serves the unified dataset of
+  // THIS release, and the legacy plane of the SAME release.
+  const atSix = await resolveCatalog({ store, loadBundled: noBundled });
+  assert.equal(atSix.result.ok, true, atSix.result.ok ? "" : atSix.result.error);
+  if (!atSix.result.ok) return;
+  const read6 = catalogRead(atSix.result.snapshot);
+  assert.equal(read6.releaseId, SEQ6);
+  assert.equal(read6.releaseSequence, 6);
+  assert.equal(read6.hasUnifiedDataset(), true);
+  assert.equal(read6.unifiedCatalogVersion(), SEQ6);
+  assert.deepEqual(read6.datasetCounts(), {
+    verified: 15,
+    candidate: 7,
+    deferred: 2,
+    totalKnownCombinations: 24,
+  });
+  const classes = read6.templateClassifications();
+  assert.equal(classes?.length, 24);
+  assert.equal(classes?.filter((e) => e.classification === "verified").length, 15);
+  assert.equal(classes?.filter((e) => e.classification === "candidate").length, 7);
+  assert.equal(classes?.filter((e) => e.classification === "deferred").length, 2);
+  assert.equal(read6.templateClassification("tpl.windows.chrome"), "verified");
+  assert.equal(read6.templateClassification("tpl.ipad.safari"), "deferred");
+  assert.equal(read6.templateClassification("tpl.ipad.chrome"), "deferred");
+  assert.equal(read6.templateClassification("cand.android.edge"), "candidate");
+  assert.equal(read6.operatingSystems()?.length, 6);
+  assert.equal(read6.browserDefinitions()?.length, 6);
+  assert.equal(read6.platformTokens()?.length, 8);
+  assert.ok(read6.versionMapping("tpl.windows.chrome"));
+  assert.ok((read6.tokenSequence("tpl.windows.chrome") ?? []).length > 0);
+  assert.equal(
+    read6.templateProvenance("tpl.windows.chrome")?.source_observation.observation_verification_status,
+    "verified",
+  );
+  const refs = read6.referenceObservations();
+  assert.equal(refs?.webgl.length, 9);
+  assert.equal(refs?.screen.length, 15);
+  assert.equal(refs?.hardware.length, 17);
+  assert.equal(read6.hasGroupedIndex(), true);
+  assert.equal(read6.groupedIndexDeviceCount(), GROUPED_DEVICE_COUNT);
+  // The legacy plane of the same facade, from the same release.
+  assert.equal(read6.uaTemplateRecords().length, atSix.result.snapshot.counts.templates);
+  assert.ok(read6.desktopPlatform("windows"));
+
+  // Whole-snapshot rollback: the facade follows to sequence 5 —
+  // its unified dataset is sequence 5's own, never sequence 6's.
+  const rb = await rollBackCatalog({ store });
+  assert.equal(rb.status, "rolled-back", JSON.stringify(rb));
+  const atFive = await resolveCatalog({ store, loadBundled: noBundled });
+  assert.equal(atFive.result.ok, true, atFive.result.ok ? "" : atFive.result.error);
+  if (!atFive.result.ok) return;
+  const read5 = catalogRead(atFive.result.snapshot);
+  assert.equal(read5.releaseId, SEQ5);
+  assert.equal(read5.unifiedCatalogVersion(), SEQ5);
+  assert.deepEqual(read5.datasetCounts(), {
+    verified: 15,
+    candidate: 7,
+    deferred: 2,
+    totalKnownCombinations: 24,
+  });
+  assert.equal(read5.hasGroupedIndex(), false);
+  assert.equal(read5.groupedIndexDeviceCount(), null);
+
+  // Rollback to sequence 4: a fresh store whose catch-up stops at
+  // sequence 5, so its rollback lands on sequence 4 — a legacy-only
+  // snapshot, where the unified plane is absent and the legacy
+  // plane keeps working. (Rollback follows the pointer pair; the
+  // store above would roll forward to 6 again, by design.)
+  const store45 = new RealStore(networkFor(releases), attestation);
+  const chain45 = await runCatalogCatchUp(releases.slice(0, 2).map(offerFor), bundledBaseline, { store: store45 });
+  assert.equal(chain45.status, "activated", JSON.stringify(chain45));
+  const rb4 = await rollBackCatalog({ store: store45 });
+  assert.equal(rb4.status, "rolled-back", JSON.stringify(rb4));
+  if (rb4.status === "rolled-back") assert.equal(rb4.releaseId, SEQ4);
+  const atFour = await resolveCatalog({ store: store45, loadBundled: noBundled });
+  assert.equal(atFour.result.ok, true, atFour.result.ok ? "" : atFour.result.error);
+  if (!atFour.result.ok) return;
+  const read4 = catalogRead(atFour.result.snapshot);
+  assert.equal(read4.releaseId, SEQ4);
+  assert.equal(read4.hasUnifiedDataset(), false);
+  assert.equal(read4.unifiedCatalogVersion(), null);
+  assert.equal(read4.templateClassifications(), null);
+  assert.ok(read4.uaTemplateRecords().length > 0);
+  assert.ok(read4.desktopPlatform("windows"));
+
+  // The bundled fallback: an empty store resolves to the pinned
+  // bundled catalog, and the facade over it is legacy-only.
+  const empty = new RealStore(new Map(), attestation);
+  const bundled = await resolveCatalog({
+    store: empty,
+    loadBundled: () =>
+      loadCatalogSnapshot({
+        manifest: bundledBytes("catalog-manifest.json"),
+        desktop: bundledBytes("desktop-catalog.json"),
+        devices: bundledBytes("devices.json"),
+        uaTemplates: bundledBytes("ua_templates.json"),
+      }),
+  });
+  assert.equal(bundled.source, "bundled");
+  assert.equal(bundled.result.ok, true, bundled.result.ok ? "" : bundled.result.error);
+  if (!bundled.result.ok) return;
+  const readB = catalogRead(bundled.result.snapshot);
+  assert.equal(readB.releaseSequence, 3);
+  assert.equal(readB.hasUnifiedDataset(), false);
+  assert.equal(readB.templateClassifications(), null);
+  assert.ok(readB.uaTemplateRecords().length > 0);
 });

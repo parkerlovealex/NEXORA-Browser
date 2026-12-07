@@ -132,6 +132,7 @@ test("legacy-only snapshot: the unified plane is absent, judged once", () => {
   assert.equal(read.tokenSequence("tpl.windows.chrome"), null);
   assert.equal(read.templateProvenance("tpl.windows.chrome"), null);
   assert.equal(read.referenceObservations(), null);
+  assert.equal(read.exclusions(), null);
   assert.equal(read.templateClassifications(), null);
   assert.equal(read.templateClassification("tpl.windows.chrome"), null);
   // The legacy plane is unaffected by the missing dataset.
@@ -163,6 +164,7 @@ test("unified plane: definitions, tokens, bindings, provenance, observations", (
   );
   assert.equal(read.templateProvenance("cand.android.edge")?.note, "owner-supplied");
   assert.equal(read.templateProvenance("nope"), null);
+  assert.deepEqual(read.exclusions(), []);
   const refs = read.referenceObservations();
   assert.deepEqual(refs?.webgl.map((r: any) => r.id), ["webgl.1"]);
   assert.deepEqual(refs?.screen.map((r: any) => r.id), ["screen.1"]);

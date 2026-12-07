@@ -136,6 +136,11 @@ export interface CatalogRead {
   /** The recorded provenance of one template or candidate, or
    *  null when the dataset records none under that id. */
   templateProvenance(id: string): any | null;
+  /** The dataset's exclusion records (sections.exclusions), or
+   *  null on a legacy-only snapshot. Exclusions are prohibitions,
+   *  never generation input; the generation engine (Stage 2B)
+   *  enforces them, so they are readable here as data. */
+  exclusions(): any[] | null;
   /** The fingerprint reference observations (WebGL, screen and
    *  hardware reference sections), or null. */
   referenceObservations(): CatalogReferenceObservations | null;
@@ -267,6 +272,7 @@ export function catalogRead(snapshot: CatalogSnapshot): CatalogRead {
       if (record === null) return null;
       return record.provenance === undefined ? null : record.provenance;
     },
+    exclusions: () => sectionArray("exclusions"),
     referenceObservations: () => {
       if (sections === null) return null;
       const webgl = sectionArray("webgl_references");

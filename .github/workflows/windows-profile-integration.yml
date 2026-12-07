@@ -687,72 +687,60 @@ jobs:
             Type-Text $text
             Note "field set ($label)"
           }
-          function Click-ApplyFor($rowLabel) {
-            # Rows in the Windows and macOS groups can carry the same
-            # browser+version text: the target row is the one inside
-            # the Windows group (after the 'Windows' heading, before
-            # the 'macOS' heading), and its Apply is the Apply button
-            # nearest that row's vertical centre.
+          function Click-ApplyFor($browser, $version) {
+            # The picker renders each row's browser name and version
+            # as separate UIA text runs (the fourth rig run's
+            # diagnostics: Text 'Chrome', then the version text,
+            # then the row's Apply button, in document order), so
+            # the row is tracked as a small state machine over the
+            # enumerated tree, inside the Windows group only (after
+            # the group's 'Windows' heading, before 'macOS').
             $deadline = (Get-Date).AddSeconds(90)
             while ((Get-Date) -lt $deadline) {
               $root = Get-Root
               if ($root) {
                 $els = @(All-Elements $root)
-                $winY = $null; $macY = $null; $row = $null
+                $inCatalog = $false; $inWindows = $false
+                $pendBrowser = $null; $pendVersion = $null
                 foreach ($el in $els) {
                   try {
                     $n = $el.Current.Name
-                    $r = $el.Current.BoundingRectangle
-                    if ($n -eq 'Windows' -and $null -eq $winY) { $winY = $r.Y }
-                    if ($n -eq 'macOS' -and $null -eq $macY) { $macY = $r.Y }
-                    if ($n -eq $rowLabel -and $r.Width -gt 0) {
-                      if ($null -ne $winY -and $r.Y -gt $winY -and ($null -eq $macY -or $r.Y -lt $macY)) { $row = $el }
+                    if (-not $n) { continue }
+                    $ct = $el.Current.ControlType
+                    if ($n -eq 'Catalog user agent') { $inCatalog = $true; continue }
+                    if (-not $inCatalog) { continue }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -eq 'Windows') { $inWindows = $true; continue }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -eq 'macOS') { break }
+                    if (-not $inWindows) { continue }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -match '^(Chrome|Edge|Opera|Firefox|Safari|Yandex) (\d+(\.\d+)+)$') {
+                      $pendBrowser = $Matches[1]; $pendVersion = $Matches[2]; continue
+                    }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -in @('Chrome','Edge','Opera','Firefox','Safari','Yandex')) {
+                      $pendBrowser = $n; $pendVersion = $null; continue
+                    }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -match '^\d+(\.\d+)+$') {
+                      if ($pendBrowser) { $pendVersion = $n }
+                      continue
+                    }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Button -and $n -eq 'Apply') {
+                      if ($pendBrowser -eq $browser -and $pendVersion -eq $version) {
+                        if (-not (Invoke-Element $el)) { Fail "could not invoke Apply for row: $browser $version" }
+                        Note "catalog pick applied: $browser $version"
+                        Start-Sleep 2
+                        return
+                      }
+                      $pendBrowser = $null; $pendVersion = $null
+                      continue
                     }
                   } catch {}
-                }
-                if ($row) {
-                  $rr = $row.Current.BoundingRectangle
-                  $cy = $rr.Y + $rr.Height / 2
-                  $best = $null; $bestD = [double]::MaxValue
-                  foreach ($el in $els) {
-                    try {
-                      if ($el.Current.Name -ne 'Apply') { continue }
-                      $r = $el.Current.BoundingRectangle
-                      if ($r.Width -le 0) { continue }
-                      $d = [Math]::Abs(($r.Y + $r.Height / 2) - $cy)
-                      if ($d -lt $bestD) { $best = $el; $bestD = $d }
-                    } catch {}
-                  }
-                  if ($best -and $bestD -lt 80) {
-                    if (-not (Invoke-Element $best)) { Fail "could not invoke Apply for row: $rowLabel" }
-                    Note "catalog pick applied: $rowLabel"
-                    Start-Sleep 2
-                    return
-                  }
                 }
               }
               Start-Sleep 2
             }
-            Dump-Tree "uia-apply-$($rowLabel -replace '[^A-Za-z0-9]','_').txt"; Save-Shot 'fail-apply.png'
-            # Name the catalog field's actual UIA shape in the log:
-            # every element mentioning a browser, a platform, the
-            # catalog or an Apply/Selected button, with its type
-            # and vertical position.
-            $root2 = Get-Root
-            if ($root2) {
-              foreach ($el in (All-Elements $root2)) {
-                try {
-                  $n = $el.Current.Name
-                  if ($n -and $n -match '(?i)chrome|edge|opera|firefox|safari|yandex|windows|macos|catalog|apply|selected') {
-                    $r = $el.Current.BoundingRectangle
-                    Note "applydiag: [$($el.Current.ControlType.ProgrammaticName)] y=$([int]$r.Y) h=$([int]$r.Height) name=$n"
-                  }
-                } catch {}
-              }
-            }
-            Fail "Apply button not found for catalog row: $rowLabel"
+            Dump-Tree "uia-apply-$($browser -replace '[^A-Za-z0-9]','_').txt"; Save-Shot 'fail-apply.png'
+            Fail "Apply button not found for catalog row: $browser $version"
           }
-          function Create-ProfileWithPick($name, $rowLabel) {
+          function Create-ProfileWithPick($name, $browser, $version) {
             Open-ProfilesSection
             Click-ByName 'New profile' 60
             $cb = Wait-Element 'Create profile' 60
@@ -764,7 +752,7 @@ jobs:
             Click-ByName 'Fingerprint' 60
             $ct = Wait-TextLike 'Catalog user agent' 60
             if (-not $ct) { Dump-Tree 'uia-catalog-field-fail.txt'; Save-Shot 'fail-catalog-field.png'; Fail 'Catalog user agent field did not appear' }
-            Click-ApplyFor $rowLabel
+            Click-ApplyFor $browser $version
             Save-Shot "ui-create-$($name -replace '[^A-Za-z0-9]','_').png"
             Click-ByName 'Create profile' 60
             $f = Wait-ProfileFile $name 90
@@ -785,9 +773,9 @@ jobs:
           }
 
           # ================= Phase P1: creation on sequence 6 =================
-          Create-ProfileWithPick 'S2C Chrome' 'Chrome 158.0.0.0'
+          Create-ProfileWithPick 'S2C Chrome' 'Chrome' '158.0.0.0'
           Assert-ProfileUa 'S2C Chrome' $CHROME_UA '2026.12.05.2' 'chrome' 'P1'
-          Create-ProfileWithPick 'S2C Edge' 'Edge 158.0.0.0'
+          Create-ProfileWithPick 'S2C Edge' 'Edge' '158.0.0.0'
           Assert-ProfileUa 'S2C Edge' $EDGE_UA '2026.12.05.2' 'edge' 'P1'
           $chromeV1 = Get-Profile 'S2C Chrome'
           $edgeV1 = Get-Profile 'S2C Edge'
@@ -847,7 +835,7 @@ jobs:
           Note 'PHASE P5 COMPLETE: rollback to sequence 5 left the existing profiles byte-identical'
 
           # ================= Phase P6: creation on sequence 5 =================
-          Create-ProfileWithPick 'S2C Chrome Five' 'Chrome 158.0.0.0'
+          Create-ProfileWithPick 'S2C Chrome Five' 'Chrome' '158.0.0.0'
           Assert-ProfileUa 'S2C Chrome Five' $CHROME_UA '2026.12.05.1' 'chrome' 'P6'
           Copy-Item (Find-ProfileFile 'S2C Chrome Five') (Join-Path $ev 'profile-chrome-seq5.json')
           Note 'PHASE P6 COMPLETE: profile created on sequence 5 carries the derived UA and the seq-5 release id'

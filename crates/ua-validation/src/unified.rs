@@ -95,11 +95,11 @@ fn classification(unified: &Value, id: &str) -> Option<&'static str> {
 
 /// Whether the catalog records an exclusion for this exact record
 /// id, or for the (os, browser) combination.
-fn exclusion_for(
-    unified: &Value,
+fn exclusion_for<'a>(
+    unified: &'a Value,
     id: Option<&str>,
     combo: Option<(&str, &str)>,
-) -> Option<&Value> {
+) -> Option<&'a Value> {
     let exclusions = section(unified, "exclusions")?;
     for e in exclusions {
         if !is_obj(e) {

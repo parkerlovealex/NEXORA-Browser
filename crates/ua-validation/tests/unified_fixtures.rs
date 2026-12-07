@@ -66,6 +66,13 @@ fn unified_dataset() -> Value {
         lit("s07", " "), frozen("s08", "Safari", "537.36"), lit("s09", " "),
         tok("s10", "OPR", "browser_version", json!({"roles": ["browser-version"], "version_format": "reduced-major"})),
     ]);
+    let yandex_seq = json!([
+        lit("s01", "Mozilla/5.0 ("), win_plat.clone(), lit("s03", ") "),
+        frozen("s04", "AppleWebKit", "537.36"), lit("s05", " (KHTML, like Gecko) "),
+        tok("s06", "Chrome", "engine_version", json!({"roles": ["engine-version"], "version_format": "reduced-major"})),
+        lit("s07", " "), frozen("s08", "Safari", "537.36"), lit("s09", " "),
+        tok("s10", "YaBrowser", "browser_version", json!({"roles": ["browser-version"], "version_format": "full"})),
+    ]);
     let tpl = |overrides: Value| {
         let mut base = json!({
             "variant": null, "scope_status": "active", "actual_os_version": "10",
@@ -77,8 +84,8 @@ fn unified_dataset() -> Value {
     json!({
         "dataset": {
             "catalog_version": RELEASE, "schema_version": 1,
-            "verified_template_count": 3, "candidate_count": 1,
-            "deferred_template_count": 1, "total_known_combinations": 5,
+            "verified_template_count": 4, "candidate_count": 2,
+            "deferred_template_count": 1, "total_known_combinations": 7,
         },
         "sections": {
             "operating_systems": [{"id": "windows"}],
@@ -102,6 +109,11 @@ fn unified_dataset() -> Value {
                            "token_sequence": opera_seq,
                            "fixture": {"ua_string": OPERA_UA, "browser_version": "140.0.0.0",
                                        "engine_version": "157.0.0.0", "os_version_token": "10.0"}})),
+                tpl(json!({"id": "tpl.windows.yandex", "os_id": "windows", "browser_id": "yandex",
+                           "platform_token_id": "pt.windows.win64-x64", "engine_family": "blink",
+                           "token_sequence": yandex_seq,
+                           "fixture": {"ua_string": YANDEX_UA, "browser_version": "26.10.0.0",
+                                       "engine_version": "152.0.0.0", "os_version_token": "10.0"}})),
                 tpl(json!({"id": "tpl.ipad.safari", "os_id": "ios-ipad", "browser_id": "safari",
                            "platform_token_id": "pt.windows.win64-x64", "engine_family": "webkit",
                            "scope_status": "deferred", "token_sequence": chrome_seq})),
@@ -110,6 +122,7 @@ fn unified_dataset() -> Value {
                 {"template_id": "tpl.windows.chrome", "coupling": ["same-value-two-tokens"], "version_groups": []},
                 {"template_id": "tpl.windows.edge", "coupling": ["independent"], "version_groups": []},
                 {"template_id": "tpl.windows.opera", "coupling": ["independent"], "version_groups": []},
+                {"template_id": "tpl.windows.yandex", "coupling": ["independent"], "version_groups": []},
                 {"template_id": "tpl.ipad.safari", "coupling": ["frozen-engine"], "version_groups": []},
             ],
             "webgl_references": [], "screen_references": [], "hardware_references": [],
@@ -120,6 +133,7 @@ fn unified_dataset() -> Value {
             "version_sources": [],
             "candidate_examples": [
                 {"id": "cand.android.edge", "os_id": "android", "browser_id": "edge"},
+                {"id": "cand.windows.brave", "os_id": "windows", "browser_id": "brave"},
             ],
         },
     })
@@ -128,6 +142,7 @@ fn unified_dataset() -> Value {
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 const EDGE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0";
 const OPERA_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0";
+const YANDEX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 YaBrowser/26.10.0.0";
 
 fn data() -> CatalogData {
     CatalogData {
@@ -232,5 +247,68 @@ fn unified_engine_rejects_candidates_deferred_excluded_and_unmapped() {
         },
     )
     .unwrap_err();
+    assert!(err.contains("no version mapping"), "{err}");
+}
+
+/// Stage 2C evidence (Point A): Yandex resolves its browser and
+/// engine versions independently, from its own template's recorded
+/// pairing alone — the mirror of the TypeScript synthetic Yandex
+/// case and of the real-artifact pairing test.
+#[test]
+fn unified_boundary_resolves_yandex_browser_and_engine_independently() {
+    let d = data();
+    let sel = selection("yandex", "26.10.0.0");
+    let derived = generate_browser_ua_from(&d, &sel, Some("152.0.0.0")).expect("yandex derives");
+    assert_eq!(derived.ua, YANDEX_UA);
+    assert!(check_catalog_from(&d, YANDEX_UA, &cfg(&sel), Some("152.0.0.0")).is_ok());
+    // An unpaired Yandex browser version fails closed — the recorded
+    // pairing is scoped to the one browser version it names and is
+    // never generalized into a Yandex-wide mapping.
+    let unpaired = selection("yandex", "26.11.0.0");
+    let err = generate_browser_ua_from(&d, &unpaired, Some("152.0.0.0")).unwrap_err();
+    assert!(err.contains("never inferred"), "{err}");
+    // The boundary check refuses a profile built on the unpaired
+    // version with the same diagnostic.
+    let err = check_catalog_from(&d, YANDEX_UA, &cfg(&unpaired), Some("152.0.0.0")).unwrap_err();
+    assert!(err.contains("never inferred"), "{err}");
+}
+
+/// Stage 2C evidence (Point B): through the boundary check itself —
+/// not only inside the engine — a selection that exists solely as a
+/// candidate example resolves no verified template and is refused,
+/// and a selection for the deferred iPad record's platform is
+/// refused outright.
+#[test]
+fn unified_boundary_refuses_candidate_only_and_deferred_selections() {
+    let d = data();
+    // windows + brave is recorded only as a candidate example.
+    let cand = selection("brave", "1.0.0.0");
+    let err = check_catalog_from(&d, CHROME_UA, &cfg(&cand), Some("158.0.0.0")).unwrap_err();
+    assert!(err.contains("no verified template"), "{err}");
+    // The deferred record is the iPad template; an iOS selection is
+    // refused by the boundary check.
+    let mut ipad = selection("safari", "27.2");
+    ipad.platform = Some("ios".to_string());
+    let err = check_catalog_from(&d, CHROME_UA, &cfg(&ipad), Some("158.0.0.0")).unwrap_err();
+    assert!(err.contains("deferred"), "{err}");
+}
+
+/// Stage 2C evidence (Point B): through the boundary check itself,
+/// an unpaired browser version and a dataset stripped of a required
+/// version mapping both fail closed.
+#[test]
+fn unified_boundary_refuses_unpaired_versions_and_missing_mappings() {
+    let d = data();
+    let unpaired = selection("opera", "141.0.0.0");
+    let err = check_catalog_from(&d, OPERA_UA, &cfg(&unpaired), Some("157.0.0.0")).unwrap_err();
+    assert!(err.contains("never inferred"), "{err}");
+    // A dataset stripped of its version mappings fails closed at
+    // the boundary check, not only inside the engine.
+    let mut stripped = data();
+    if let Some(u) = stripped.unified.as_mut() {
+        u["sections"]["version_mappings"] = json!([]);
+    }
+    let sel = selection("chrome", "158.0.0.0");
+    let err = check_catalog_from(&stripped, CHROME_UA, &cfg(&sel), Some("158.0.0.0")).unwrap_err();
     assert!(err.contains("no version mapping"), "{err}");
 }

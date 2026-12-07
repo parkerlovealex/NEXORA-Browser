@@ -37,6 +37,13 @@
 //! is stale and fails, exactly as the TypeScript generator's
 //! release check fails against the active facade.
 //!
+//! Stage 2D.4 corrective amendment: the Android derivation follows
+//! the unified contract on unified data, exactly as the TypeScript
+//! generator does — the (android, browser) pair resolves through
+//! the unified engine first (the Android candidates are refused),
+//! and the Chrome token renders in tpl.android.chrome's declared
+//! format. Legacy-only data derives exactly as before.
+//!
 //! Write-boundary policy (the manual-override safeguard):
 //! - a profile with no catalog selection is untouched by this module;
 //! - a normal selection: the stored effective UA must equal the
@@ -514,6 +521,19 @@ pub fn generate_browser_ua_from(
     }
 
     if platform == "android" {
+        // Unified contract (Stage 2D.4 corrective amendment — the
+        // mirror of the TypeScript generator): when the data carries
+        // a unified dataset, the (android, browser) pair must first
+        // resolve to a verified unified template. The Android
+        // candidates (Edge, Opera, Yandex) resolve none and are
+        // refused here, at the write boundary's own derivation — a
+        // stored profile naming one can never re-derive. The Chrome
+        // token below is rendered in the resolved template's
+        // declared format; legacy-only data is untouched.
+        let unified_template = match &data.unified {
+            Some(unified) => Some(crate::unified::resolve_unified_template(unified, "android", browser_id)?),
+            None => None,
+        };
         let device = data
             .devices
             .get("android")
@@ -581,10 +601,28 @@ pub fn generate_browser_ua_from(
             "Mozilla/5.0 (Linux; Android {os_version}; {model} Build/{build}) AppleWebKit/537.36 (KHTML, like Gecko) "
         );
         let ua = if browser_id == "chrome" {
-            format!("{head}Chrome/{browser_version} Mobile Safari/537.36")
+            let rendered = match (&data.unified, &unified_template) {
+                (Some(unified), Some(template)) => {
+                    crate::unified::render_segment_version(unified, template, "Chrome", browser_version)
+                        .ok_or_else(|| {
+                            format!(
+                                "the Chrome version \"{browser_version}\" cannot be rendered in the format template \"{}\" declares for its Chrome token",
+                                template.get("id").and_then(Value::as_str).unwrap_or("")
+                            )
+                        })?
+                }
+                _ => browser_version.to_string(),
+            };
+            format!("{head}Chrome/{rendered} Mobile Safari/537.36")
         } else if browser_id == "firefox" {
             format!("Mozilla/5.0 (Android {os_version}; Mobile; rv:{browser_version}) Gecko/{browser_version} Firefox/{browser_version}")
         } else {
+            if let Some(template) = &unified_template {
+                return Err(format!(
+                    "the unified catalog verifies template \"{}\" for android + {browser_id}, but no device-driven generation form is defined for it",
+                    template.get("id").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
             let engine = engine_version.filter(|e| !e.is_empty()).ok_or_else(|| {
                 "engine unknown: the installed engine descriptor is unavailable, so this catalog selection cannot be applied"
                     .to_string()

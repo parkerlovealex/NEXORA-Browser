@@ -399,6 +399,32 @@ pub fn resolve_unified_template<'a>(
     }
 }
 
+/// Render a version value in the format one named token segment
+/// of a template declares — the declared transformation of that
+/// token, read from the template's own token sequence in the
+/// active catalog (never a hardcoded per-browser rule). The
+/// mirror of the TypeScript engine's renderUnifiedSegmentVersion,
+/// used by the device-driven (Layer-2) derivation in catalog.rs.
+/// None when the template records no such token segment or the
+/// value cannot be rendered in the declared format — callers fail
+/// closed.
+pub fn render_segment_version(
+    unified: &Value,
+    template: &Value,
+    token_name: &str,
+    value: &str,
+) -> Option<String> {
+    let template_id = str_field(template, "id")?;
+    let sequence = token_sequence(unified, template_id)?;
+    let segment = sequence.iter().find(|s| {
+        is_obj(s)
+            && str_field(s, "kind") == Some("token")
+            && str_field(s, "token_name") == Some(token_name)
+    })?;
+    let format = non_empty_str(field(segment, "version_format")).unwrap_or("full");
+    format_version(format, value)
+}
+
 /// Generate a UA from one verified unified template, by its exact
 /// template id, assembling its ordered token sequence from the
 /// declared bindings and the supplied version inputs.

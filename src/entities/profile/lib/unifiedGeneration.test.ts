@@ -1,0 +1,330 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { loadCatalogSnapshot, type CatalogSnapshot } from "../../catalog/model/catalogLoader.ts";
+import { catalogRead } from "../../catalog/model/catalogRead.ts";
+import { generateBrowserUa } from "./uaGenerator.ts";
+import type { UaSelection } from "../model/types.ts";
+
+/** Unified routing in generateBrowserUa (v2.3.0 Stage 2B). The
+ *  bundled snapshot (a genuinely legacy-only release) is grafted
+ *  with a synthetic unified dataset in the published dataset's
+ *  real shapes, so the SAME generator entry point can be observed
+ *  on both kinds of snapshot: with a unified dataset the desktop
+ *  path is the unified engine's, authoritatively; without one the
+ *  legacy construction is untouched. Byte-exact generation against
+ *  the published dataset itself is the real-artifact suite's job. */
+
+const readBundled = (name: string): Uint8Array =>
+  new Uint8Array(readFileSync(new URL(`../../../../public/catalog/${name}`, import.meta.url)));
+
+async function loadBundledSnapshot(): Promise<CatalogSnapshot> {
+  const res = await loadCatalogSnapshot({
+    manifest: readBundled("catalog-manifest.json"),
+    desktop: readBundled("desktop-catalog.json"),
+    devices: readBundled("devices.json"),
+    uaTemplates: readBundled("ua_templates.json"),
+  });
+  if (!res.ok) throw new Error(res.error);
+  return res.snapshot;
+}
+
+function seg(overrides: Record<string, any>): any {
+  return {
+    segment_id: "s00",
+    kind: "literal",
+    text: null,
+    token_name: null,
+    roles: [],
+    version_source: "none",
+    version_group_id: null,
+    version_format: null,
+    frozen_value: null,
+    platform_token_id: null,
+    joiner: null,
+    ...overrides,
+  };
+}
+const lit = (segment_id: string, text: string) => seg({ segment_id, kind: "literal", text });
+const plat = (segment_id: string, platform_token_id: string, version_format: string) =>
+  seg({ segment_id, kind: "platform", roles: ["platform"], version_source: "os_version_token", version_format, platform_token_id });
+const tok = (segment_id: string, token_name: string, version_source: string, extra: Record<string, any> = {}) =>
+  seg({ segment_id, kind: "token", token_name, joiner: "/", version_source, ...extra });
+const frozen = (segment_id: string, token_name: string, value: string) =>
+  tok(segment_id, token_name, "frozen_literal", { roles: ["compatibility"], version_format: "frozen-literal", frozen_value: value });
+
+function syntheticUnifiedDataset(): any {
+  const winPlat = plat("s02", "pt.windows.win64-x64", "nt-version");
+  const chromeSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    winPlat,
+    lit("s03", ") "),
+    frozen("s04", "AppleWebKit", "537.36"),
+    lit("s05", " (KHTML, like Gecko) "),
+    tok("s06", "Chrome", "browser_version", { roles: ["browser-version", "engine-version"], version_format: "reduced-major" }),
+    lit("s07", " "),
+    frozen("s08", "Safari", "537.36"),
+  ];
+  const firefoxSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    winPlat,
+    lit("s03", "; "),
+    seg({ segment_id: "s04", kind: "token", token_name: "rv", joiner: ":", roles: ["auxiliary", "browser-version"], version_source: "shared_version_group", version_group_id: "vg.browser", version_format: "major-minor" }),
+    lit("s05", ") "),
+    frozen("s06", "Gecko", "20100101"),
+    lit("s07", " "),
+    tok("s08", "Firefox", "shared_version_group", { roles: ["browser-version"], version_group_id: "vg.browser", version_format: "major-minor" }),
+  ];
+  const operaSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    winPlat,
+    lit("s03", ") "),
+    frozen("s04", "AppleWebKit", "537.36"),
+    lit("s05", " (KHTML, like Gecko) "),
+    tok("s06", "Chrome", "engine_version", { roles: ["engine-version"], version_format: "reduced-major" }),
+    lit("s07", " "),
+    frozen("s08", "Safari", "537.36"),
+    lit("s09", " "),
+    tok("s10", "OPR", "browser_version", { roles: ["browser-version"], version_format: "reduced-major" }),
+  ];
+  const safariSeq = [
+    lit("s01", "Mozilla/5.0 ("),
+    plat("s02", "pt.macos.intel", "underscore"),
+    lit("s03", ") "),
+    frozen("s04", "AppleWebKit", "605.1.15"),
+    lit("s05", " (KHTML, like Gecko) "),
+    tok("s06", "Version", "browser_version", { roles: ["browser-version"], version_format: "major-minor" }),
+    lit("s07", " "),
+    frozen("s08", "Safari", "605.1.15"),
+  ];
+  const tpl = (overrides: Record<string, any>): any => ({
+    variant: null,
+    scope_status: "active",
+    actual_os_version: "10",
+    ua_os_version_token: "10.0",
+    fixture: null,
+    provenance: {},
+    ...overrides,
+  });
+  return {
+    dataset: {
+      catalog_version: "2026.11.28.3",
+      schema_version: 1,
+      verified_template_count: 4,
+      candidate_count: 0,
+      deferred_template_count: 0,
+      total_known_combinations: 4,
+    },
+    sections: {
+      operating_systems: [{ id: "windows" }, { id: "macos" }],
+      browsers: [{ id: "chrome" }, { id: "firefox" }, { id: "opera" }, { id: "safari" }, { id: "edge" }],
+      platform_tokens: [
+        { id: "pt.windows.win64-x64", os_id: "windows", token_text: "Windows NT {os_version_token}; Win64; x64", os_version_token_format: "nt-version" },
+        { id: "pt.macos.intel", os_id: "macos", token_text: "Macintosh; Intel Mac OS X {os_version_token}", os_version_token_format: "underscore" },
+      ],
+      ua_templates: [
+        tpl({ id: "tpl.windows.chrome", os_id: "windows", browser_id: "chrome", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: chromeSeq }),
+        tpl({ id: "tpl.windows.firefox", os_id: "windows", browser_id: "firefox", platform_token_id: "pt.windows.win64-x64", engine_family: "gecko", token_sequence: firefoxSeq }),
+        tpl({ id: "tpl.windows.opera", os_id: "windows", browser_id: "opera", platform_token_id: "pt.windows.win64-x64", engine_family: "blink", token_sequence: operaSeq }),
+        tpl({
+          id: "tpl.macos.safari",
+          os_id: "macos",
+          browser_id: "safari",
+          platform_token_id: "pt.macos.intel",
+          engine_family: "webkit",
+          actual_os_version: "10.15",
+          ua_os_version_token: "10_15_7",
+          token_sequence: safariSeq,
+        }),
+      ],
+      version_mappings: [
+        { template_id: "tpl.windows.chrome", coupling: ["same-value-two-tokens"], version_groups: [] },
+        {
+          template_id: "tpl.windows.firefox",
+          coupling: ["shared-version-source", "frozen-engine"],
+          version_groups: [{ group_id: "vg.browser", source: "browser_version", member_segment_ids: ["s04", "s08"] }],
+        },
+        { template_id: "tpl.windows.opera", coupling: ["independent"], version_groups: [] },
+        { template_id: "tpl.macos.safari", coupling: ["frozen-engine"], version_groups: [] },
+      ],
+      webgl_references: [],
+      screen_references: [],
+      hardware_references: [],
+      exclusions: [
+        { id: "excl.combo.windows.safari", exclusion_kind: "combination", os_id: "windows", browser_slug: "safari", materialization_prohibited: true },
+        { id: "excl.combo.macos.edge", exclusion_kind: "combination", os_id: "macos", browser_slug: "edge", materialization_prohibited: true },
+      ],
+      version_sources: [],
+      candidate_examples: [],
+    },
+  };
+}
+
+async function unifiedSnapshot(): Promise<CatalogSnapshot> {
+  const snapshot = await loadBundledSnapshot();
+  snapshot.unifiedCatalog = syntheticUnifiedDataset();
+  return snapshot;
+}
+
+const selection = (overrides: Partial<UaSelection>): UaSelection => ({
+  catalog_release_id: "2026.11.28.3",
+  platform: "windows",
+  device_id: null,
+  browser_id: "chrome",
+  browser_version: "158.0.0.0",
+  template_id: null,
+  ...overrides,
+});
+
+test("unified desktop: a Chrome selection is assembled from the unified template, not the legacy record", async () => {
+  const snapshot = await unifiedSnapshot();
+  // 150.0.7871.100 exists in no legacy desktop record: the legacy
+  // path would reject it outright. The unified engine takes the
+  // selection's version as the binding's input and renders it in
+  // the segment's reduced-major format.
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_version: "150.0.7871.100" }),
+    { engineVersion: "150.0.0.0" },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(
+    res.ua,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  );
+  assert.equal(res.application, "eligible");
+});
+
+test("unified desktop: a Firefox selection generates through the shared group and is not-applicable (gecko)", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_id: "firefox", browser_version: "144.0" }),
+    { engineVersion: null },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(res.ua, "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0");
+  assert.equal(res.application, "not-applicable");
+});
+
+test("unified desktop: an Opera selection fails closed — a selection carries no engine version and none is borrowed", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_id: "opera", browser_version: "140.0.0.0" }),
+    { engineVersion: "158.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /never inferred from the browser version/);
+});
+
+test("unified desktop: an excluded combination (Windows + Safari) is refused as excluded", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_id: "safari", browser_version: "27.2" }),
+    { engineVersion: "158.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /excluded/);
+});
+
+test("unified desktop: a pair with no verified template (macOS + Edge) fails closed, never legacy", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ platform: "macos", browser_id: "edge", browser_version: "158.0.0.0" }),
+    { engineVersion: "158.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /excluded/);
+});
+
+test("unified desktop: macOS Safari generates from its template and is not-applicable (webkit)", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ platform: "macos", browser_id: "safari", browser_version: "27.2" }),
+    { engineVersion: null },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(
+    res.ua,
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+  );
+  assert.equal(res.application, "not-applicable");
+});
+
+test("unified snapshot: the Chromium H2 rule still applies to unified output", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_version: "150.0.7871.100" }),
+    { engineVersion: "158.0.0.0" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /engine major mismatch/);
+});
+
+test("unified snapshot: Android device generation keeps the legacy device path of the same snapshot", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ platform: "android", device_id: "galaxy-s24", browser_id: "chrome", browser_version: "159.0.8154.33" }),
+    { engineVersion: "159.0.8154.33" },
+  );
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.ok(res.ua.includes("Android 17; SM-S921B Build/"), res.ua);
+  assert.ok(res.ua.includes("Chrome/159.0.8154.33 Mobile Safari/537.36"), res.ua);
+});
+
+test("unified snapshot: a missing Android build still fails closed — never fabricated, never replaced by a unified UA", async () => {
+  const snapshot = await unifiedSnapshot();
+  const devices = JSON.parse(JSON.stringify(snapshot.devices));
+  const s24 = devices.android.find((d: any) => d.id === "galaxy-s24");
+  delete s24.builds["17"];
+  s24.buildsRecent = (s24.buildsRecent ?? []).filter((x: any) => String(x.version) !== "17");
+  const mutated = { ...snapshot, devices };
+  const res = generateBrowserUa(
+    catalogRead(mutated),
+    selection({ platform: "android", device_id: "galaxy-s24", browser_id: "chrome", browser_version: "159.0.8154.33" }),
+    { engineVersion: "159.0.8154.33" },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /no build/);
+});
+
+test("unified snapshot: the iOS deferral is unchanged", async () => {
+  const snapshot = await unifiedSnapshot();
+  const res = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ platform: "ios", browser_id: "safari", browser_version: "27.2" }),
+    { engineVersion: null },
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.error, /deferred to Phase 5\.4\.2\.2/);
+});
+
+test("legacy-only snapshot: the same selections keep the legacy construction", async () => {
+  const snapshot = await loadBundledSnapshot();
+  const res = generateBrowserUa(catalogRead(snapshot), selection({}), { engineVersion: "158.0.0.0" });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (!res.ok) return;
+  assert.equal(
+    res.ua,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  );
+  // And a version the legacy record does not carry is still
+  // rejected on the legacy-only snapshot (contrast with the
+  // unified path above).
+  const rejected = generateBrowserUa(
+    catalogRead(snapshot),
+    selection({ browser_version: "150.0.7871.100" }),
+    { engineVersion: "150.0.0.0" },
+  );
+  assert.equal(rejected.ok, false);
+});

@@ -1,4 +1,5 @@
-# NEXORA — Windows Bulk Create Integration Test (v2.3.0 Stage 4B)
+# NEXORA — Windows Bulk Create Integration Test (v2.3.0 Stage 4B;
+# Phases B5–B6 are Stage 4C)
 #
 # Manual-only, single-job, disposable-runner integration test for
 # Stage 4B (the bulk profile creation engine) in the INSTALLED
@@ -33,9 +34,17 @@
 #   one UA per browser and OS; Keeper's file is byte-identical
 #   and its override intact.
 #
-#   Phase B5 — restart: all 114 profile files persist (Keeper +
-#   1 + 2 + 10 + 100), Keeper and a sampled BulkD file are
-#   byte-identical across the restart.
+#   Phase B5 — a second 100 batch ("BulkE"), stopped mid-run from
+#   the dialog (Stage 4C): the progress line names the profile
+#   being made; Stop creation lets the one in flight land and
+#   starts no other; the account reads "Created N of 100 profiles"
+#   with "100 − N profiles were not attempted", and exactly N
+#   BulkE files are on disk.
+#
+#   Phase B6 — restart: all profile files persist (the 114 of
+#   B0–B4 plus the stopped batch's created ones), Keeper, a
+#   sampled BulkD file and a sampled BulkE file are byte-identical
+#   across the restart.
 #
 # Driving is by UI Automation against the app's own controls (the
 # same buttons the owner clicks), with a screenshot at every step;
@@ -58,7 +67,7 @@ permissions:
 
 jobs:
   bulk-create-integration:
-    name: installed-app bulk create integration (Stage 4B)
+    name: installed-app bulk create integration (Stage 4B + 4C)
     runs-on: windows-latest
     timeout-minutes: 300
     steps:
@@ -756,7 +765,53 @@ jobs:
           $bulkDHash = Get-ProfileHash $bulkDSample
           Note 'PHASE B4 COMPLETE: 100 created into BulkFolder, configurations distinct, Keeper untouched'
 
-          # ================= Phase B5: restart persistence =================
+          # ================= Phase B5: a 100 batch stopped mid-run (Stage 4C) =================
+          Open-ProfilesSection
+          Click-ByName 'Bulk create' 60
+          $dlg = Wait-Element 'Name prefix' 60
+          if (-not $dlg) { Dump-Tree 'uia-b5-open-fail.txt'; Save-Shot 'fail-b5-open.png'; Fail 'Bulk create dialog did not open (B5)' }
+          Set-FieldByLabel 'Name prefix' 'BulkE'
+          Set-FieldByLabel 'Quantity' '100'
+          Save-Shot 'ui-bulk-BulkE-form.png'
+          Click-ByNameLike '^Create 100 profiles$' 60 'create-100-b5'
+          # The progress line names the profile being made; poll for
+          # it tight (a real 100 batch takes seconds), then stop the
+          # batch from the dialog's own Stop control.
+          $progressSeen = $null
+          for ($i = 0; $i -lt 150; $i++) {
+            $root = Get-Root
+            if ($root) {
+              foreach ($el in (All-Elements $root)) {
+                try { $n = $el.Current.Name; if ($n -and $n -match '^Creating profile \d+ of 100$') { $progressSeen = $n; break } } catch {}
+              }
+            }
+            if ($progressSeen) { break }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $progressSeen) { Dump-Tree 'uia-b5-progress-fail.txt'; Save-Shot 'fail-b5-progress.png'; Fail 'bulk progress line never appeared (B5)' }
+          Note "B5 progress seen: $progressSeen"
+          Save-Shot 'ui-b5-progress.png'
+          Click-ByName 'Stop creation' 60
+          $stopped = Wait-TextLike 'was stopped before it finished' 180
+          if (-not $stopped) { Dump-Tree 'uia-b5-stopped-fail.txt'; Save-Shot 'fail-b5-stopped.png'; Fail 'stopped account never appeared (B5)' }
+          $summaryE = Wait-TextLike '^Created \d+ of 100 profiles$' 30
+          $notAttE = Wait-TextLike '^\d+ profiles were not attempted$' 30
+          if (-not $summaryE -or -not $notAttE) { Fail "B5 account incomplete: summary='$summaryE' notAttempted='$notAttE'" }
+          $createdE = [int]([regex]::Match($summaryE, '\d+').Value)
+          $notAttemptedE = [int]([regex]::Match($notAttE, '\d+').Value)
+          if ($createdE -lt 1 -or $createdE -ge 100) { Fail "B5 stopped after $createdE of 100 - not a mid-run stop" }
+          if ($createdE + $notAttemptedE -ne 100) { Fail "B5 account does not sum: $createdE created + $notAttemptedE not attempted" }
+          Note "B5: stopped mid-run - $createdE created, $notAttemptedE not attempted"
+          Save-Shot 'ui-b5-stopped.png'
+          $bulkE = Get-ProfilesByPrefix 'BulkE '
+          if ($bulkE.Count -ne $createdE) { Fail "B5 disk count $($bulkE.Count) != created $createdE" }
+          $bulkESample = $bulkE[0].Json.name
+          $bulkEHash = Get-ProfileHash $bulkESample
+          Close-BulkDialog
+          Start-Sleep 2
+          Note 'PHASE B5 COMPLETE: progress shown, batch stopped mid-run, account sums to 100'
+
+          # ================= Phase B6: restart persistence =================
           Restart-App $exe
           $all = Get-ProfilesByPrefix ''
           $total = 0
@@ -764,14 +819,17 @@ jobs:
             try { $j = Get-Content $f.FullName -Raw | ConvertFrom-Json; if ($j.name) { $total++ } } catch {}
           }
           Note "profile files after restart: $total"
-          if ($total -ne 114) { Fail "expected 114 profile files after restart, found $total" }
+          if ($total -ne (114 + $createdE)) { Fail "expected $(114 + $createdE) profile files after restart, found $total" }
           if ((Get-ProfileHash 'Keeper') -ne $keeperHash) { Fail 'Keeper file changed across the restart' }
           if ((Get-ProfileHash $bulkDSample) -ne $bulkDHash) { Fail "$bulkDSample file changed across the restart" }
           $bulkDAfter = Get-ProfilesByPrefix 'BulkD '
           if ($bulkDAfter.Count -ne 100) { Fail "BulkD profiles missing after restart: $($bulkDAfter.Count) of 100" }
+          $bulkEAfter = Get-ProfilesByPrefix 'BulkE '
+          if ($bulkEAfter.Count -ne $createdE) { Fail "BulkE profiles missing after restart: $($bulkEAfter.Count) of $createdE" }
+          if ((Get-ProfileHash $bulkESample) -ne $bulkEHash) { Fail "$bulkESample file changed across the restart" }
           Open-ProfilesSection
-          Save-Shot 'ui-b5-after-restart.png'
-          Note 'PHASE B5 COMPLETE: all 114 profiles persist across a restart, byte-identical samples'
+          Save-Shot 'ui-b6-after-restart.png'
+          Note "PHASE B6 COMPLETE: all $(114 + $createdE) profiles persist across a restart, byte-identical samples"
           Note 'BULK CREATE INTEGRATION: ALL STEPS PASSED'
           Close-App
 

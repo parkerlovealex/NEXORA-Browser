@@ -33,27 +33,83 @@ export type BulkProfileResult = {
   id?: string;
   /** Why it failed, as the pipeline reported it. */
   error?: unknown;
+  /** The profile was created, but a later step of the pipeline did
+   *  not land: the profile exists (its `id`) and is kept, exactly as
+   *  the single pipeline leaves it — the run's account names it apart
+   *  from the profiles never created, so nobody is told a profile
+   *  they have was not made. Only ever set with `ok: false` and an
+   *  `id`. */
+  partly?: boolean;
 };
 
-/** A run's whole account: one result per profile tried, and whether
- *  the cancellation signal stopped it before the plan was finished. */
+/** A run's whole account: one result per profile tried, whether the
+ *  cancellation signal stopped it before the plan was finished, and
+ *  how many profiles the batch set out to create — the results
+ *  account for the ones tried; the rest of the plan was never
+ *  attempted. */
 export type BulkRunOutcome = {
   results: BulkProfileResult[];
   cancelled: boolean;
+  planned: number;
 };
+
+/** Where a running batch stands, reported as it moves (Stage 4C):
+ *  how many profiles it set out to make, how many have an outcome,
+ *  how those outcomes split, and the one being made now — null while
+ *  the batch readies itself (its Folder, a pasted proxy) and once it
+ *  is done. A partly creation counts with the failures here: it did
+ *  not fully land; the finished run's account names it apart. */
+export type BulkProgress = {
+  total: number;
+  done: number;
+  created: number;
+  failed: number;
+  current: string | null;
+};
+
+/** A finished run's account, split for showing: the profiles made,
+ *  the ones made but not finished (kept, with their ids), the ones
+ *  never made, and how many of the plan were never attempted. */
+export type BulkRunSummary = {
+  created: BulkProfileResult[];
+  partly: BulkProfileResult[];
+  failed: BulkProfileResult[];
+  notAttempted: number;
+};
+
+export function summarizeBulkRun(run: BulkRunOutcome): BulkRunSummary {
+  return {
+    created: run.results.filter((r) => r.ok),
+    partly: run.results.filter((r) => !r.ok && r.partly),
+    failed: run.results.filter((r) => !r.ok && !r.partly),
+    notAttempted: run.planned - run.results.length,
+  };
+}
 
 /** Runs one batch to its end (or to the cancellation signal). The
  *  caller validated the input (bulkProblems) before calling; the plan
- *  is still made here, over the profiles there are now. */
+ *  is still made here, over the profiles there are now. Progress is
+ *  reported as the batch moves: once when the plan is made, before
+ *  each profile, and once when the batch is done — every report's
+ *  counts are the outcomes there are at that moment. */
 export async function runBulkCreate(
   input: BulkCreateInput,
-  opts: { shouldStop?: () => boolean } = {},
+  opts: { shouldStop?: () => boolean; onProgress?: (p: BulkProgress) => void } = {},
 ): Promise<BulkRunOutcome> {
   const quantity = parseQuantity(input.quantity);
   const names = quantity === null
     ? []
     : planNames(input.prefix, quantity, useProfile.getState().profiles.map((p) => p.name));
-  if (names.length === 0) return { results: [], cancelled: false };
+  if (names.length === 0) return { results: [], cancelled: false, planned: 0 };
+  const report = (results: BulkProfileResult[], current: string | null) =>
+    opts.onProgress?.({
+      total: names.length,
+      done: results.length,
+      created: results.filter((r) => r.ok).length,
+      failed: results.filter((r) => !r.ok).length,
+      current,
+    });
+  report([], null);
 
   // The starting point the batch shares, read once.
   const tpl = input.templateId
@@ -83,7 +139,9 @@ export async function runBulkCreate(
       await useProfile.getState().reload();
       proxyId = proxy.id;
     } catch (e) {
-      return { results: names.map((name) => ({ name, ok: false, error: e })), cancelled: false };
+      const results = names.map((name) => ({ name, ok: false, error: e }));
+      report(results, null);
+      return { results, cancelled: false, planned: names.length };
     }
   }
 
@@ -94,9 +152,11 @@ export async function runBulkCreate(
     // flight always finishes, the next profile simply never starts
     // (Stage 4C puts the control that raises it in the person's hand).
     if (opts.shouldStop?.()) { cancelled = true; break; }
+    report(results, name);
     results.push(await createOne(input, tpl, name, proxyId));
   }
-  return { results, cancelled };
+  report(results, null);
+  return { results, cancelled, planned: names.length };
 }
 
 /** One profile of the batch: recheck its name, draw its own fresh
@@ -145,7 +205,9 @@ async function createOne(
     // did not land (its Folder, its proxy, the form's values over the
     // backend's enrichment): reported as this profile's failure, with
     // the profile's id — the batch claims no success it did not earn.
-    if (made.failed) return { name, ok: false, id: made.meta.id, error: made.failed.error };
+    // It is marked partly: the profile is there and is kept, and the
+    // run's account names it apart from the ones never created.
+    if (made.failed) return { name, ok: false, id: made.meta.id, error: made.failed.error, partly: true };
     return { name, ok: true, id: made.meta.id };
   } catch (e) {
     return { name, ok: false, error: e };

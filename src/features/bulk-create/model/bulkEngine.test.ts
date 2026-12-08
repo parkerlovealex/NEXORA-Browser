@@ -64,8 +64,8 @@ async function fakeInvoke(cmd: string): Promise<unknown> {
 };
 (globalThis as any).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
-const { runBulkCreate } = await import("./bulkEngine.ts");
-const { useBulkCreate, submitBulkCreate } = await import("./useBulkCreate.ts");
+const { runBulkCreate, summarizeBulkRun } = await import("./bulkEngine.ts");
+const { useBulkCreate, submitBulkCreate, stopBulkCreate, requestBulkCancel, closeBulkCreate } = await import("./useBulkCreate.ts");
 const { useProfile } = await import("../../../entities/profile/index.ts");
 const { useTemplates } = await import("../../../entities/template/index.ts");
 const { useGpuCompat } = await import("../../../shared/model/gpuCompat.ts");
@@ -295,6 +295,170 @@ test("no fingerprints to draw from: every profile fails, nothing is saved", asyn
   const outcome = await runBulkCreate(input({ quantity: "3" }));
   assert.equal(createCalls.length, 0);
   assert.ok(outcome.results.every((r) => !r.ok && r.error === t("useProfile.noFingerprints")));
+});
+
+test("progress is reported as the batch moves: accurate for 1, 10 and 100", async () => {
+  for (const q of [1, 10, 100]) {
+    resetWorld();
+    const events: any[] = [];
+    const outcome = await runBulkCreate(input({ quantity: String(q) }), { onProgress: (p) => events.push(p) });
+    assert.equal(outcome.planned, q);
+    // One report when the plan is made, one before each profile, one
+    // when the batch is done — and every report's counts are the
+    // outcomes there were at that moment.
+    assert.equal(events.length, q + 2, `quantity ${q}`);
+    assert.deepEqual(events[0], { total: q, done: 0, created: 0, failed: 0, current: null });
+    for (let i = 0; i < q; i++) {
+      assert.deepEqual(events[1 + i], { total: q, done: i, created: i, failed: 0, current: `Bulk ${i + 1}` });
+    }
+    assert.deepEqual(events[q + 1], { total: q, done: q, created: q, failed: 0, current: null });
+  }
+});
+
+test("progress counts a failure from the moment it lands", async () => {
+  resetWorld({
+    plan: (call, n) => (n === 4 ? { meta: null, error: "save-boom" } : land(call)),
+  });
+  const events: any[] = [];
+  await runBulkCreate(input({ quantity: "10" }), { onProgress: (p) => events.push(p) });
+  // Before the fifth profile, the fourth's failure is already counted.
+  assert.deepEqual(events[5], { total: 10, done: 4, created: 3, failed: 1, current: "Bulk 5" });
+  assert.deepEqual(events[events.length - 1], { total: 10, done: 10, created: 9, failed: 1, current: null });
+});
+
+test("stopping before the first profile creates nothing, and the plan is still accounted", async () => {
+  resetWorld();
+  const events: any[] = [];
+  const outcome = await runBulkCreate(input({ quantity: "10" }), {
+    shouldStop: () => true,
+    onProgress: (p) => events.push(p),
+  });
+  assert.equal(outcome.cancelled, true);
+  assert.equal(outcome.results.length, 0);
+  assert.equal(outcome.planned, 10);
+  assert.equal(createCalls.length, 0);
+  assert.deepEqual(events, [
+    { total: 10, done: 0, created: 0, failed: 0, current: null },
+    { total: 10, done: 0, created: 0, failed: 0, current: null },
+  ]);
+  const summary = summarizeBulkRun(outcome);
+  assert.equal(summary.created.length, 0);
+  assert.equal(summary.notAttempted, 10);
+});
+
+test("a stop asked for during the last profile leaves the finished batch finished", async () => {
+  resetWorld();
+  const outcome = await runBulkCreate(input({ quantity: "3" }), { shouldStop: () => createCalls.length >= 3 });
+  assert.equal(outcome.cancelled, false);
+  assert.equal(outcome.results.length, 3);
+  assert.ok(outcome.results.every((r) => r.ok));
+  assert.equal(outcome.planned, 3);
+});
+
+test("a partly creation is marked, and the summary names it apart from the never created", async () => {
+  resetWorld({
+    plan: (call, n) => {
+      if (n === 2) return { meta: { id: "made-partly", name: call.form.name }, failed: { step: "folder", error: "folder-boom" } };
+      if (n === 3) return { meta: null, error: "save-boom" };
+      return land(call);
+    },
+  });
+  const outcome = await runBulkCreate(input({ quantity: "6" }), { shouldStop: () => createCalls.length >= 4 });
+  assert.equal(outcome.cancelled, true);
+  assert.equal(outcome.planned, 6);
+  assert.equal(outcome.results[1].partly, true);
+  assert.equal(outcome.results[1].id, "made-partly");
+  assert.equal(outcome.results[2].partly, undefined);
+  const summary = summarizeBulkRun(outcome);
+  assert.deepEqual(summary.created.map((r) => r.name), ["Bulk 1", "Bulk 4"]);
+  assert.deepEqual(summary.partly.map((r) => r.name), ["Bulk 2"]);
+  assert.deepEqual(summary.failed.map((r) => r.name), ["Bulk 3"]);
+  assert.equal(summary.notAttempted, 2);
+});
+
+test("the store carries progress while a batch runs; Stop finishes the one in flight and no other starts", async () => {
+  let releaseFirst: (() => void) | null = null;
+  resetWorld({
+    plan: (call, n) => (n === 1
+      ? new Promise((res) => { releaseFirst = () => res(land(call)); })
+      : land(call)),
+  });
+  useBulkCreate.setState({
+    open: true, tried: false, session: 21, running: false, run: null, progress: null, stopping: false,
+    input: input({ quantity: "5" }), opened: input({ quantity: "5" }),
+  } as any);
+  submitBulkCreate();
+  assert.equal(useBulkCreate.getState().running, true);
+  for (let i = 0; i < 200 && createCalls.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(createCalls.length, 1);
+  // The first profile is in flight: progress names it, nothing done yet.
+  assert.deepEqual(useBulkCreate.getState().progress, { total: 5, done: 0, created: 0, failed: 0, current: "Bulk 1" });
+  // Stop, twice over: asking again changes nothing.
+  stopBulkCreate();
+  stopBulkCreate();
+  assert.equal(useBulkCreate.getState().stopping, true);
+  releaseFirst!();
+  for (let i = 0; i < 200 && useBulkCreate.getState().running; i++) await new Promise((r) => setTimeout(r, 5));
+  const s = useBulkCreate.getState();
+  assert.equal(s.running, false);
+  assert.equal(s.progress, null);
+  assert.equal(s.stopping, false);
+  assert.ok(s.run);
+  assert.equal(s.run.cancelled, true);
+  assert.equal(s.run.planned, 5);
+  assert.equal(s.run.results.length, 1);
+  assert.ok(s.run.results[0].ok);
+  assert.equal(summarizeBulkRun(s.run).notAttempted, 4);
+  // The in-flight save landed; no second profile was ever attempted.
+  assert.equal(createCalls.length, 1);
+  assert.equal(useProfile.getState().profiles.length, 1);
+});
+
+test("asking to stop with no batch running changes nothing, and a later batch runs whole", async () => {
+  resetWorld();
+  stopBulkCreate();
+  requestBulkCancel();
+  requestBulkCancel();
+  assert.equal(useBulkCreate.getState().stopping, false);
+  useBulkCreate.setState({
+    open: true, tried: false, session: 31, running: false, run: null, progress: null, stopping: false,
+    input: input({ quantity: "2" }), opened: input({ quantity: "2" }),
+  } as any);
+  submitBulkCreate();
+  for (let i = 0; i < 200 && useBulkCreate.getState().running; i++) await new Promise((r) => setTimeout(r, 5));
+  const run = useBulkCreate.getState().run;
+  assert.ok(run);
+  assert.equal(run.cancelled, false);
+  assert.equal(run.results.length, 2);
+  assert.ok(run.results.every((r) => r.ok));
+});
+
+test("closing the dialog mid-run still stops the batch, and its account is not landed", async () => {
+  let releaseFirst: (() => void) | null = null;
+  resetWorld({
+    plan: (call, n) => (n === 1
+      ? new Promise((res) => { releaseFirst = () => res(land(call)); })
+      : land(call)),
+  });
+  useBulkCreate.setState({
+    open: true, tried: false, session: 41, running: false, run: null, progress: null, stopping: false,
+    input: input({ quantity: "5" }), opened: input({ quantity: "5" }),
+  } as any);
+  submitBulkCreate();
+  for (let i = 0; i < 200 && createCalls.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(createCalls.length, 1);
+  closeBulkCreate();
+  releaseFirst!();
+  for (let i = 0; i < 200 && useBulkCreate.getState().running; i++) await new Promise((r) => setTimeout(r, 5));
+  await new Promise((r) => setTimeout(r, 20));
+  const s = useBulkCreate.getState();
+  assert.equal(s.open, false);
+  assert.equal(s.running, false);
+  assert.equal(s.run, null);
+  assert.equal(s.progress, null);
+  // The profile in flight landed; the batch started no other.
+  assert.equal(createCalls.length, 1);
+  assert.equal(useProfile.getState().profiles.length, 1);
 });
 
 test("the store keeps the cap: 101 never starts; a valid batch runs and reports into the store", async () => {

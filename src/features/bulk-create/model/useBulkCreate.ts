@@ -10,7 +10,7 @@ import {
   bulkProblems, firstBulkProblem, parseQuantity, planNames, prefixStemOf,
   type BulkCreateContext, type BulkCreateInput, type BulkCreateProblems,
 } from "./bulkCreate";
-import { runBulkCreate, type BulkRunOutcome } from "./bulkEngine";
+import { runBulkCreate, type BulkProgress, type BulkRunOutcome } from "./bulkEngine";
 
 /// The bulk create dialog's state (Stage 4A): one dialog, opened from
 /// the Profiles toolbar, holding one batch's values until it closes.
@@ -32,9 +32,15 @@ type BulkCreateState = {
   /** A batch is being created now (Stage 4B): the dialog shows its
    *  running state, and closing the dialog stops it between profiles. */
   running: boolean;
+  /** Where the running batch stands (Stage 4C), reported by the
+   *  engine as it moves; null while no batch runs. */
+  progress: BulkProgress | null;
+  /** Stop was asked for (Stage 4C): the batch finishes the profile
+   *  in flight and starts no other; the dialog's control says so
+   *  while it lands. */
+  stopping: boolean;
   /** The last run's account, shown by the dialog once it lands; null
-   *  until a run finishes. Progress and the cancel control over a run
-   *  are Stage 4C; 4B reports the outcome whole. */
+   *  until a run finishes. */
   run: BulkRunOutcome | null;
 };
 
@@ -44,18 +50,29 @@ const blank: BulkCreateInput = {
 };
 
 export const useBulkCreate = create<BulkCreateState>(() => ({
-  open: false, input: blank, opened: blank, tried: false, session: 0, running: false, run: null,
+  open: false, input: blank, opened: blank, tried: false, session: 0,
+  running: false, progress: null, stopping: false, run: null,
 }));
 
-/** The running batch's stop signal: raised by requestBulkCancel (and
- *  by closing the dialog), read by the engine between profiles — a
- *  save in flight always finishes. Stage 4C's control raises it too. */
+/** The running batch's stop signal: raised by stopBulkCreate (and by
+ *  closing the dialog), read by the engine between profiles — a save
+ *  in flight always finishes. */
 let cancelRequested = false;
 
 /** Asks the running batch to stop before its next profile. Nothing
  *  when no batch runs. */
 export function requestBulkCancel(): void {
   cancelRequested = true;
+}
+
+/** The dialog's Stop control (Stage 4C): asks the running batch to
+ *  stop before its next profile — the one being saved lands, the
+ *  rest are never attempted — and says so in the store while it
+ *  lands. Asking again changes nothing; nothing when no batch runs. */
+export function stopBulkCreate(): void {
+  if (!get().running) return;
+  cancelRequested = true;
+  set({ stopping: true });
 }
 
 const get = () => useBulkCreate.getState();
@@ -77,7 +94,10 @@ function defaults(): BulkCreateInput {
 export function openBulkCreate(): void {
   const input = defaults();
   cancelRequested = false;
-  set({ open: true, input, opened: input, tried: false, session: get().session + 1, running: false, run: null });
+  set({
+    open: true, input, opened: input, tried: false, session: get().session + 1,
+    running: false, progress: null, stopping: false, run: null,
+  });
 }
 
 /** True when the open batch differs from what the dialog opened with. */
@@ -89,7 +109,7 @@ export function closeBulkCreate(): void {
   // Closing mid-run stops the batch between profiles: the profile
   // being saved lands, the rest are never started.
   cancelRequested = true;
-  set({ open: false, session: get().session + 1 });
+  set({ open: false, session: get().session + 1, progress: null, stopping: false });
 }
 
 /** Changes some of the batch's values; several calls in a row all land. */
@@ -161,23 +181,30 @@ export function submitBulkCreate(): void {
   cancelRequested = false;
   const session = s.session;
   const input = s.input;
-  set({ running: true, run: null });
+  set({ running: true, run: null, progress: null, stopping: false });
   void (async () => {
     let outcome: BulkRunOutcome;
     try {
-      outcome = await runBulkCreate(input, { shouldStop: () => cancelRequested });
+      outcome = await runBulkCreate(input, {
+        shouldStop: () => cancelRequested,
+        // The batch's progress, as the engine reports it — this
+        // session's run only (a dialog closed mid-run has moved on).
+        onProgress: (p) => { if (get().session === session) set({ progress: p }); },
+      });
     } catch (e) {
       // The engine accounts for every profile itself; this is only
       // for a failure outside any one profile (none is expected) —
       // the batch is then reported failed whole, never half-claimed.
+      const names = plannedNames(input);
       outcome = {
-        results: plannedNames(input).map((name) => ({ name, ok: false, error: e })),
+        results: names.map((name) => ({ name, ok: false, error: e })),
         cancelled: false,
+        planned: names.length,
       };
     }
-    if (get().session !== session) { set({ running: false }); return; }
+    if (get().session !== session) { set({ running: false, progress: null, stopping: false }); return; }
     // The batch is written: nothing of it is left unsaved, so the
     // dialog's unsaved-changes guard has nothing to ask about.
-    set({ running: false, run: outcome, opened: get().input });
+    set({ running: false, run: outcome, progress: null, stopping: false, opened: get().input });
   })();
 }

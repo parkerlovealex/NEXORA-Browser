@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DialogModal, Input, SegmentControl } from "@proxyshard/shardx-ui-kit";
+import { DialogModal, Input, ProgressBar, SegmentControl } from "@proxyshard/shardx-ui-kit";
 import { useT } from "../../../shared/i18n";
 import { OS_OPTIONS } from "../../../shared/constants";
 import { BulkCreateIcon } from "../../../shared/icons";
@@ -15,20 +15,21 @@ import { TagsField } from "../../profile-form/ui/TagsField";
 import { ColorRow, NotesRow, ProxyRow } from "../../profile-form/ui/fields";
 import { explainError } from "../../../shared/lib/errors";
 import { firstBulkProblem, parseQuantity } from "../model/bulkCreate";
-import type { BulkRunOutcome } from "../model/bulkEngine";
+import { summarizeBulkRun, type BulkProfileResult, type BulkRunOutcome } from "../model/bulkEngine";
 import {
   addBulkTagName, bulkProblemsOf, bulkRightsProblem, closeBulkCreate, isBulkDirty, patchBulkInput,
-  plannedNames, submitBulkCreate, useBulkCreate,
+  plannedNames, stopBulkCreate, submitBulkCreate, useBulkCreate,
 } from "../model/useBulkCreate";
 
 /// Bulk create: the Profiles toolbar's second create door, one dialog
 /// holding one batch's values — the single profile form's own fields,
 /// in its own arrangement, writing nothing while it is open. Confirm
 /// runs the batch through the engine (Stage 4B), one profile at a
-/// time; while it runs the dialog shows the batch as confirmed, and
-/// when it lands, the run's account — what was created, and what was
-/// not, with the reason. Progress and a cancel control over the run
-/// are Stage 4C. Mounted once in the app shell, like the profile form.
+/// time; while it runs the dialog shows the run's progress, with a
+/// Stop control that lets the profile in flight land and starts no
+/// other (Stage 4C), and when it lands, the run's account — what was
+/// created, and what was not, with the reason. Mounted once in the
+/// app shell, like the profile form.
 export function BulkCreateDialog() {
   const open = useBulkCreate((s) => s.open);
   const life = useDialogLife(open);
@@ -45,6 +46,7 @@ function BulkCreateDialogBody({ open }: { open: boolean }) {
   // while typing the first letter (the form name field's rule).
   const [left, setLeft] = useState({ prefix: false, quantity: false });
   const running = useBulkCreate((s) => s.running);
+  const stopping = useBulkCreate((s) => s.stopping);
   const run = useBulkCreate((s) => s.run);
   const problems = bulkProblemsOf(input);
   const names = plannedNames(input);
@@ -77,14 +79,19 @@ function BulkCreateDialogBody({ open }: { open: boolean }) {
       confirmLabel={confirmLabel}
       onConfirm={run ? closeBulkCreate : submitBulkCreate}
       hideCancel={!!run}
+      // While the batch runs, the footer's other button is its Stop
+      // control (the import dialog's shape): it asks the batch to
+      // stop and the dialog stays to show the account. Otherwise the
+      // button is the plain Cancel it has always been.
+      cancelLabel={running ? (stopping ? t("bulkCreate.stopping") : t("bulkCreate.stop")) : undefined}
+      onCancel={running ? stopBulkCreate : undefined}
       footerNote={run ? undefined : note}
     >
       {run ? (
         <RunResults run={run} />
       ) : running ? (
         <div className="flex flex-col gap-4 py-4">
-          <NamesPreview names={names} />
-          <p className="m-0 text-secondary text-text-sub-600">{t("bulkCreate.creating")}</p>
+          <RunProgress />
         </div>
       ) : (
       <div className="flex flex-col gap-4 py-4">
@@ -177,21 +184,57 @@ function NamesPreview({ names }: { names: string[] }) {
   );
 }
 
-/// A finished run's account: how many profiles were created, and —
-/// named, with the reason — every one that was not. Nothing here
-/// claims a profile the engine did not save.
+/// A running batch's progress (Stage 4C): where it stands, as the
+/// engine reports it — the profile being made, how far the batch has
+/// come, and how the outcomes so far split. The import dialog's
+/// progress shape: a line, the kit's bar, the counts under it.
+function RunProgress() {
+  const t = useT();
+  const progress = useBulkCreate((s) => s.progress);
+  if (!progress) {
+    return <p className="m-0 text-secondary text-text-sub-600">{t("bulkCreate.creating")}</p>;
+  }
+  // The profile in flight counts toward the bar: it is the one the
+  // line names — profile 7 of 10 stands at 70%.
+  const position = progress.done + (progress.current ? 1 : 0);
+  return (
+    <div className="flex flex-col gap-1.5" data-bulk-progress>
+      <span className="text-secondary text-text-sub-600">
+        {progress.current
+          ? t("bulkCreate.progressOf", { n: position, total: progress.total })
+          : t("bulkCreate.creating")}
+      </span>
+      <ProgressBar aria-label={t("bulkCreate.title")} value={position} max={progress.total} showValue />
+      <div className="flex gap-4">
+        <span className="text-secondary text-text-sub-600">{t("bulkCreate.createdCount", { n: progress.created })}</span>
+        <span className="text-secondary text-text-sub-600">{t("bulkCreate.failedCount", { n: progress.failed })}</span>
+        <span className="text-secondary text-text-sub-600">{t("bulkCreate.remainingCount", { n: progress.total - progress.done })}</span>
+      </div>
+      {progress.current && (
+        <span className="text-secondary text-text-sub-600">{t("bulkCreate.creatingProfile", { name: progress.current })}</span>
+      )}
+    </div>
+  );
+}
+
+/// A finished run's account: how many profiles were created, how
+/// many of the plan were never attempted, and — named, with the
+/// reason — every one that was not fully made. A profile that was
+/// created but whose later step failed is named apart: it exists,
+/// and the account does not say otherwise. Nothing here claims a
+/// profile the engine did not save, and a stopped batch is never
+/// reported as a finished one.
 function RunResults({ run }: { run: BulkRunOutcome }) {
   const t = useT();
-  const created = run.results.filter((r) => r.ok).length;
-  const failed = run.results.filter((r) => !r.ok);
-  const total = run.results.length;
-  const summary = created === 0
+  const { created, partly, failed, notAttempted } = summarizeBulkRun(run);
+  const total = run.planned;
+  const summary = created.length === 0
     ? t("bulkCreate.createdNone")
-    : created === total
+    : created.length === total
       ? total === 1
         ? t("bulkCreate.createdOne")
         : t("bulkCreate.createdMany", { n: total })
-      : t("bulkCreate.createdSome", { ok: created, total });
+      : t("bulkCreate.createdSome", { ok: created.length, total });
   return (
     <div className="flex flex-col gap-4 py-4">
       <div className="flex flex-col gap-0.5">
@@ -199,22 +242,41 @@ function RunResults({ run }: { run: BulkRunOutcome }) {
         {run.cancelled && (
           <p className="m-0 text-secondary text-text-sub-600">{t("bulkCreate.runStopped")}</p>
         )}
+        {notAttempted > 0 && (
+          <p className="m-0 text-secondary text-text-sub-600">
+            {notAttempted === 1
+              ? t("bulkCreate.notAttemptedOne")
+              : t("bulkCreate.notAttemptedMany", { n: notAttempted })}
+          </p>
+        )}
       </div>
-      {failed.length > 0 && (
-        <div className="flex flex-col gap-0.5">
-          <h3 className="m-0 text-section-label text-text-soft-400">{t("bulkCreate.failedLabel")}</h3>
-          <ul className="m-0 flex list-none flex-col gap-1 p-0">
-            {failed.map((r) => (
-              <li key={r.name} className="text-secondary">
-                <span>{r.name}</span>
-                {explainError(r.error) ? (
-                  <span className="text-error-text">{` — ${explainError(r.error)}`}</span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+      {failed.length > 0 && <ResultList label={t("bulkCreate.failedLabel")} results={failed} />}
+      {partly.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <ResultList label={t("bulkCreate.partlyLabel")} results={partly} />
+          <p className="m-0 text-help text-text-sub-600">{t("bulkCreate.partlyNote")}</p>
         </div>
       )}
+    </div>
+  );
+}
+
+/// One named group of a run's outcomes: each profile, with the
+/// reason it did not fully land where the pipeline gave one.
+function ResultList({ label, results }: { label: string; results: BulkProfileResult[] }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <h3 className="m-0 text-section-label text-text-soft-400">{label}</h3>
+      <ul className="m-0 flex list-none flex-col gap-1 p-0">
+        {results.map((r) => (
+          <li key={r.name} className="text-secondary">
+            <span>{r.name}</span>
+            {explainError(r.error) ? (
+              <span className="text-error-text">{` — ${explainError(r.error)}`}</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

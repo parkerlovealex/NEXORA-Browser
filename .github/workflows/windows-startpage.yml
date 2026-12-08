@@ -854,6 +854,16 @@ jobs:
           Type-Text $markerUrl
           [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
           Wait-EngineText 'S5B RESTORE MARKER' 120 's3-marker' | Out-Null
+          # The tab strip's title for the marker settles a few seconds
+          # after the document text appears (the document's own text is
+          # what the wait above sees); sample the tabs only once the
+          # marker is actually among them.
+          $markerTabbed = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            if (@(Get-TabTitles) -contains 'S5B RESTORE MARKER') { $markerTabbed = $true; break }
+            Start-Sleep 2
+          }
+          if (-not $markerTabbed) { Fail 'S3: the marker never became a tab in the session' }
           Start-Sleep 3
           # The session as it stands, tab for tab: after the relaunch
           # with restore_on_startup=1 the restored session must be

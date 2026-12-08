@@ -1072,12 +1072,20 @@ jobs:
           $fpFiles = @(Get-ChildItem $fpLibDir -Filter '*.json')
           foreach ($f in $fpFiles) { Move-Item $f.FullName (Join-Path $fpStash $f.Name) }
           Note "D2b: moved $($fpFiles.Count) fingerprint library files out of $fpLibDir"
+          # One unparseable .json stays behind: list_all skips it
+          # (zero usable entries), while the first-run gate — which
+          # counts .json files (runtime.rs) — still sees a library.
+          # Run 48059504851 proved the fully-emptied variant never
+          # reaches the dialog: the gate treats it as not installed
+          # and demands a re-download (recorded in the 4D evidence
+          # as the absent-library case).
+          Set-Content -Path (Join-Path $fpLibDir 'unparseable.json') -Value 'this is not a fingerprint' -Encoding UTF8
           Start-Process $exe
           $h = Wait-Health 90
           if (-not $h) { Fail 'health endpoint did not answer after the no-library relaunch' }
           if (-not (Activate-App)) { Fail 'could not activate the app window after the no-library relaunch' }
-          if (-not (Wait-Gate 300)) { Save-Shot 'fail-d2b-gate.png'; Dump-Tree 'uia-d2b-gate.txt'; Fail 'the main UI did not appear with an empty fingerprint library' }
-          Note 'D2b: the app is up with an empty fingerprint library (offline, so it cannot refill)'
+          if (-not (Wait-Gate 300)) { Save-Shot 'fail-d2b-gate.png'; Dump-Tree 'uia-d2b-gate.txt'; Fail 'the main UI did not appear with an unparseable-only fingerprint library' }
+          Note 'D2b: the app is up with a library that lists zero usable fingerprints (offline, so it cannot refill)'
           Open-BulkDialog
           Submit-Bulk 'FailFp' 3
           Wait-BulkTerminal 300 'd2b' | Out-Null
@@ -1092,6 +1100,7 @@ jobs:
           if ((Get-TotalProfileCount) -ne 112) { Fail 'D2b: the profile count changed although nothing could be created' }
           Assert-InventoryIntact $inv1 'd2b'
           Close-App
+          Remove-Item (Join-Path $fpLibDir 'unparseable.json') -Force -ErrorAction SilentlyContinue
           foreach ($f in (Get-ChildItem $fpStash -Filter '*.json')) { Move-Item $f.FullName (Join-Path $fpLibDir $f.Name) }
           Note "D2b: fingerprint library restored ($($fpFiles.Count) files)"
           Start-Process $exe

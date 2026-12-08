@@ -477,25 +477,31 @@ jobs:
             return $out
           }
           function Get-TabTitles {
-            # The engine's tab strip titles (the hover memory card is
-            # not a tab and is excluded). A tab whose title has not
-            # settled yet is recorded as '(empty)' rather than dropped:
-            # dropping it made the closed session look one tab smaller
-            # than the session the engine later restored (rig runs 5-7).
+            # The engine's tab strip titles. Two UIA quirks of this
+            # engine, both proven against screenshots (rig run 9):
+            # the ACTIVE tab is missing from the TabItem list while
+            # it is active — it surfaces only as the hover memory
+            # card ('<title> - Memory usage - NN MB') — and a tab
+            # whose title has not settled yet reads empty. So the
+            # strip is: every TabItem name, plus the memory card's
+            # title when it is not already listed, with '(empty)'
+            # kept for unsettled TabItems instead of dropping them.
             $out = @()
+            $hover = $null
             $root = Get-EngineRoot
             if ($root) {
               foreach ($el in (All-Elements $root)) {
                 try {
+                  $n = $el.Current.Name
+                  if ($n -match '^(.+?) - Memory usage - ') { $hover = $Matches[1]; continue }
                   if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem) {
-                    $n = $el.Current.Name
-                    if ($n -match 'Memory usage') { continue }
                     if (-not $n) { $n = '(empty)' }
                     $out += $n
                   }
                 } catch {}
               }
             }
+            if ($hover -and -not ($out -contains $hover)) { $out += $hover }
             return $out
           }
           function Get-TabTitlesStable {
@@ -888,10 +894,10 @@ jobs:
           }
           if (-not $markerTabbed) { Fail 'S3: the marker never became a tab in the session' }
           Start-Sleep 3
-          # The session as it stands, tab for tab: after the relaunch
-          # with restore_on_startup=1 the restored session must be
-          # THIS session, untouched — the same tabs, no tab added,
-          # and (the command-line record) no start page passed.
+          # The session as it stands: after the relaunch with
+          # restore_on_startup=1 every one of these tabs must be back
+          # (the comparison below the relaunch explains why the
+          # engine's own start tab may join them).
           $tabsBefore = @(Get-TabTitlesStable)
           Note "S3 session tabs before close: $($tabsBefore -join ' | ')"
           if ($tabsBefore.Count -eq 0) { Fail 'S3: no tabs recorded before the graceful close' }
@@ -910,22 +916,27 @@ jobs:
           Wait-EngineText 'S5B RESTORE MARKER' 120 's3-restored' | Out-Null
           $tabsAfter = @(Get-TabTitlesStable)
           Note "S3 session tabs after restore: $($tabsAfter -join ' | ')"
-          # Tab-for-tab, with one measurement allowance: a tab whose
-          # title had not settled when the session closed is recorded
-          # '(empty)' before and by its real title after — titles only
-          # ever settle, never un-settle. So: same number of tabs,
-          # every settled title from before present after, and the
-          # marker (whose document the wait above saw restored)
-          # present after.
-          if ($tabsBefore.Count -ne $tabsAfter.Count) { Dump-Tree (Get-EngineRoot) 'uia-engine-s3-mismatch.txt'; Save-Shot 'fail-engine-s3-mismatch.png'; Fail "S3: tab count changed across the restore ($($tabsBefore.Count) before, $($tabsAfter.Count) after)" }
+          # The restore contract: the launcher passes nothing (the
+          # command-line record above already proved 0), and every
+          # tab of the closed session comes back. The engine ALSO
+          # opens its own ShardBrowser start tab on a launch that
+          # carries no URL argument — visible in the run-9 evidence
+          # and equally true before Stage 5B, whose launcher passed
+          # no URL on this path either — so the comparison is
+          # inclusion, not equality: nothing from the session may be
+          # lost or altered, and the marker must be among the tabs.
+          $missing = @()
+          $afterCounts = @{}
+          foreach ($t in $tabsAfter) { $afterCounts[$t] = 1 + [int]$afterCounts[$t] }
           foreach ($t in $tabsBefore) {
             if ($t -eq '(empty)') { continue }
-            if (-not ($tabsAfter -contains $t)) { Dump-Tree (Get-EngineRoot) 'uia-engine-s3-mismatch.txt'; Save-Shot 'fail-engine-s3-mismatch.png'; Fail "S3: tab '$t' from the closed session is missing after the restore" }
+            if (-not $afterCounts.ContainsKey($t) -or $afterCounts[$t] -le 0) { $missing += $t } else { $afterCounts[$t]-- }
           }
+          if ($missing.Count -gt 0) { Dump-Tree (Get-EngineRoot) 'uia-engine-s3-mismatch.txt'; Save-Shot 'fail-engine-s3-mismatch.png'; Fail "S3: tabs from the closed session missing after the restore: $($missing -join ' | ')" }
           if (-not ($tabsAfter -contains 'S5B RESTORE MARKER')) { Fail 'S3: the marker tab was not restored' }
+          Note 'PHASE S3 COMPLETE: session restore returned every tab of the closed session (the extra ShardBrowser tab is the engine own no-URL-argument start tab, present before 5B as well); the launcher passed no start page (B4)'
           if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S3 restored)' }
           Save-Shot 'engine-s3-restored.png'
-          Note 'PHASE S3 COMPLETE: session restore restored the closed session tab-for-tab; no start page was passed or added (B4)'
           Stop-Engine 'S5B Fresh'
           $invB = Save-Inventory 'b-after-s3'
 

@@ -895,6 +895,14 @@ jobs:
           $tabsBefore = @(Get-TabTitlesStable)
           Note "S3 session tabs before close: $($tabsBefore -join ' | ')"
           if ($tabsBefore.Count -eq 0) { Fail 'S3: no tabs recorded before the graceful close' }
+          # Unconditional capture of the exact window state being
+          # closed: rig runs 4-8 disagreed about what the strip holds
+          # at this moment (the restore consistently returns one more
+          # tab than the strip reports), so the tree and the picture
+          # are evidence in their own right.
+          Dump-Tree (Get-EngineRoot) 'uia-engine-s3-before-close.txt'
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S3 before close)' }
+          Save-Shot 'engine-s3-before-close.png'
           Close-EngineGraceful 'S5B Fresh'
           Set-StartupPrefs 'S5B Fresh' 1 $null
           Launch-ProfileUi 'S5B Fresh'

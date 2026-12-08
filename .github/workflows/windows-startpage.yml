@@ -529,16 +529,23 @@ jobs:
                 foreach ($el in (All-Elements $root)) {
                   try {
                     if ($el.Current.Name -eq $name) {
-                      # A Chromium settings radio answers to
-                      # SelectionItem, not Invoke: InvokePattern
-                      # reports success on it without selecting
-                      # anything (rig run 10: the click 'worked' and
-                      # the On startup section never changed).
-                      if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::RadioButton) {
-                        $sp = $null
-                        if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {
-                          $sp.Select(); Note "engine selected radio: $name"; Start-Sleep 2; return $true
-                        }
+                      # Real input first: this engine's WebUI
+                      # acknowledges UIA patterns without acting on
+                      # them (Invoke 'clicked' the On startup radio
+                      # in run 10 and SelectionItem 'selected' it in
+                      # run 11; the section never changed either
+                      # time). A physical click at the element's
+                      # centre is what a user does, so it goes first;
+                      # patterns remain as the fallback.
+                      $r = $el.Current.BoundingRectangle
+                      if ($r.Width -gt 0 -and $r.Height -gt 0) {
+                        [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+                        Start-Sleep -Milliseconds 300
+                        [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                        [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+                        Note "engine clicked (real input): $name"
+                        Start-Sleep 2
+                        return $true
                       }
                       if (Invoke-Element $el) { Note "engine clicked: $name"; Start-Sleep 2; return $true }
                     }

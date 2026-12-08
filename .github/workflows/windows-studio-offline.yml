@@ -1133,6 +1133,10 @@ jobs:
           Save-Shot 'ui-t5-unavailable.png'
           Note 'T5 unavailable state verified: bundled catalog only, no Generate control, honest message'
           Close-App
+          # The no-store launch made the app create a fresh empty store
+          # directory; remove it first, or the move would nest the backup
+          # inside it instead of restoring it.
+          if (Test-Path $storeDir) { Remove-Item $storeDir -Recurse -Force }
           Move-Item (Join-Path $env:APPDATA 'nexora-browser\catalog-store-moved') $storeDir -Force
           Cold-Start $exe 't5-restore'
           Assert-Seq6Active 't5-restore'

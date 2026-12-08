@@ -786,29 +786,40 @@ jobs:
             return ''
           }
           function Select-Platform($currentLabel, $targetLabel) {
-            # The platform control is a native select: its dropdown is a
-            # separate top-level popup window outside the app-root UIA
-            # tree, so option clicking cannot reach it. A focused native
-            # select, however, changes its selection with the arrow keys
-            # and fires its change event - drive it that way, verifying
-            # every step against the value the control actually shows.
-            $combo = Wait-Element 'Platform' 30
-            if (-not $combo) { Fail 'platform select not found' }
-            try { $combo.SetFocus() } catch {}
-            Start-Sleep 1
-            $value = Combo-Value
-            Note "platform select focused (HasKeyboardFocus=$($combo.Current.HasKeyboardFocus)); current value: '$value'"
-            if ($value -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
-            foreach ($dir in @('{DOWN}', '{UP}')) {
-              $last = $value
-              for ($i = 0; $i -lt 8; $i++) {
-                [System.Windows.Forms.SendKeys]::SendWait($dir)
-                Start-Sleep 1
-                $value = Combo-Value
-                if ($value -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
-                if ($value -eq $last) { break }
-                $last = $value
+            # The platform control is the kit's custom combobox (a div
+            # with role=combobox and tabIndex 0). UIA SetFocus does not
+            # give WebView2 content keyboard focus, so: a real mouse
+            # click on the field first (focuses it, and may open the
+            # list); if the option is then visible in the tree, click
+            # it; otherwise use the field's own keyboard support -
+            # a printable character opens the list and type-aheads to
+            # the matching row, Enter picks it. Every attempt is
+            # verified against the value the control actually shows.
+            for ($try = 0; $try -lt 2; $try++) {
+              $combo = Wait-Element 'Platform' 30
+              if (-not $combo) { Fail 'platform select not found' }
+              $rect = $combo.Current.BoundingRectangle
+              if ($rect.Width -gt 0) {
+                [Win32]::SetCursorPos([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2)) | Out-Null
+                Start-Sleep -Milliseconds 200
+                [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
               }
+              Start-Sleep 1
+              $root = Get-Root
+              $opt = $null
+              if ($root) { $hit = Find-ByName $root $targetLabel; if ($hit) { $opt = $hit[0] } }
+              if ($opt) {
+                Invoke-Element $opt | Out-Null
+                Start-Sleep 1
+              } else {
+                [System.Windows.Forms.SendKeys]::SendWait($targetLabel.Substring(0, 1).ToLower())
+                Start-Sleep 1
+                [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                Start-Sleep 1
+              }
+              if ((Combo-Value) -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
+              Note "platform switch attempt $($try + 1) did not land (value: '$(Combo-Value)')"
             }
             Fail "platform select did not switch to '$targetLabel' (value: '$(Combo-Value)')"
           }

@@ -304,7 +304,9 @@ jobs:
             $pat = $null
             if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
             if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            try {
+              if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            } catch { <# legacy pattern type unavailable under pwsh 7 here; coordinate fallback below covers those controls #> }
             $r = $el.Current.BoundingRectangle
             if ($r.Width -gt 0 -and $r.Height -gt 0) {
               $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
@@ -1079,8 +1081,6 @@ jobs:
           Dump-State 'final'
           Note 'STUDIO OFFLINE: ALL STEPS PASSED'
           Close-App
-
-
       - name: Upload studio offline evidence
         if: always()
         uses: actions/upload-artifact@v4

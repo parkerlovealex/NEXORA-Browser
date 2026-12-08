@@ -643,35 +643,12 @@ jobs:
             Dump-Tree 'uia-bulk-close-fail.txt'; Fail 'could not close the bulk dialog'
           }
           function Set-BulkFolder($folder) {
-            # The Folder row's button reads "No folder" while
-            # unfiled; clicking it opens the folder picker popover,
-            # whose search box takes the new name and offers it as a
-            # create row. Scoped to elements inside the dialog's
-            # bounds, so a same-named page element cannot be hit.
-            $root = Get-Root
-            if (-not $root) { Fail 'no app window for the folder pick' }
-            $dlgRect = $null
-            foreach ($el in (All-Elements $root)) {
-              try {
-                if ($el.Current.Name -eq 'Bulk create' -and $el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
-                  $r = $el.Current.BoundingRectangle
-                  if ($r.Width -gt 300) { $dlgRect = $r; break }
-                }
-              } catch {}
-            }
-            $target = $null
-            $hits = Find-ByName $root 'No folder'
-            foreach ($el in $hits) {
-              try {
-                $r = $el.Current.BoundingRectangle
-                if ($dlgRect -and $r.X -ge $dlgRect.X -and $r.Y -ge $dlgRect.Y -and ($r.X + $r.Width) -le ($dlgRect.X + $dlgRect.Width) -and ($r.Y + $r.Height) -le ($dlgRect.Y + $dlgRect.Height)) { $target = $el; break }
-              } catch {}
-            }
-            # No bounds to scope by: the dialog is an overlay, so its
-            # elements enumerate after the page behind it.
-            if (-not $target -and $hits.Count -gt 0) { $target = $hits[$hits.Count - 1] }
-            if (-not $target) { Dump-Tree 'uia-folder-button-fail.txt'; Fail 'folder button (No folder) not found in the dialog' }
-            if (-not (Invoke-Element $target)) { Fail 'could not open the folder picker' }
+            # The Folder row is a button whose accessible name joins
+            # the label and the value: "Folder No folder" while
+            # unfiled (the second rig run's tree dump). Clicking it
+            # opens the folder picker popover, whose search box
+            # takes the new name and offers it as a create row.
+            Click-ByName 'Folder No folder' 60
             Note 'folder picker opened'
             Start-Sleep 2
             # The popover's search box takes focus: type the name,

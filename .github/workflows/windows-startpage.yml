@@ -561,15 +561,24 @@ jobs:
             $root = Get-EngineRoot
             if (-not $root) { Fail 'no engine window for the edit' }
             $best = $null
+            $named = $null
             foreach ($el in (All-Elements $root)) {
               try {
                 if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
                 $r = $el.Current.BoundingRectangle
                 if ($r.Width -le 0) { continue }
                 if ($el.Current.Name -eq 'Address and search bar') { continue }
+                # The add-a-page dialog's field is the one labelled
+                # for a URL; the settings search box is also an Edit
+                # and must never receive the text (rig run 12: the
+                # radio took effect but the URL landed nowhere the
+                # startup setting reads, leaving mode 4 with an empty
+                # URL set).
+                if ($el.Current.Name -match 'Site URL|URL') { $named = $el }
                 $best = $el
               } catch {}
             }
+            if ($named) { $best = $named }
             if (-not $best) { Dump-Tree (Get-EngineRoot) 'uia-engine-noedit.txt'; Fail 'no engine edit control found (other than the address bar)' }
             $r = $best.Current.BoundingRectangle
             [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
@@ -578,7 +587,7 @@ jobs:
             [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
             Start-Sleep -Milliseconds 300
             Type-Text $text
-            Note 'engine edit filled'
+            Note "engine edit filled (target: $($best.Current.Name))"
           }
           function Wait-EngineText($text, $timeoutSec, $label) {
             for ($i = 0; $i -lt $timeoutSec; $i++) {
@@ -981,6 +990,18 @@ jobs:
           Engine-ClickByName 'Add' 60 | Out-Null
           Start-Sleep 3
           Close-EngineGraceful 'S5B Custom'
+          # Verify the configuration actually persisted the way the
+          # launcher will read it — the same Preferences file, the
+          # same keys — before spending a relaunch on it.
+          $uddS4 = Get-Udd 'S5B Custom'
+          $prefsS4 = Get-Content (Join-Path $uddS4 'Default\Preferences') -Raw | ConvertFrom-Json
+          $modeS4 = $null; $urlsS4 = @()
+          if ($prefsS4.session) {
+            $modeS4 = $prefsS4.session.restore_on_startup
+            if ($prefsS4.session.startup_urls) { $urlsS4 = @($prefsS4.session.startup_urls) }
+          }
+          Note "S4 persisted startup config: restore_on_startup=$modeS4 urls=$($urlsS4 -join ',')"
+          if ($modeS4 -ne 4 -or -not ($urlsS4 -contains $markerUrl)) { Fail 'S4: the settings-UI configuration did not persist as restore_on_startup=4 with the marker URL' }
           Launch-ProfileUi 'S5B Custom'
           if ($script:cmdCarrying -ne 0) { Fail "S4: the startup-URLs launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's4-startup-urls' | Out-Null

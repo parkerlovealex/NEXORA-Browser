@@ -304,10 +304,18 @@ jobs:
             return $null
           }
           function Invoke-Element($el) {
+            # Each pattern attempt is guarded: a pattern type this
+            # PowerShell cannot resolve (LegacyIAccessiblePattern on
+            # the third rig run — the popover trigger exposes no
+            # Invoke pattern, so execution reached it and the
+            # missing type killed the step) must fall through to
+            # the next pattern, and finally to the coordinate click.
             $pat = $null
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) { $pat.Toggle(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true } } catch {}
             $r = $el.Current.BoundingRectangle
             if ($r.Width -gt 0 -and $r.Height -gt 0) {
               $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)

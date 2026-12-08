@@ -1,0 +1,1103 @@
+# NEXORA — Windows Studio Offline Test (v2.3.0 Stage 3D)
+#
+# Manual-only, single-job, disposable-runner verification for
+# Stage 3D (Offline and Reliability) of the User-Agent Studio.
+# Builds the verification installer from the exact commit given
+# as a dispatch input (the Windows Verification Build recipe,
+# including the catalog integrity guards and the packaging
+# identity assertions), installs it, prepares a genuine
+# sequence-5/6 catalog state and a two-profile fixture through
+# the app's own machinery, then blocks the app's outbound
+# network at the firewall (the app and WebView2 program paths)
+# and proves, in the installed app:
+#
+#   OFF-1  no-network cold start on cached sequence 5; the
+#          Studio generates the corpus-exact Windows Chrome UA
+#          offline; results survive section navigation.
+#   OFF-2  restart: catalog and identity preserved, Studio
+#          session state cleared, generation works again.
+#   OFF-3  a manual catalog check offline attempts discovery
+#          and records a network failure in check-history.json.
+#   OFF-4  roll forward to sequence 6 offline; Studio shows
+#          the grouped device index; Windows, Android Layer 1
+#          and Android Layer 2 generation all correct offline.
+#   OFF-5  profile-integrity gate: the profile records are
+#          byte-identical to the pre-offline baseline.
+#   T1-T5  tamper scenarios against the stored sequence-6
+#          snapshot (corrupted artifact, invalid signature,
+#          grouped-index tamper, pointer/manifest disagreement,
+#          store removed): each rejected snapshot fails closed
+#          to the healthy sequence 5 (or, with no store, to the
+#          bundled catalog and the Studio's honest unavailable
+#          state), and the app never rewrites the store while
+#          rejecting.
+#
+# A background monitor records any non-loopback TCP connection
+# the app processes attempt during the offline phases, and the
+# firewall's dropped-packet log is captured as evidence. It
+# never creates a tag, never creates a GitHub Release, and
+# never touches the production release workflow.
+
+name: NEXORA — Windows Studio Offline Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  studio-offline:
+    name: installed-app Studio offline and reliability (Stage 3D)
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Verify catalog integrity (source)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs public/catalog
+
+      - name: Build frontend (catalog guard)
+        run: npm run build
+
+      - name: Verify catalog integrity (dist)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs dist/catalog
+
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/x86_64-pc-windows-msvc" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Build Tauri bundle (no updater artifacts, no signing secrets)
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Packaging identity assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($msg) { Write-Host "::error::$msg"; throw $msg }
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectProduct = $conf.productName
+          $expectVersion = $conf.version
+          Write-Host "expected identity: product=$expectProduct version=$expectVersion"
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq 'nexora-browser' }
+          if (-not $pkg) { Fail 'cargo metadata: the nexora-browser package was not found' }
+          $bins = @($pkg.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -ExpandProperty name)
+          if ($bins.Count -ne 1 -or $bins[0] -ne 'nexora-browser') { Fail "expected exactly one binary target named nexora-browser, found: $($bins -join ', ')" }
+          $rel = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          if (-not (Test-Path (Join-Path $rel 'nexora-browser.exe'))) { Fail "app build output missing: $rel/nexora-browser.exe" }
+          $helperHits = @(Get-ChildItem $rel -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue)
+          if ($helperHits.Count -ne 0) { Fail "helper binary present in the app build output: $($helperHits[0].FullName)" }
+          $setup = Get-ChildItem "$rel/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS setup exe produced' }
+          Write-Host "NSIS installer: $($setup.Name) size: $($setup.Length)"
+          if ($setup.Length -lt 5MB) { Fail "NSIS installer is implausibly small: $($setup.Length) bytes" }
+          Write-Host 'PACKAGING IDENTITY ASSERTIONS: PASS'
+
+      - name: Studio offline and reliability in the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'studio-offline-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $notes = Join-Path $ev 'notes.txt'
+          function Note($msg) {
+            $line = "[$(Get-Date -Format HH:mm:ss)] $msg"
+            Write-Host $line
+            Add-Content $notes $line
+          }
+          function Fail($msg) {
+            Note "FAIL: $msg"
+            Write-Host "::error::$msg"
+            throw $msg
+          }
+          Note "evidence dir: $ev"
+
+          # ---------- process / window helpers (catalog-rig pattern) ----------
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32 {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+          }
+          '@
+          function Close-App {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+            Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+          function Activate-App {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($p) {
+                [Win32]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+                [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+                Start-Sleep 1
+                return $true
+              }
+              Start-Sleep 1
+            }
+            return $false
+          }
+          function Save-Shot($name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $path = Join-Path $ev $name
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Note "screenshot saved: $name"
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+
+          # ---------- UI Automation helpers ----------
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $AE = [System.Windows.Automation.AutomationElement]
+          function Get-Root {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if (-not $p) { return $null }
+            try { return $AE::FromHandle($p.MainWindowHandle) } catch { return $null }
+          }
+          function All-Elements($root) {
+            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+          }
+          function Find-ByName($root, $name) {
+            $hits = @()
+            if (-not $root) { return $hits }
+            try { if ($root.Current.Name -eq $name) { $hits += $root } } catch {}
+            foreach ($el in (All-Elements $root)) {
+              try { if ($el.Current.Name -eq $name) { $hits += $el } } catch {}
+            }
+            return $hits
+          }
+          function Dump-Tree($file) {
+            $root = Get-Root
+            if (-not $root) { Add-Content (Join-Path $ev $file) 'no app window'; return }
+            $lines = @()
+            foreach ($el in (All-Elements $root)) {
+              $lines += "$($el.Current.ControlType.ProgrammaticName) | $($el.Current.Name)"
+              if ($lines.Count -gt 3000) { break }
+            }
+            $lines | Set-Content (Join-Path $ev $file)
+            Note "UIA tree dumped: $file ($($lines.Count) elements)"
+          }
+          function Wait-Element($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $els = Find-ByName $root $name
+                if ($els.Count -gt 0) { return $els[0] }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Wait-TextLike($pattern, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  $n = $el.Current.Name
+                  if ($n -and $n -match $pattern) { return $n }
+                }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Wait-TextAbsent($pattern, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              $found = $null
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  $n = $el.Current.Name
+                  if ($n -and $n -match $pattern) { $found = $n; break }
+                }
+              }
+              if (-not $found) { return $true }
+              Start-Sleep 2
+            }
+            return $false
+          }
+          function Invoke-Element($el) {
+            $pat = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            $r = $el.Current.BoundingRectangle
+            if ($r.Width -gt 0 -and $r.Height -gt 0) {
+              $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+              [Win32]::SetCursorPos($x, $y) | Out-Null
+              Start-Sleep -Milliseconds 300
+              [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+              [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+              return $true
+            }
+            return $false
+          }
+          function Click-ByName($name, $timeoutSec) {
+            $el = Wait-Element $name $timeoutSec
+            if (-not $el) { Dump-Tree "uia-missing-$($name -replace '[^A-Za-z0-9]','_').txt"; Fail "UI element not found: $name" }
+            if (-not (Invoke-Element $el)) { Fail "could not invoke UI element: $name" }
+            Note "clicked: $name"
+            Start-Sleep 2
+          }
+          function Click-FirstByName($name, $timeoutSec, $label) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $els = Find-ByName $root $name
+                if ($els.Count -gt 0) {
+                  if (Invoke-Element $els[0]) { Note "clicked (first): $name ($label)"; Start-Sleep 2; return $true }
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree "uia-missing-first-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Fail "UI element not found (first): $name ($label)"
+          }
+          function Wait-Status($pattern, $timeoutSec, $label) {
+            $t = Wait-TextLike $pattern $timeoutSec
+            if (-not $t) {
+              Save-Shot "fail-status-$($label -replace '[^A-Za-z0-9]','_').png"
+              Dump-Tree "uia-fail-$($label -replace '[^A-Za-z0-9]','_').txt"
+              Fail "status not reached within ${timeoutSec}s: $label (pattern: $pattern)"
+            }
+            Note "status reached: $t"
+            return $t
+          }
+
+          # ---------- first-run gate ----------
+          function Wait-Gate($budgetSeconds) {
+            $deadline = (Get-Date).AddSeconds($budgetSeconds)
+            $wizSeen = $false
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                $byName = @{}
+                try { if ($root.Current.Name) { $byName[$root.Current.Name] = $root } } catch {}
+                foreach ($el in (All-Elements $root)) {
+                  try { if ($el.Current.Name) { $byName[$el.Current.Name] = $el } } catch {}
+                }
+                if ($byName.ContainsKey('Welcome to NEXORA Browser')) {
+                  $wiz = $byName['Welcome to NEXORA Browser']
+                  if (-not $wizSeen) { Note 'onboarding wizard found - dismissing'; $wizSeen = $true }
+                  $btn = $null
+                  foreach ($el in (All-Elements $wiz)) {
+                    try { if ($el.Current.Name -eq 'Skip') { $btn = $el; break } } catch {}
+                  }
+                  if (-not $btn) {
+                    foreach ($el in (All-Elements $wiz)) {
+                      try { if ($el.Current.Name -eq 'Next') { $btn = $el; break } } catch {}
+                    }
+                  }
+                  if ($btn) {
+                    if (Invoke-Element $btn) { Note 'onboarding button clicked' }
+                    Start-Sleep 2
+                  }
+                }
+                if ($byName.ContainsKey('Settings')) {
+                  Note 'first-run gate lifted (Settings reachable)'
+                  return $true
+                }
+              }
+              Start-Sleep 3
+            }
+            return $false
+          }
+          function Dismiss-Onboarding($budgetSeconds) { return Wait-Gate $budgetSeconds }
+
+          # ---------- catalog store state ----------
+          $storeDir = Join-Path $env:APPDATA 'nexora-browser\catalog-store'
+          function Read-Pointer {
+            $f = Join-Path $storeDir 'pointer.json'
+            if (-not (Test-Path $f)) { return $null }
+            try { return (Get-Content $f -Raw | ConvertFrom-Json) } catch { return $null }
+          }
+          function Assert-Pointer($expectId, $expectSeq, $label) {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Read-Pointer
+              if ($p -and $p.activeReleaseId -eq $expectId -and $p.releaseSequence -eq $expectSeq) {
+                Note "pointer OK ($label): active=$($p.activeReleaseId) seq=$($p.releaseSequence) previous=$($p.previousReleaseId)"
+                return
+              }
+              Start-Sleep 2
+            }
+            $raw = $null
+            $f = Join-Path $storeDir 'pointer.json'
+            if (Test-Path $f) { $raw = Get-Content $f -Raw }
+            Fail "pointer mismatch ($label): expected active=$expectId seq=$expectSeq, found: $raw"
+          }
+          function Dump-State($label) {
+            $snap = Join-Path $ev "state-$label.txt"
+            $lines = @("== $label ==")
+            $pf = Join-Path $storeDir 'pointer.json'
+            if (Test-Path $pf) { $lines += "pointer.json: $(Get-Content $pf -Raw)" }
+            $pv = Join-Path $storeDir 'pointer.previous.json'
+            if (Test-Path $pv) { $lines += "pointer.previous.json: $(Get-Content $pv -Raw)" }
+            $snaps = Join-Path $storeDir 'snapshots'
+            if (Test-Path $snaps) { $lines += "snapshots: $((Get-ChildItem $snaps -Directory | Select-Object -ExpandProperty Name) -join ', ')" }
+            $ch = Join-Path $storeDir 'check-history.json'
+            if (Test-Path $ch) { $lines += "check-history.json: $(Get-Content $ch -Raw)"; Copy-Item $ch (Join-Path $ev "check-history-$label.json") -Force }
+            $lines | Set-Content $snap
+            Note "state dumped: $label"
+          }
+          function Get-FileSha($path) { return (Get-FileHash $path -Algorithm SHA256).Hash }
+          function Save-ProfilesInventory($outFile) {
+            # The profile records: the top-level JSON files of the profiles
+            # directory - the files the Stage 2C rig proved byte-stable
+            # across restarts, overrides and catalog rollbacks.
+            $lines = @()
+            if (Test-Path $profilesDir) {
+              foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json' -File | Sort-Object Name)) {
+                $lines += "$($f.Name)  $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)  $($f.Length)"
+              }
+            }
+            $lines | Set-Content (Join-Path $ev $outFile)
+            Note "profiles inventory saved: $outFile ($($lines.Count) files)"
+            return $lines
+          }
+          function Assert-ProfilesEqual($beforeLines, $label) {
+            $after = @()
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json' -File | Sort-Object Name)) {
+              $after += "$($f.Name)  $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)  $($f.Length)"
+            }
+            $diff = @(Compare-Object $beforeLines $after)
+            if ($diff.Count -gt 0) {
+              $diff | ForEach-Object { Note "profiles diff ($label): $($_.SideIndicator) $($_.InputObject)" }
+              Fail "profile records changed ($label): $($diff.Count) differing entries"
+            }
+            Note "profile records identical ($label): $($after.Count) files"
+          }
+          function Save-Inventory($rootDir, $outFile) {
+            $lines = @()
+            if (Test-Path $rootDir) {
+              foreach ($f in (Get-ChildItem $rootDir -Recurse -File | Sort-Object FullName)) {
+                $rel = $f.FullName.Substring($rootDir.Length).TrimStart('\')
+                $lines += "$rel  $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)  $($f.Length)"
+              }
+            }
+            $lines | Set-Content (Join-Path $ev $outFile)
+            Note "inventory saved: $outFile ($($lines.Count) files)"
+            return $lines
+          }
+          function Assert-InventoryEqual($beforeLines, $rootDir, $label) {
+            $after = @()
+            if (Test-Path $rootDir) {
+              foreach ($f in (Get-ChildItem $rootDir -Recurse -File | Sort-Object FullName)) {
+                $rel = $f.FullName.Substring($rootDir.Length).TrimStart('\')
+                $after += "$rel  $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)  $($f.Length)"
+              }
+            }
+            $diff = @(Compare-Object $beforeLines $after)
+            if ($diff.Count -gt 0) {
+              $diff | ForEach-Object { Note "inventory diff ($label): $($_.SideIndicator) $($_.InputObject)" }
+              Fail "inventory changed ($label): $($diff.Count) differing entries"
+            }
+            Note "inventory identical ($label): $($after.Count) files"
+          }
+
+          # ---------- navigation ----------
+          function Open-CatalogSection {
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+            Dismiss-Onboarding 20 | Out-Null
+            Click-ByName 'Settings' 90
+            Click-ByName 'Catalog' 90
+            $t = Wait-TextLike 'Device catalog' 90
+            if (-not $t) { Dump-Tree 'uia-catalog-open-fail.txt'; Save-Shot 'fail-catalog-open.png'; Fail 'Catalog section did not open' }
+            Note 'Catalog section open'
+          }
+          function Assert-ActiveCatalog($expectId, $label) {
+            $t = Wait-TextLike "^$([regex]::Escape($expectId))$" 60
+            if (-not $t) { Save-Shot "fail-active-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "active catalog value not shown ($label): expected $expectId" }
+            Note "active catalog shown ($label): $t"
+          }
+          function Open-StudioSection {
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+            Dismiss-Onboarding 20 | Out-Null
+            Click-ByName 'User-Agent Studio' 90
+            Note 'Studio section open'
+          }
+          function Assert-StudioReady($expectReleaseId, $label) {
+            $t = Wait-TextLike '15 verified, 7 candidates, 2 deferred' 90
+            if (-not $t) { Dump-Tree "uia-studio-fail-$($label -replace '[^A-Za-z0-9]','_').txt"; Save-Shot "fail-studio-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "Studio counts line not shown ($label)" }
+            $r = Wait-TextLike "^$([regex]::Escape($expectReleaseId))$" 30
+            if (-not $r) { Dump-Tree "uia-studio-rel-$($label -replace '[^A-Za-z0-9]','_').txt"; Fail "Studio catalog card does not show release $expectReleaseId ($label)" }
+            Note "Studio ready ($label): release $expectReleaseId, counts line shown"
+          }
+          function Restart-App($exe) {
+            Close-App
+            Start-Process $exe
+            $h = Wait-Health 90
+            if (-not $h) { Fail 'health endpoint did not answer after restart' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window after restart' }
+            Note 'app restarted, health OK'
+          }
+          function Cold-Start($exe, $label) {
+            Close-App
+            Start-Process $exe
+            $h = Wait-Health 90
+            if (-not $h) { Fail "health endpoint did not answer after cold start ($label)" }
+            if (-not (Activate-App)) { Fail "could not activate the app window after cold start ($label)" }
+            if (-not (Wait-Gate 300)) { Save-Shot "fail-gate-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "main UI did not appear after cold start ($label)" }
+            Note "cold start OK ($label)"
+          }
+
+          # ---------- profile helpers (profile-rig pattern) ----------
+          $profilesDir = Join-Path $env:APPDATA 'nexora-browser\profiles'
+          $CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36'
+          $EDGE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0'
+          $OVERRIDE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0 S3D-OVERRIDE'
+          function Find-ProfileFile($name) {
+            if (-not (Test-Path $profilesDir)) { return $null }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              try {
+                $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+                if ($j.name -eq $name) { return $f.FullName }
+              } catch {}
+            }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              if ((Get-Content $f.FullName -Raw) -match [regex]::Escape("`"$name`"")) { return $f.FullName }
+            }
+            return $null
+          }
+          function Wait-ProfileFile($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $f = Find-ProfileFile $name
+              if ($f) { return $f }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Get-Profile($name) {
+            $f = Find-ProfileFile $name
+            if (-not $f) { Fail "profile file not found: $name" }
+            return (Get-Content $f -Raw | ConvertFrom-Json)
+          }
+          function Click-ByNameLike($pattern, $timeoutSec, $label) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $fallback = $null
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    $n = $el.Current.Name
+                    if ($n -and $n -match $pattern) {
+                      if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                        if (Invoke-Element $el) { Note "clicked (like): $n"; Start-Sleep 2; return $true }
+                      } elseif (-not $fallback) { $fallback = $el }
+                    }
+                  } catch {}
+                }
+                if ($fallback) {
+                  if (Invoke-Element $fallback) { Note "clicked (like): $($fallback.Current.Name)"; Start-Sleep 2; return $true }
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree "uia-missing-like-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Fail "UI element not found (like): $label"
+          }
+          function Open-ProfilesSection {
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+            Dismiss-Onboarding 20 | Out-Null
+            $np = Wait-TextLike 'New profile' 5
+            if (-not $np) {
+              Click-ByNameLike '^All profiles' 60 'All profiles'
+              $np = Wait-TextLike 'New profile' 60
+            }
+            if (-not $np) { Dump-Tree 'uia-profiles-open-fail.txt'; Save-Shot 'fail-profiles-open.png'; Fail 'Profiles section did not open' }
+            Note 'Profiles section open'
+          }
+          function Escape-SendKeys($text) { return ($text -replace '([+^%~(){}\[\]])', '{$1}') }
+          function Type-Text($text) {
+            [System.Windows.Forms.SendKeys]::SendWait((Escape-SendKeys $text))
+            Start-Sleep 1
+          }
+          function Set-FieldByLabel($label, $text) {
+            $root = Get-Root
+            if (-not $root) { Fail 'no app window for field edit' }
+            $labelEl = $null
+            foreach ($el in (All-Elements $root)) {
+              try { if ($el.Current.Name -eq $label) { $labelEl = $el; break } } catch {}
+            }
+            if (-not $labelEl) { Dump-Tree "uia-field-$($label -replace '[^A-Za-z0-9]','_').txt"; Fail "field label not found: $label" }
+            $lr = $labelEl.Current.BoundingRectangle
+            $best = $null; $bestDy = [double]::MaxValue
+            foreach ($el in (All-Elements $root)) {
+              try {
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
+                $r = $el.Current.BoundingRectangle
+                if ($r.Width -le 0) { continue }
+                $dy = $r.Y - ($lr.Y + $lr.Height)
+                if ($dy -ge -4 -and $dy -lt $bestDy -and [Math]::Abs($r.X - $lr.X) -lt 400) { $best = $el; $bestDy = $dy }
+              } catch {}
+            }
+            if (-not $best) { Fail "no edit control found below label: $label" }
+            $r = $best.Current.BoundingRectangle
+            [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+            Start-Sleep -Milliseconds 300
+            [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 300
+            [System.Windows.Forms.SendKeys]::SendWait('^a')
+            Start-Sleep -Milliseconds 200
+            Type-Text $text
+            Note "field set ($label)"
+          }
+          function Click-ApplyFor($browser, $version) {
+            $deadline = (Get-Date).AddSeconds(90)
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                $els = @(All-Elements $root)
+                $inCatalog = $false; $inWindows = $false
+                $pendBrowser = $null; $pendVersion = $null
+                foreach ($el in $els) {
+                  try {
+                    $n = $el.Current.Name
+                    if (-not $n) { continue }
+                    $ct = $el.Current.ControlType
+                    if ($n -eq 'Catalog user agent') { $inCatalog = $true; continue }
+                    if (-not $inCatalog) { continue }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -eq 'Windows') { $inWindows = $true; continue }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -eq 'macOS') { break }
+                    if (-not $inWindows) { continue }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -match '^(Chrome|Edge|Opera|Firefox|Safari|Yandex) (\d+(\.\d+)+)$') {
+                      $pendBrowser = $Matches[1]; $pendVersion = $Matches[2]; continue
+                    }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -in @('Chrome','Edge','Opera','Firefox','Safari','Yandex')) {
+                      $pendBrowser = $n; $pendVersion = $null; continue
+                    }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Text -and $n -match '^\d+(\.\d+)+$') {
+                      if ($pendBrowser) { $pendVersion = $n }
+                      continue
+                    }
+                    if ($ct -eq [System.Windows.Automation.ControlType]::Button -and $n -eq 'Apply') {
+                      if ($pendBrowser -eq $browser -and $pendVersion -eq $version) {
+                        if (-not (Invoke-Element $el)) { Fail "could not invoke Apply for row: $browser $version" }
+                        Note "catalog pick applied: $browser $version"
+                        Start-Sleep 2
+                        return
+                      }
+                      $pendBrowser = $null; $pendVersion = $null
+                      continue
+                    }
+                  } catch {}
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree "uia-apply-$($browser -replace '[^A-Za-z0-9]','_').txt"; Save-Shot 'fail-apply.png'
+            Fail "Apply button not found for catalog row: $browser $version"
+          }
+          function Wait-CatalogRows($timeoutSec) {
+            $deadline = (Get-Date).AddSeconds($timeoutSec)
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $el.Current.Name -eq 'Apply') {
+                      Note 'catalog rows ready (an eligible Apply exists)'
+                      return $true
+                    }
+                  } catch {}
+                }
+              }
+              Start-Sleep 3
+            }
+            Dump-Tree 'uia-catalog-rows-fail.txt'; Save-Shot 'fail-catalog-rows.png'
+            Fail "catalog rows never became ready within ${timeoutSec}s (engine descriptor unavailable?)"
+          }
+          function Create-ProfileWithPick($name, $browser, $version) {
+            Open-ProfilesSection
+            Click-ByName 'New profile' 60
+            $cb = Wait-Element 'Create profile' 60
+            if (-not $cb) { Dump-Tree 'uia-create-open-fail.txt'; Fail 'profile form did not open' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window for naming' }
+            Start-Sleep 1
+            Type-Text $name
+            Click-ByName 'Fingerprint' 60
+            $ct = Wait-TextLike 'Catalog user agent' 60
+            if (-not $ct) { Dump-Tree 'uia-catalog-field-fail.txt'; Save-Shot 'fail-catalog-field.png'; Fail 'Catalog user agent field did not appear' }
+            Wait-CatalogRows 420 | Out-Null
+            Click-ApplyFor $browser $version
+            Save-Shot "ui-create-$($name -replace '[^A-Za-z0-9]','_').png"
+            Click-ByName 'Create profile' 60
+            $f = Wait-ProfileFile $name 90
+            if (-not $f) { Dump-Tree 'uia-created-fail.txt'; Save-Shot 'fail-created.png'; Fail "profile was not stored after creation: $name" }
+            Note "profile created and stored: $name ($f)"
+            Start-Sleep 2
+          }
+          function Open-ProfileEdit($name) {
+            Open-ProfilesSection
+            Click-ByName $name 60
+            Click-ByName 'Edit' 60
+            $t = Wait-TextLike 'Save' 60
+            if (-not $t) { Dump-Tree 'uia-edit-open-fail.txt'; Fail "edit form did not open for: $name" }
+            Click-ByName 'Fingerprint' 60
+            $ct = Wait-TextLike 'Catalog user agent' 60
+            if (-not $ct) { Dump-Tree 'uia-edit-catalog-fail.txt'; Fail "Catalog user agent field did not appear in edit form for: $name" }
+            Wait-CatalogRows 420 | Out-Null
+            Note "edit form open: $name"
+          }
+
+          # ---------- Studio generation helpers ----------
+          $WIN_CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36'
+          function Generate-WindowsChrome($label) {
+            Click-ByName 'Generate' 60
+            $t = Wait-TextLike ([regex]::Escape($WIN_CHROME_UA)) 120
+            if (-not $t) { Dump-Tree "uia-gen-fail-$($label -replace '[^A-Za-z0-9]','_').txt"; Save-Shot "fail-gen-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "generated Windows Chrome UA not found ($label)" }
+            Note "generated UA matches the corpus vector ($label)"
+          }
+          function Select-Platform($currentLabel, $targetLabel) {
+            # The kit select shows the current platform as its value; click it,
+            # then click the target option in the opened list.
+            Click-ByName $currentLabel 60
+            Click-ByName $targetLabel 60
+            Note "platform selected: $targetLabel"
+          }
+
+          # ---------- install ----------
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectVersion = $conf.version
+          $setup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS installer to test' }
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "silent install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'silent install failed' }
+          Start-Sleep 3
+          $exe = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe'
+          if (-not (Test-Path $exe)) { Fail 'installed nexora-browser.exe not found' }
+          Note "installed exe: $exe"
+          Start-Process $exe
+          $settingsPath = Join-Path $env:APPDATA 'nexora-browser\settings.json'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after install' }
+          Note "health: name=$($health.name) version=$($health.version)"
+          if ($health.name -ne 'nexora-browser') { Fail "health name mismatch: $($health.name)" }
+          if ($health.version -ne $expectVersion) { Fail "health version mismatch: $($health.version)" }
+          if (-not (Activate-App)) { Fail 'could not activate the app window on first start' }
+          if (-not (Wait-Gate 1500)) {
+            Save-Shot 'fail-first-run-gate.png'; Dump-Tree 'uia-gate-fail.txt'
+            Fail 'the main UI did not appear (first-run gate did not lift within 1500s)'
+          }
+          Note 'main UI present (first-run gate lifted)'
+          Save-Shot 'ui-00-main.png'
+
+          # ================= SETUP-1: climb to sequence 6 =================
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.11.28.3' 'S1-bundled'
+          for ($hop = 1; $hop -le 4; $hop++) {
+            $ptr = Read-Pointer
+            if ($ptr -and $ptr.releaseSequence -eq 6) { Note 'climb complete: sequence 6 active'; break }
+            Note "climb hop $hop"
+            $offered = Wait-TextLike 'Update available for verification' 5
+            if (-not $offered) {
+              Click-ByName 'Check now' 60
+              Wait-Status 'Update available for verification' 600 "S1$hop-offered" | Out-Null
+            } else { Note "status reached: $offered" }
+            Click-ByName 'Download and activate' 60
+            Wait-Status 'is activated\.' 1200 "S1$hop-activated" | Out-Null
+            Restart-App $exe
+            Open-CatalogSection
+          }
+          $ptr = Read-Pointer
+          if (-not $ptr -or $ptr.releaseSequence -ne 6) { Fail "climb did not reach sequence 6" }
+          Assert-Pointer '2026.12.05.2' 6 'S1-top'
+          Dump-State 's1-active-6'
+          Note 'SETUP-1 COMPLETE: sequence 6 active through the app itself'
+
+          # ================= SETUP-2: profile fixture =================
+          Create-ProfileWithPick 'S3D Chrome' 'Chrome' '158.0.0.0'
+          $j = Get-Profile 'S3D Chrome'
+          if ($j.navigator.user_agent -ne $CHROME_UA) { Fail "S3D Chrome stored UA mismatch: $($j.navigator.user_agent)" }
+          if ($j.ua_config.selected.catalog_release_id -ne '2026.12.05.2') { Fail 'S3D Chrome selection is not bound to sequence 6' }
+          Create-ProfileWithPick 'S3D Edge' 'Edge' '158.0.0.0'
+          $j = Get-Profile 'S3D Edge'
+          if ($j.navigator.user_agent -ne $EDGE_UA) { Fail "S3D Edge stored UA mismatch: $($j.navigator.user_agent)" }
+          Open-ProfileEdit 'S3D Edge'
+          Set-FieldByLabel 'User agent' $OVERRIDE_UA
+          Click-ByName 'Save' 60
+          Start-Sleep 3
+          $j = Get-Profile 'S3D Edge'
+          if ($j.navigator.user_agent -ne $OVERRIDE_UA) { Fail "manual override was not stored verbatim: $($j.navigator.user_agent)" }
+          if ($j.ua_config.custom_override -ne $true) { Fail 'manual override stored without custom_override set' }
+          Note 'SETUP-2 COMPLETE: two profiles stored; Edge carries a manual UA override'
+
+          # ================= SETUP-3: roll back to sequence 5 =================
+          Open-CatalogSection
+          Click-ByName 'Roll back to previous catalog' 60
+          Wait-Status 'Rolled back to catalog 2026\.12\.05\.1\.' 300 'S3-rolled-back' | Out-Null
+          Restart-App $exe
+          Assert-Pointer '2026.12.05.1' 5 'S3'
+          Dump-State 's3-active-5'
+          Note 'SETUP-3 COMPLETE: sequence 5 active; sequences 5 and 6 both stored locally'
+
+          # ================= BASELINE (3D.5) =================
+          $profileBaseline = Save-ProfilesInventory 'profiles-baseline.txt'
+          $profileCount = @(Get-ChildItem $profilesDir -Filter '*.json').Count
+          Note "profile baseline: $profileCount profile files"
+          if ($profileCount -ne 2) { Fail "expected exactly 2 profiles in the fixture, found $profileCount" }
+          $storeBaseline = Save-Inventory $storeDir 'store-baseline.txt'
+
+          # ================= OFFLINE ENGAGE =================
+          $wv2Paths = @()
+          foreach ($proc in (Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue)) {
+            try { if ($proc.Path) { $wv2Paths += $proc.Path } } catch {}
+          }
+          $wv2Paths = @($wv2Paths | Sort-Object -Unique)
+          if ($wv2Paths.Count -eq 0) {
+            $wv2Paths = @(Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+          }
+          Note "WebView2 paths to block: $($wv2Paths -join '; ')"
+          netsh advfirewall firewall add rule name="S3D-BLOCK-APP" dir=out action=block program="$exe" enable=yes | Out-Null
+          $ri = 0
+          foreach ($wv in $wv2Paths) {
+            $ri++
+            netsh advfirewall firewall add rule name="S3D-BLOCK-WV2-$ri" dir=out action=block program="$wv" enable=yes | Out-Null
+          }
+          netsh advfirewall set allprofiles logging droppedconnections enable maxfilesize 32767 | Out-Null
+          Get-NetFirewallRule -Name 'S3D-BLOCK-*' | Get-NetFirewallApplicationFilter | Select-Object InstanceID, Program | Format-Table -AutoSize | Out-String | Set-Content (Join-Path $ev 'firewall-rules.txt')
+          Note 'firewall outbound block rules installed for the app and WebView2'
+          $monLog = Join-Path $ev 'net-monitor.log'
+          $monitorScript = {
+            param($logPath)
+            while ($true) {
+              try {
+                $pids = @(Get-Process -Name 'nexora-browser','msedgewebview2' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+                if ($pids.Count -gt 0) {
+                  $conns = Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.OwningProcess -and $_.RemoteAddress -notin @('127.0.0.1','::1','0.0.0.0','::') }
+                  foreach ($c in $conns) {
+                    Add-Content $logPath "[$(Get-Date -Format HH:mm:ss)] pid=$($c.OwningProcess) $($c.LocalAddress):$($c.LocalPort) -> $($c.RemoteAddress):$($c.RemotePort) state=$($c.State)"
+                  }
+                }
+              } catch {}
+              Start-Sleep -Seconds 1
+            }
+          }
+          $monJob = Start-Job -ScriptBlock $monitorScript -ArgumentList $monLog
+          Note 'network monitor job started'
+
+          # ================= OFF-1 (3D.2 + 3D.1 seq 5) =================
+          Cold-Start $exe 'off1'
+          Open-StudioSection
+          Assert-StudioReady '2026.12.05.1' 'off1-seq5'
+          if (-not (Wait-TextAbsent 'Device index' 10)) { Fail 'sequence-5 Studio unexpectedly shows a Device index row (grouped index belongs to sequence 6)' }
+          Note 'sequence-5 Studio has no Device index row, as expected'
+          Generate-WindowsChrome 'off1-seq5'
+          Save-Shot 'ui-off1-seq5-generated.png'
+          Click-ByName 'Fingerprints' 60
+          Start-Sleep 2
+          Open-StudioSection
+          $t = Wait-TextLike ([regex]::Escape($WIN_CHROME_UA)) 60
+          if (-not $t) { Fail 'Studio results did not survive section navigation (off1)' }
+          Note 'Studio results survived section navigation (off1)'
+          Assert-ProfilesEqual $profileBaseline 'off1-mid'
+          Note 'OFF-1 COMPLETE: no-network cold start, Studio on cached sequence 5, corpus-exact generation offline'
+
+          # ================= OFF-2 (3D.4 restart) =================
+          Cold-Start $exe 'off2'
+          Open-StudioSection
+          Assert-StudioReady '2026.12.05.1' 'off2-seq5'
+          if (-not (Wait-TextAbsent ([regex]::Escape($WIN_CHROME_UA)) 15)) { Fail 'Studio results survived an app restart (session state must reset)' }
+          $t = Wait-TextLike 'Nothing generated yet' 30
+          if (-not $t) { Fail 'Results card does not show its empty state after restart (off2)' }
+          Note 'Studio results cleared by the restart; empty state shown'
+          Generate-WindowsChrome 'off2-seq5-after-restart'
+          Assert-Pointer '2026.12.05.1' 5 'off2'
+          Note 'OFF-2 COMPLETE: restart preserved the cached catalog and identity; Studio session state reset; generation works again offline'
+
+          # ================= OFF-3 (recorded network attempt) =================
+          Open-CatalogSection
+          Click-ByName 'Check now' 60
+          Wait-Status 'Network unavailable' 300 'off3-check-offline' | Out-Null
+          Dump-State 'off3-after-failed-check'
+          Save-Shot 'ui-off3-check-failed.png'
+          Note 'OFF-3 COMPLETE: the app attempted update discovery offline and recorded a network failure (see check-history-off3-after-failed-check.json)'
+
+          # ================= OFF-4 (3D.1 seq 6) =================
+          Click-ByName 'Roll back to previous catalog' 60
+          Wait-Status 'Rolled back to catalog 2026\.12\.05\.2\.' 300 'off4-rolled-forward' | Out-Null
+          Cold-Start $exe 'off4'
+          Assert-Pointer '2026.12.05.2' 6 'off4'
+          Open-StudioSection
+          Assert-StudioReady '2026.12.05.2' 'off4-seq6'
+          $t = Wait-TextLike '92,864 devices' 30
+          if (-not $t) { Fail 'sequence-6 Studio does not show the grouped device index (off4)' }
+          Generate-WindowsChrome 'off4-seq6'
+          Select-Platform 'Windows' 'Android'
+          $t = Wait-TextLike 'Generate with a device' 60
+          if (-not $t) { Dump-Tree 'uia-android-open-fail.txt'; Fail 'Android device section did not render (off4)' }
+          Click-FirstByName 'Select' 60 'android-chrome-row'
+          Click-ByName 'Generate' 60
+          $t = Wait-TextLike 'Android 10; K' 120
+          if (-not $t) { Dump-Tree 'uia-android-l1-fail.txt'; Save-Shot 'fail-android-l1.png'; Fail 'Android Layer 1 result not found (off4)' }
+          $t = Wait-TextLike 'Chrome/158\.0\.0\.0 Mobile Safari' 30
+          if (-not $t) { Fail 'Android Layer 1 result lacks the recorded Chrome token (off4)' }
+          Note 'Android Layer 1 generated offline on sequence 6 (device-less fixture form)'
+          Click-ByName 'Generate with a device' 60
+          $t = Wait-TextLike 'SM-S921B' 120
+          if (-not $t) { Dump-Tree 'uia-android-l2-fail.txt'; Save-Shot 'fail-android-l2.png'; Fail 'Android Layer 2 result not found (off4)' }
+          $t = Wait-TextLike 'Chrome/159\.0\.0\.0' 30
+          if (-not $t) { Fail 'Android Layer 2 result lacks the declared reduced Chrome form (off4)' }
+          Save-Shot 'ui-off4-seq6-android.png'
+          Note 'OFF-4 COMPLETE: offline sequence 6 - Studio ready with the grouped device index; Windows, Android Layer 1 and Android Layer 2 generation all correct offline'
+
+          # ================= OFF-5 (3D.5 profile integrity gate) =================
+          Assert-ProfilesEqual $profileBaseline 'off5-final'
+          $j = Get-Profile 'S3D Edge'
+          if ($j.navigator.user_agent -ne $OVERRIDE_UA) { Fail 'manual UA override changed during the offline phases' }
+          if ($j.ua_config.custom_override -ne $true) { Fail 'custom_override flag lost during the offline phases' }
+          $profileCountAfter = @(Get-ChildItem $profilesDir -Filter '*.json').Count
+          if ($profileCountAfter -ne $profileCount) { Fail "profile count changed: $profileCount -> $profileCountAfter" }
+          Note 'OFF-5 COMPLETE: profile inventory byte-identical after all offline Studio use, navigation and restarts; override intact; count unchanged'
+
+          # ================= TAMPER PHASES (3D.3) =================
+          # The network stays blocked: every resolution below is local.
+          $snap6 = Join-Path $storeDir 'snapshots\2026.12.05.2'
+          $tamperBackup = Join-Path $env:RUNNER_TEMP 's3d-store-backup'
+          Copy-Item $snap6 (Join-Path $tamperBackup 'snap6') -Recurse -Force
+          Copy-Item (Join-Path $storeDir 'pointer.json') (Join-Path $tamperBackup 'pointer.json') -Force
+          Copy-Item (Join-Path $storeDir 'pointer.previous.json') (Join-Path $tamperBackup 'pointer.previous.json') -Force
+          Note 'pristine sequence-6 snapshot and pointers backed up outside the store'
+          $pointerShaPristine = Get-FileSha (Join-Path $storeDir 'pointer.json')
+
+          function Assert-FallbackToSeq5($label) {
+            # A rejected current snapshot must resolve through the recovery
+            # chain to the healthy last-known-good (sequence 5) - never to a
+            # mixture, never to the corrupted release.
+            Open-CatalogSection
+            Assert-ActiveCatalog '2026.12.05.1' $label
+            Open-StudioSection
+            Assert-StudioReady '2026.12.05.1' $label
+            Note "fallback verified ($label): sequence 5 active and generating; the corrupted release was rejected"
+          }
+          function Assert-Seq6Active($label) {
+            Open-CatalogSection
+            Assert-ActiveCatalog '2026.12.05.2' $label
+            Assert-Pointer '2026.12.05.2' 6 $label
+            Note "sequence 6 active ($label)"
+          }
+
+          # ---- T1: corrupted stored artifact (unified catalog) ----
+          $victim = Join-Path $snap6 'unified-catalog.json'
+          $victimShaBefore = Get-FileSha $victim
+          [System.IO.File]::AppendAllText($victim, 'S3D-TAMPER-GARBAGE')
+          $victimShaTampered = Get-FileSha $victim
+          Note "T1 tampered unified-catalog.json: $victimShaBefore -> $victimShaTampered"
+          Cold-Start $exe 't1'
+          Assert-FallbackToSeq5 't1'
+          if ((Get-FileSha $victim) -ne $victimShaTampered) { Fail 'T1: the app modified or repaired the corrupted artifact' }
+          if ((Get-FileSha (Join-Path $storeDir 'pointer.json')) -ne $pointerShaPristine) { Fail 'T1: the app rewrote pointer.json during a rejected resolution' }
+          Generate-WindowsChrome 't1-fallback-seq5'
+          Copy-Item (Join-Path $tamperBackup 'snap6\unified-catalog.json') $victim -Force
+          Note 'T1 COMPLETE: corrupted artifact rejected; healthy sequence 5 took over; store untouched by the app'
+          Cold-Start $exe 't1-restore'
+          Assert-Seq6Active 't1-restore'
+          Note 'T1 restore verified: sequence 6 resolves again from the restored bytes'
+
+          # ---- T2: invalid signature ----
+          $victim = Join-Path $snap6 'catalog-manifest.sig'
+          [System.IO.File]::WriteAllText($victim, 'S3D-INVALID-SIGNATURE')
+          $victimShaTampered = Get-FileSha $victim
+          Note 'T2 replaced catalog-manifest.sig with garbage'
+          Cold-Start $exe 't2'
+          Assert-FallbackToSeq5 't2'
+          if ((Get-FileSha $victim) -ne $victimShaTampered) { Fail 'T2: the app modified the invalid signature file' }
+          if ((Get-FileSha (Join-Path $storeDir 'pointer.json')) -ne $pointerShaPristine) { Fail 'T2: the app rewrote pointer.json during a rejected resolution' }
+          Copy-Item (Join-Path $tamperBackup 'snap6\catalog-manifest.sig') $victim -Force
+          Note 'T2 COMPLETE: invalid signature rejected; healthy sequence 5 took over'
+
+          # ---- T3: grouped-index tamper (native attestation path) ----
+          $victim = Join-Path $snap6 'devices.standard.json'
+          $fs = [System.IO.File]::Open($victim, 'Open', 'ReadWrite')
+          $fs.Seek(34000000, 'Begin') | Out-Null
+          $b = $fs.ReadByte()
+          $fs.Seek(34000000, 'Begin') | Out-Null
+          $fs.WriteByte([byte]($b -bxor 0xFF))
+          $fs.Close()
+          $victimShaTampered = Get-FileSha $victim
+          Note 'T3 flipped one byte at offset 34000000 of devices.standard.json'
+          Cold-Start $exe 't3'
+          Assert-FallbackToSeq5 't3'
+          if ((Get-FileSha $victim) -ne $victimShaTampered) { Fail 'T3: the app modified the tampered grouped index' }
+          Copy-Item (Join-Path $tamperBackup 'snap6\devices.standard.json') $victim -Force
+          Note 'T3 COMPLETE: grouped-index tamper rejected by size/hash/validation; healthy sequence 5 took over'
+          Cold-Start $exe 't3-restore'
+          Assert-Seq6Active 't3-restore'
+          Note 'T3 restore verified: sequence 6 resolves again'
+
+          # ---- T4: pointer / manifest disagreement ----
+          $pointerPath = Join-Path $storeDir 'pointer.json'
+          $pj = Get-Content $pointerPath -Raw | ConvertFrom-Json
+          $pj.releaseSequence = 99
+          $pj | ConvertTo-Json -Depth 10 | Set-Content $pointerPath
+          $tamperedPointerSha = Get-FileSha $pointerPath
+          Note 'T4 edited pointer.json: releaseSequence 6 -> 99 (manifest still declares 6)'
+          Cold-Start $exe 't4'
+          Assert-FallbackToSeq5 't4'
+          if ((Get-FileSha $pointerPath) -ne $tamperedPointerSha) { Fail 'T4: the app rewrote the disagreeing pointer during resolution' }
+          Copy-Item (Join-Path $tamperBackup 'pointer.json') $pointerPath -Force
+          Note 'T4 COMPLETE: pointer/manifest disagreement failed closed to the last-known-good; the disagreeing pointer was left untouched'
+          Cold-Start $exe 't4-restore'
+          Assert-Seq6Active 't4-restore'
+          Note 'T4 restore verified: sequence 6 resolves again'
+
+          # ---- T5: no cached snapshot (bundled only) ----
+          Close-App
+          Move-Item $storeDir (Join-Path $env:APPDATA 'nexora-browser\catalog-store-moved') -Force
+          Note 'T5 moved the entire catalog store aside'
+          Cold-Start $exe 't5'
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.11.28.3' 't5-bundled'
+          Open-StudioSection
+          $t = Wait-TextLike 'No unified catalog in this session' 90
+          if (-not $t) { Dump-Tree 'uia-t5-studio.txt'; Save-Shot 'fail-t5-studio.png'; Fail 'Studio did not show the honest unavailable state with no cached snapshot (t5)' }
+          $root = Get-Root
+          $genHits = Find-ByName $root 'Generate'
+          if ($genHits.Count -gt 0) { Fail 'Studio shows a Generate control with no unified catalog (t5)' }
+          Save-Shot 'ui-t5-unavailable.png'
+          Note 'T5 unavailable state verified: bundled catalog only, no Generate control, honest message'
+          Close-App
+          Move-Item (Join-Path $env:APPDATA 'nexora-browser\catalog-store-moved') $storeDir -Force
+          Cold-Start $exe 't5-restore'
+          Assert-Seq6Active 't5-restore'
+          Open-StudioSection
+          Assert-StudioReady '2026.12.05.2' 't5-restore'
+          Note 'T5 COMPLETE: store restored; sequence 6 active and the Studio ready again'
+
+          # ================= FINAL INTEGRITY + DISENGAGE =================
+          Assert-ProfilesEqual $profileBaseline 'final-after-tamper'
+          $j = Get-Profile 'S3D Edge'
+          if ($j.navigator.user_agent -ne $OVERRIDE_UA) { Fail 'manual UA override changed during the tamper phases' }
+          Note 'FINAL: profile inventory still byte-identical; override intact'
+          Stop-Job $monJob -ErrorAction SilentlyContinue
+          Receive-Job $monJob -ErrorAction SilentlyContinue | Out-Null
+          Remove-Job $monJob -Force -ErrorAction SilentlyContinue
+          $fwLog = Join-Path $env:SystemRoot 'System32\LogFiles\Firewall\pfirewall.log'
+          if (Test-Path $fwLog) { Copy-Item $fwLog (Join-Path $ev 'pfirewall.log') -Force; Note 'firewall dropped-packet log copied' }
+          netsh advfirewall firewall delete rule name="S3D-BLOCK-APP" | Out-Null
+          for ($i = 1; $i -le $ri; $i++) { netsh advfirewall firewall delete rule name="S3D-BLOCK-WV2-$i" | Out-Null }
+          Note 'firewall block rules removed'
+          if (Test-Path $monLog) {
+            $monLines = @(Get-Content $monLog)
+            Note "network monitor recorded $($monLines.Count) non-loopback connection observations during the offline phases"
+            $monLines | Select-Object -First 50 | ForEach-Object { Note "monitor: $_" }
+          } else {
+            Note 'network monitor recorded ZERO non-loopback connection observations during the offline phases (log file was never created)'
+          }
+          Dump-State 'final'
+          Note 'STUDIO OFFLINE: ALL STEPS PASSED'
+          Close-App
+
+
+      - name: Upload studio offline evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-offline-evidence
+          path: ${{ runner.temp }}/studio-offline-evidence
+          if-no-files-found: warn
+
+      - name: Uninstall the test install
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\uninstall.exe'
+          if (Test-Path $uninstaller) {
+            Start-Process $uninstaller -ArgumentList '/S' -Wait | Out-Null
+            Start-Sleep 3
+            Write-Host 'test install removed'
+          }

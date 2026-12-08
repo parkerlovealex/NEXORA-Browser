@@ -1031,17 +1031,22 @@ jobs:
               }
             }
           }
-          # Verify the configuration actually persisted the way the
-          # launcher will read it — the same Preferences file, the
-          # same keys — before spending a relaunch on it.
-          $prefsS4 = Get-Content (Join-Path $uddS4 'Default\Preferences') -Raw | ConvertFrom-Json
-          $modeS4 = $null; $urlsS4 = @()
-          if ($prefsS4.session) {
-            $modeS4 = $prefsS4.session.restore_on_startup
-            if ($prefsS4.session.startup_urls) { $urlsS4 = @($prefsS4.session.startup_urls) }
+          # Verify the configuration actually persisted where the
+          # launcher reads it: this Chromium writes the startup keys
+          # to Secure Preferences (the diagnostic above), and the
+          # launcher resolves each key secure-first, plain second —
+          # the same merged view is checked here.
+          $mergedMode = $null; $mergedUrls = @()
+          foreach ($pf in @('Default\Secure Preferences', 'Default\Preferences')) {
+            $pp = Join-Path $uddS4 $pf
+            if (-not (Test-Path $pp)) { continue }
+            $pj = Get-Content $pp -Raw | ConvertFrom-Json
+            if (-not $pj.session) { continue }
+            if ($null -eq $mergedMode -and $null -ne $pj.session.restore_on_startup) { $mergedMode = $pj.session.restore_on_startup }
+            if ($mergedUrls.Count -eq 0 -and $pj.session.startup_urls) { $mergedUrls = @($pj.session.startup_urls) }
           }
-          Note "S4 persisted startup config: restore_on_startup=$modeS4 urls=$($urlsS4 -join ',')"
-          if ($modeS4 -ne 4 -or -not ($urlsS4 -contains $markerUrl)) { Fail 'S4: the settings-UI configuration did not persist as restore_on_startup=4 with the marker URL' }
+          Note "S4 persisted startup config (launcher's merged view): restore_on_startup=$mergedMode urls=$($mergedUrls -join ',')"
+          if ($mergedMode -ne 4 -or -not ($mergedUrls -contains $markerUrl)) { Fail 'S4: the settings-UI configuration did not persist as restore_on_startup=4 with the marker URL' }
           Launch-ProfileUi 'S5B Custom'
           if ($script:cmdCarrying -ne 0) { Fail "S4: the startup-URLs launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's4-startup-urls' | Out-Null

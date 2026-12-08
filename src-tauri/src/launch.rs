@@ -947,25 +947,54 @@ fn start_page_path() -> Option<PathBuf> {
 /// that has never run has no Preferences file yet, so the default
 /// applies; a file that cannot be read or parsed is Chromium's to reset,
 /// and its own fallback is the default too.
+///
+/// Where the setting lives: this Chromium keeps the session startup
+/// keys in `Default/Secure Preferences` — that is where its own
+/// settings page writes them (the Stage 5B installed-app rig watched
+/// it happen: restore_on_startup and startup_urls landed there and
+/// nowhere else). Protected preferences override the plain file, so
+/// each key is read from the secure store first and the plain
+/// `Preferences` second, matching the engine's own precedence.
 fn startup_opens_start_page(udd: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(udd.join("Default").join("Preferences")) else {
+    let session = read_session_pref(udd, "Secure Preferences")
+        .map(|secure| merge_session_pref(udd, secure))
+        .or_else(|| read_session_pref(udd, "Preferences"));
+    let Some(session) = session else {
         return true;
     };
-    let Ok(prefs) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return true;
-    };
-    let session = prefs.get("session");
-    match session.and_then(|s| s.get("restore_on_startup")).and_then(|v| v.as_i64()) {
+    match session.get("restore_on_startup").and_then(|v| v.as_i64()) {
         // Restore the last session.
         Some(1) => false,
         // Open a specific set of URLs — only a real set replaces the page.
         Some(4) => session
-            .and_then(|s| s.get("startup_urls"))
+            .get("startup_urls")
             .and_then(|v| v.as_array())
             .map(|urls| urls.is_empty())
             .unwrap_or(true),
         _ => true,
     }
+}
+
+/// The `session` object of one of the profile's preference files, or
+/// None when the file or the object is absent or unreadable.
+fn read_session_pref(udd: &Path, file: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(udd.join("Default").join(file)).ok()?;
+    let prefs = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    prefs.get("session").cloned()
+}
+
+/// The secure store's session object with any key it does not carry
+/// filled in from the plain Preferences — per-key precedence, the way
+/// the engine itself resolves a protected preference.
+fn merge_session_pref(udd: &Path, mut secure: serde_json::Value) -> serde_json::Value {
+    if let Some(plain) = read_session_pref(udd, "Preferences") {
+        if let (Some(dst), Some(src)) = (secure.as_object_mut(), plain.as_object()) {
+            for (key, value) in src {
+                dst.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    secure
 }
 
 /// A page the operator put on the launch themselves, in their own extra
@@ -2093,6 +2122,56 @@ mod tests {
         assert!(!with_urls(r#"{"session":{"restore_on_startup":4,"startup_urls":["https://example.com"]}}"#));
         assert!(with_urls(r#"{"session":{"restore_on_startup":4,"startup_urls":[]}}"#));
         assert!(with_urls(r#"{"session":{"restore_on_startup":5}}"#));
+    }
+
+    /// Stage 5B: the engine's settings page writes the startup keys to
+    /// Secure Preferences, not Preferences (the installed-app rig
+    /// watched it happen). The launch reads them from there, and the
+    /// secure store wins per key over the plain file — restore and
+    /// startup URLs set in the browser are honoured, and a secure
+    /// new-tab choice overrides a plain file that says otherwise.
+    #[test]
+    fn the_secure_preferences_carry_the_startup_setting() {
+        let page = Path::new("/apps/startpage/index.html");
+        let opens = |tag: &str, plain: Option<&str>, secure: Option<&str>| {
+            let dir = std::env::temp_dir().join(format!("nexora-launch-secure-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("Default")).unwrap();
+            if let Some(body) = plain {
+                std::fs::write(dir.join("Default").join("Preferences"), body).unwrap();
+            }
+            if let Some(body) = secure {
+                std::fs::write(dir.join("Default").join("Secure Preferences"), body).unwrap();
+            }
+            let mut p = input(json!({ "_meta": { "id": "p1", "rev": 1 }, "name": "Plain" }), None);
+            p.udd = dir.clone();
+            let args = argv_on_sp(false, &p, &UI, &settings(), Some(page));
+            let _ = std::fs::remove_dir_all(&dir);
+            args.iter().any(|a| a.starts_with("file://"))
+        };
+        // Startup URLs in the secure store only — the user's real
+        // configuration — keep their own startup.
+        assert!(!opens(
+            "urls",
+            Some(r#"{}"#),
+            Some(r#"{"session":{"restore_on_startup":4,"startup_urls":["file:///C:/marker.html"]}}"#),
+        ));
+        // Session restore in the secure store only is honoured.
+        assert!(!opens("restore", None, Some(r#"{"session":{"restore_on_startup":1}}"#)));
+        // Per-key precedence: the secure store's new-tab choice (5)
+        // overrides the plain file's startup URLs.
+        assert!(opens(
+            "precedence",
+            Some(r#"{"session":{"restore_on_startup":4,"startup_urls":["https://example.com"]}}"#),
+            Some(r#"{"session":{"restore_on_startup":5}}"#),
+        ));
+        // Per-key fill: the secure store carries the mode, the plain
+        // file the URLs — together they are the user's set.
+        assert!(!opens(
+            "fill",
+            Some(r#"{"session":{"startup_urls":["https://example.com"]}}"#),
+            Some(r#"{"session":{"restore_on_startup":4}}"#),
+        ));
     }
 
     /// Stage 5B: a page of the operator's own, in their extra args, wins —

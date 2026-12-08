@@ -834,16 +834,32 @@ jobs:
             $body = @{ name = $name; fingerprint = $fingerprint } | ConvertTo-Json -Depth 100
             return Invoke-RestMethod 'http://127.0.0.1:40325/profiles' -Method Post -Headers @{ Authorization = "Bearer $token" } -ContentType 'application/json' -Body $body -TimeoutSec 60
           }
-          function Set-AppTheme($theme) {
-            Close-App
-            $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
-            $settings.theme = $theme
-            $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
-            Start-Process $exe
-            $h = Wait-Health 90
-            if (-not $h) { Fail "health endpoint did not answer after the $theme relaunch" }
-            if (-not (Activate-App)) { Fail "could not activate the app window after the $theme relaunch" }
-            Note "app relaunched with theme '$theme'"
+          function Set-ThemeViaUi($label) {
+            # The product's own theme path: Settings -> Appearance
+            # tab -> the theme segment -> Save. The RENDERED theme
+            # lives in the window's localStorage (the kit
+            # ThemeProvider reads 'nexora-ui-kit-theme'), not in
+            # settings.json — run 48064092514 proved a settings.json
+            # edit changes nothing on screen (its "dark" and "light"
+            # passes both rendered light, following the OS), so this
+            # drives the real UI and asserts the result by luminance.
+            Click-ByName 'Settings' 60
+            Start-Sleep 2
+            Click-ByName 'Appearance' 60
+            Start-Sleep 2
+            Click-ByName $label 60
+            Start-Sleep 2
+            Click-ByName 'Save' 60
+            Start-Sleep 3
+            Open-ProfilesSection
+            Note "theme set through Settings > Appearance: $label"
+          }
+          function Assert-ThemeLuminance($file, $mode) {
+            $lum = Get-ShotLuminance $file
+            Note "theme check ($mode): screenshot mean luminance $lum"
+            if ($mode -eq 'dark' -and $lum -gt 150) { Fail "the UI does not render dark (luminance $lum)" }
+            if ($mode -eq 'light' -and $lum -lt 180) { Fail "the UI does not render light (luminance $lum)" }
+            return $lum
           }
           function Get-ShotLuminance($file) {
             $bmp = New-Object System.Drawing.Bitmap (Join-Path $ev $file)
@@ -952,12 +968,17 @@ jobs:
           Engage-Offline
 
           # ================= Phase D1a (4D.1): bulk 1, offline, dark =================
+          Set-ThemeViaUi 'Dark'
+          Save-Shot 'ui-d1a-main-dark.png'
+          Assert-ThemeLuminance 'ui-d1a-main-dark.png' 'dark' | Out-Null
           Run-BulkBatch 'OffA' 1 '^Created 1 profile$' 300 $null
           if (-not (Wait-ProfileFile 'OffA 1' 60)) { Fail 'OffA 1 file missing after the offline batch' }
-          Note 'PHASE D1a COMPLETE: 1 profile created fully offline'
+          Note 'PHASE D1a COMPLETE: 1 profile created fully offline (dark theme)'
 
           # ================= Phase D1b (4D.1): bulk 10, offline, LIGHT, shared settings =================
-          Set-AppTheme 'light'
+          Set-ThemeViaUi 'Light'
+          Save-Shot 'ui-d1b-main-light.png'
+          Assert-ThemeLuminance 'ui-d1b-main-light.png' 'light' | Out-Null
           Open-BulkDialog
           Set-FieldByLabel 'Name prefix' 'OffB'
           Set-FieldByLabel 'Quantity' '10'
@@ -993,7 +1014,9 @@ jobs:
           Note 'PHASE D1b COMPLETE: 10 created offline in the light theme, folder + notes + proxy shared settings verified on disk'
 
           # ================= Phase D1c (4D.1): bulk 100, offline, dark, existing folder =================
-          Set-AppTheme 'dark'
+          Set-ThemeViaUi 'Dark'
+          Save-Shot 'ui-d1c-main-dark.png'
+          Assert-ThemeLuminance 'ui-d1c-main-dark.png' 'dark' | Out-Null
           Open-BulkDialog
           Set-FieldByLabel 'Name prefix' 'OffC'
           Set-FieldByLabel 'Quantity' '100'
@@ -1279,6 +1302,8 @@ jobs:
           $invFinal = Save-Inventory 'final'
           Open-ProfilesSection
           Save-Shot 'ui-d4-after-restart.png'
+          Assert-ThemeLuminance 'ui-d4-after-restart.png' 'dark' | Out-Null
+          Note 'D4: the dark theme set in D1c persisted across the restart (stored theme, not a session preview)'
           Note "PHASE D4 COMPLETE: every pre-existing profile byte-identical across all batches and the restart; totals reconcile exactly ($expectedTotal)"
           Note 'BULK OFFLINE + RELIABILITY (STAGE 4D): ALL STEPS PASSED'
           Close-App

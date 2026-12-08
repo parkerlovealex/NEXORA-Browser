@@ -1,0 +1,775 @@
+# NEXORA — Windows Bulk Create Integration Test (v2.3.0 Stage 4B)
+#
+# Manual-only, single-job, disposable-runner integration test for
+# Stage 4B (the bulk profile creation engine) in the INSTALLED
+# application: the scale, independence and restart claims are made
+# against real native saves, not mocks, so this workflow builds the
+# verification installer from the exact commit given as a dispatch
+# input (the same recipe as the profile integration rig, including
+# the catalog integrity guards and the packaging identity
+# assertions), installs it, clears the first-run gate (which also
+# installs the fingerprint library the draw reads), and then drives
+# the real Bulk create dialog by UI Automation:
+#
+#   Phase B0 — a pre-existing profile "Keeper" is created through
+#   the single profile form and given a manual user-agent override;
+#   its stored file's hash is recorded. Every later phase asserts
+#   the file never changes.
+#
+#   Phase B1 — Bulk create, quantity 1: the dialog reports
+#   "Created 1 profile" and the profile's file exists.
+#
+#   Phase B2 — quantity 2: "Created 2 profiles", both files exist.
+#
+#   Phase B3 — quantity 10: "Created 10 profiles", ten files exist.
+#
+#   Phase B4 — quantity 100 into a folder made in the dialog
+#   ("BulkFolder"): "Created 100 profiles"; 100 files exist, every
+#   one filed under BulkFolder in its stored meta; the 100 stored
+#   configurations are pairwise distinct (flattened-config hashes),
+#   with more than one drawn user agent among them; Keeper's file
+#   is byte-identical and its override intact.
+#
+#   Phase B5 — restart: all 114 profile files persist (Keeper +
+#   1 + 2 + 10 + 100), Keeper and a sampled BulkD file are
+#   byte-identical across the restart.
+#
+# Driving is by UI Automation against the app's own controls (the
+# same buttons the owner clicks), with a screenshot at every step;
+# profile state is asserted from the on-disk profile files. It
+# never creates a tag, never creates a GitHub Release, and never
+# touches the production release workflow.
+
+name: NEXORA — Windows Bulk Create Integration Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bulk-create-integration:
+    name: installed-app bulk create integration (Stage 4B)
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Verify catalog integrity (source)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs public/catalog
+
+      - name: Build frontend (catalog guard)
+        run: npm run build
+
+      - name: Verify catalog integrity (dist)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs dist/catalog
+
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/x86_64-pc-windows-msvc" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Build Tauri bundle (no updater artifacts, no signing secrets)
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Packaging identity assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($msg) { Write-Host "::error::$msg"; throw $msg }
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectProduct = $conf.productName
+          $expectVersion = $conf.version
+          Write-Host "expected identity: product=$expectProduct version=$expectVersion"
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq 'nexora-browser' }
+          if (-not $pkg) { Fail 'cargo metadata: the nexora-browser package was not found' }
+          $bins = @($pkg.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -ExpandProperty name)
+          if ($bins.Count -ne 1 -or $bins[0] -ne 'nexora-browser') { Fail "expected exactly one binary target named nexora-browser, found: $($bins -join ', ')" }
+          $rel = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          if (-not (Test-Path (Join-Path $rel 'nexora-browser.exe'))) { Fail "app build output missing: $rel/nexora-browser.exe" }
+          $helperHits = @(Get-ChildItem $rel -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue)
+          if ($helperHits.Count -ne 0) { Fail "helper binary present in the app build output: $($helperHits[0].FullName)" }
+          $setup = Get-ChildItem "$rel/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS setup exe produced' }
+          Write-Host "NSIS installer: $($setup.Name) size: $($setup.Length)"
+          if ($setup.Length -lt 5MB) { Fail "NSIS installer is implausibly small: $($setup.Length) bytes" }
+          Write-Host 'PACKAGING IDENTITY ASSERTIONS: PASS'
+      - name: Bulk create in the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'bulk-create-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $notes = Join-Path $ev 'notes.txt'
+          function Note($msg) {
+            $line = "[$(Get-Date -Format HH:mm:ss)] $msg"
+            Write-Host $line
+            Add-Content $notes $line
+          }
+          function Fail($msg) {
+            Note "FAIL: $msg"
+            Write-Host "::error::$msg"
+            throw $msg
+          }
+          Note "evidence dir: $ev"
+
+          # ---------- process / window helpers (profile-rig pattern) ----------
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32 {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+          }
+          '@
+          function Close-App {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+            Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+          function Activate-App {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($p) {
+                [Win32]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+                [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+                Start-Sleep 1
+                return $true
+              }
+              Start-Sleep 1
+            }
+            return $false
+          }
+          function Save-Shot($name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $path = Join-Path $ev $name
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Note "screenshot saved: $name"
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+
+          # ---------- UI Automation helpers ----------
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $AE = [System.Windows.Automation.AutomationElement]
+          function Get-Root {
+            # Score every candidate window by its UIA tree size and
+            # drive the richest one (profile rig's first-run lesson).
+            $best = $null; $bestCount = -1
+            $procs = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+            foreach ($p in $procs) {
+              try {
+                $r = $AE::FromHandle($p.MainWindowHandle)
+                if (-not $r) { continue }
+                $c = (All-Elements $r).Count
+                if ($c -gt $bestCount) { $best = $r; $bestCount = $c }
+              } catch {}
+            }
+            return $best
+          }
+          function All-Elements($root) {
+            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+          }
+          function Find-ByName($root, $name) {
+            # Manual enumeration, NOT a Name PropertyCondition search:
+            # this app's WebView2 UIA provider does not match
+            # name-condition searches. Returns all matches, the root
+            # itself included.
+            $hits = @()
+            if (-not $root) { return $hits }
+            try { if ($root.Current.Name -eq $name) { $hits += $root } } catch {}
+            foreach ($el in (All-Elements $root)) {
+              try { if ($el.Current.Name -eq $name) { $hits += $el } } catch {}
+            }
+            return $hits
+          }
+          function Dump-Tree($file) {
+            $root = Get-Root
+            if (-not $root) { Add-Content (Join-Path $ev $file) 'no app window'; return }
+            $lines = @()
+            foreach ($el in (All-Elements $root)) {
+              $lines += "$($el.Current.ControlType.ProgrammaticName) | $($el.Current.Name)"
+              if ($lines.Count -gt 3000) { break }
+            }
+            $lines | Set-Content (Join-Path $ev $file)
+            Note "UIA tree dumped: $file ($($lines.Count) elements)"
+            if ($lines.Count -le 200) {
+              foreach ($l in $lines) { Note "tree: $l" }
+            }
+          }
+          function Wait-Element($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $els = Find-ByName $root $name
+                if ($els.Count -gt 0) { return $els[0] }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Wait-TextLike($pattern, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  $n = $el.Current.Name
+                  if ($n -and $n -match $pattern) { return $n }
+                }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Invoke-Element($el) {
+            $pat = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            $r = $el.Current.BoundingRectangle
+            if ($r.Width -gt 0 -and $r.Height -gt 0) {
+              $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+              [Win32]::SetCursorPos($x, $y) | Out-Null
+              Start-Sleep -Milliseconds 300
+              [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+              [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+              return $true
+            }
+            return $false
+          }
+          function Click-ByName($name, $timeoutSec) {
+            $el = Wait-Element $name $timeoutSec
+            if (-not $el) { Dump-Tree "uia-missing-$($name -replace '[^A-Za-z0-9]','_').txt"; Fail "UI element not found: $name" }
+            if (-not (Invoke-Element $el)) { Fail "could not invoke UI element: $name" }
+            Note "clicked: $name"
+            Start-Sleep 2
+          }
+          function Click-ByNameLike($pattern, $timeoutSec, $label) {
+            # For controls whose accessible name carries a variable
+            # part (the dialog's Create button reads the quantity).
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $fallback = $null
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    $n = $el.Current.Name
+                    if ($n -and $n -match $pattern) {
+                      if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                        if (Invoke-Element $el) { Note "clicked (like): $n"; Start-Sleep 2; return $true }
+                      } elseif (-not $fallback) { $fallback = $el }
+                    }
+                  } catch {}
+                }
+                if ($fallback) {
+                  if (Invoke-Element $fallback) { Note "clicked (like): $($fallback.Current.Name)"; Start-Sleep 2; return $true }
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree "uia-missing-like-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Fail "UI element not found (like): $label"
+          }
+          function Wait-Status($pattern, $timeoutSec, $label) {
+            $t = Wait-TextLike $pattern $timeoutSec
+            if (-not $t) {
+              Save-Shot "fail-status-$($label -replace '[^A-Za-z0-9]','_').png"
+              Dump-Tree "uia-fail-$($label -replace '[^A-Za-z0-9]','_').txt"
+              Fail "status not reached within ${timeoutSec}s: $label (pattern: $pattern)"
+            }
+            Note "status reached: $t"
+            return $t
+          }
+
+          function Wait-Gate($budgetSeconds) {
+            # The first-run gate, handled as ONE loop over the app
+            # root's UIA tree: the engine + fingerprint-library
+            # download and the onboarding wizard race each other, so
+            # each pass checks for both. If the wizard is up, click
+            # its Skip (or Next) inside its own subtree; if the
+            # sidebar's Settings entry is present, the gate has
+            # lifted. (Copied from the profile rig.)
+            $deadline = (Get-Date).AddSeconds($budgetSeconds)
+            $wizSeen = $false
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                $byName = @{}
+                try { if ($root.Current.Name) { $byName[$root.Current.Name] = $root } } catch {}
+                foreach ($el in (All-Elements $root)) {
+                  try { if ($el.Current.Name) { $byName[$el.Current.Name] = $el } } catch {}
+                }
+                if ($byName.ContainsKey('Welcome to NEXORA Browser')) {
+                  $wiz = $byName['Welcome to NEXORA Browser']
+                  if (-not $wizSeen) { Note 'onboarding wizard found - dismissing'; $wizSeen = $true }
+                  $btn = $null
+                  foreach ($el in (All-Elements $wiz)) {
+                    try { if ($el.Current.Name -eq 'Skip') { $btn = $el; break } } catch {}
+                  }
+                  if (-not $btn) {
+                    foreach ($el in (All-Elements $wiz)) {
+                      try { if ($el.Current.Name -eq 'Next') { $btn = $el; break } } catch {}
+                    }
+                  }
+                  if ($btn) {
+                    if (Invoke-Element $btn) { Note 'onboarding button clicked' }
+                    Start-Sleep 2
+                  }
+                }
+                if ($byName.ContainsKey('Settings')) {
+                  Note 'first-run gate lifted (Settings reachable)'
+                  return $true
+                }
+              }
+              Start-Sleep 3
+            }
+            return $false
+          }
+          function Dismiss-Onboarding($budgetSeconds) {
+            return Wait-Gate $budgetSeconds
+          }
+
+          # ---------- navigation ----------
+          function Open-ProfilesSection {
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+            Dismiss-Onboarding 20 | Out-Null
+            $np = Wait-TextLike 'New profile' 5
+            if (-not $np) {
+              Click-ByNameLike '^All profiles' 60 'All profiles'
+              $np = Wait-TextLike 'New profile' 60
+            }
+            if (-not $np) { Dump-Tree 'uia-profiles-open-fail.txt'; Save-Shot 'fail-profiles-open.png'; Fail 'Profiles section did not open' }
+            Note 'Profiles section open'
+          }
+          function Restart-App($exe) {
+            Close-App
+            Start-Process $exe
+            $h = Wait-Health 90
+            if (-not $h) { Fail 'health endpoint did not answer after restart' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window after restart' }
+            Note 'app restarted, health OK'
+          }
+
+          # ---------- field helpers ----------
+          function Escape-SendKeys($text) {
+            return ($text -replace '([+^%~(){}\[\]])', '{$1}')
+          }
+          function Type-Text($text) {
+            [System.Windows.Forms.SendKeys]::SendWait((Escape-SendKeys $text))
+            Start-Sleep 1
+          }
+          function Set-FieldByLabel($label, $text) {
+            # The labelled Field renders its label directly above its
+            # input: find the Edit control nearest below the label.
+            $root = Get-Root
+            if (-not $root) { Fail 'no app window for field edit' }
+            $labelEl = $null
+            foreach ($el in (All-Elements $root)) {
+              try { if ($el.Current.Name -eq $label) { $labelEl = $el; break } } catch {}
+            }
+            if (-not $labelEl) { Dump-Tree "uia-field-$($label -replace '[^A-Za-z0-9]','_').txt"; Fail "field label not found: $label" }
+            $lr = $labelEl.Current.BoundingRectangle
+            $best = $null; $bestDy = [double]::MaxValue
+            foreach ($el in (All-Elements $root)) {
+              try {
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
+                $r = $el.Current.BoundingRectangle
+                if ($r.Width -le 0) { continue }
+                $dy = $r.Y - ($lr.Y + $lr.Height)
+                if ($dy -ge -4 -and $dy -lt $bestDy -and [Math]::Abs($r.X - $lr.X) -lt 400) { $best = $el; $bestDy = $dy }
+              } catch {}
+            }
+            if (-not $best) { Fail "no edit control found below label: $label" }
+            $r = $best.Current.BoundingRectangle
+            [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+            Start-Sleep -Milliseconds 300
+            [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 300
+            [System.Windows.Forms.SendKeys]::SendWait('^a')
+            Start-Sleep -Milliseconds 200
+            Type-Text $text
+            Note "field set ($label)"
+          }
+
+          # ---------- profile files (on-disk assertions) ----------
+          $profilesDir = Join-Path $env:APPDATA 'nexora-browser\profiles'
+          function Find-ProfileFile($name) {
+            if (-not (Test-Path $profilesDir)) { return $null }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              try {
+                $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+                if ($j.name -eq $name) { return $f.FullName }
+              } catch {}
+            }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              if ((Get-Content $f.FullName -Raw) -match [regex]::Escape("`"$name`"")) { return $f.FullName }
+            }
+            return $null
+          }
+          function Wait-ProfileFile($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $f = Find-ProfileFile $name
+              if ($f) { return $f }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Get-Profile($name) {
+            $f = Find-ProfileFile $name
+            if (-not $f) { Fail "profile file not found: $name" }
+            return (Get-Content $f -Raw | ConvertFrom-Json)
+          }
+          function Get-ProfileHash($name) {
+            $f = Find-ProfileFile $name
+            if (-not $f) { Fail "profile file not found for hash: $name" }
+            return (Get-FileHash $f -Algorithm SHA256).Hash
+          }
+          function Get-ProfilesByPrefix($prefix) {
+            $out = @()
+            if (-not (Test-Path $profilesDir)) { return $out }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              try {
+                $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+                if ($j.name -and $j.name.StartsWith($prefix)) { $out += [pscustomobject]@{ File = $f.FullName; Json = $j } }
+              } catch {}
+            }
+            return $out
+          }
+          function Flatten-Config($obj, $prefix, $map) {
+            foreach ($prop in $obj.PSObject.Properties) {
+              $path = if ($prefix) { "$prefix.$($prop.Name)" } else { $prop.Name }
+              $v = $prop.Value
+              if ($null -ne $v -and $v -is [System.Management.Automation.PSCustomObject]) {
+                Flatten-Config $v $path $map
+              } elseif ($null -ne $v -and $v -is [System.Array]) {
+                $map[$path] = ($v | ConvertTo-Json -Compress -Depth 10)
+              } else {
+                $map[$path] = "$v"
+              }
+            }
+          }
+          function Config-Hash($j) {
+            $m = @{}; Flatten-Config $j '' $m
+            $keys = @($m.Keys | Sort-Object)
+            $sb = New-Object System.Text.StringBuilder
+            foreach ($k in $keys) { [void]$sb.AppendLine("$k=$($m[$k])") }
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '')
+          }
+
+          # ---------- install ----------
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectVersion = $conf.version
+          $setup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS installer to test' }
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "silent install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'silent install failed' }
+          Start-Sleep 3
+          $exe = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe'
+          if (-not (Test-Path $exe)) { Fail 'installed nexora-browser.exe not found' }
+          Note "installed exe: $exe"
+
+          # First launch: settings.json appears; the first-run gate
+          # downloads the engine and the fingerprint library in the
+          # background meanwhile.
+          Start-Process $exe
+          $settingsPath = Join-Path $env:APPDATA 'nexora-browser\settings.json'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after install' }
+          Note "health: name=$($health.name) version=$($health.version)"
+          if ($health.name -ne 'nexora-browser') { Fail "health name mismatch: $($health.name)" }
+          if ($health.version -ne $expectVersion) { Fail "health version mismatch: $($health.version)" }
+
+          if (-not (Activate-App)) { Fail 'could not activate the app window on first start' }
+          if (-not (Wait-Gate 1500)) {
+            Save-Shot 'fail-first-run-gate.png'; Dump-Tree 'uia-gate-fail.txt'
+            Fail 'the main UI did not appear (first-run gate did not lift within 1500s)'
+          }
+          Note 'main UI present (first-run gate lifted)'
+          Save-Shot 'ui-00-main.png'
+
+          # The draw reads the installed fingerprint library: wait
+          # until it holds entries, so the batches below draw real
+          # fingerprints (the gate lifting means the download that
+          # carries the library has finished).
+          $fpDir = Join-Path $env:APPDATA 'nexora-browser\fingerprints'
+          $fpCount = 0
+          for ($i = 0; $i -lt 60; $i++) {
+            if (Test-Path $fpDir) {
+              $fpCount = @(Get-ChildItem $fpDir -Filter '*.json' -ErrorAction SilentlyContinue).Count
+              if ($fpCount -gt 0) { break }
+            }
+            Start-Sleep 5
+          }
+          if ($fpCount -eq 0) { Fail 'the fingerprint library is empty after the first-run gate' }
+          Note "fingerprint library entries on disk: $fpCount"
+
+          # ---------- bulk driving ----------
+          function Run-BulkBatch($prefix, $quantity, $summaryPattern, $summaryTimeout, $folder) {
+            Open-ProfilesSection
+            Click-ByName 'Bulk create' 60
+            $dlg = Wait-Element 'Name prefix' 60
+            if (-not $dlg) { Dump-Tree 'uia-bulk-open-fail.txt'; Save-Shot 'fail-bulk-open.png'; Fail 'Bulk create dialog did not open' }
+            Set-FieldByLabel 'Name prefix' $prefix
+            Set-FieldByLabel 'Quantity' "$quantity"
+            if ($folder) {
+              Set-BulkFolder $folder
+            }
+            Save-Shot "ui-bulk-$($prefix -replace '[^A-Za-z0-9]','_')-form.png"
+            Click-ByNameLike "^Create $quantity profiles$" 60 "create-$quantity"
+            Wait-Status $summaryPattern $summaryTimeout "bulk-$prefix" | Out-Null
+            Save-Shot "ui-bulk-$($prefix -replace '[^A-Za-z0-9]','_')-results.png"
+            # Close the results view (the footer's Close; the
+            # header's X carries the same name and closes it too).
+            Click-ByName 'Close' 60
+            Start-Sleep 2
+            Note "batch done: $prefix x$quantity"
+          }
+          function Set-BulkFolder($folder) {
+            # The Folder row's button reads "No folder" while
+            # unfiled; clicking it opens the folder picker popover,
+            # whose search box takes the new name and offers it as a
+            # create row. Scoped to elements inside the dialog's
+            # bounds, so a same-named page element cannot be hit.
+            $root = Get-Root
+            if (-not $root) { Fail 'no app window for the folder pick' }
+            $dlgRect = $null
+            foreach ($el in (All-Elements $root)) {
+              try {
+                if ($el.Current.Name -eq 'Bulk create' -and $el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
+                  $r = $el.Current.BoundingRectangle
+                  if ($r.Width -gt 300) { $dlgRect = $r; break }
+                }
+              } catch {}
+            }
+            $target = $null
+            $hits = Find-ByName $root 'No folder'
+            foreach ($el in $hits) {
+              try {
+                $r = $el.Current.BoundingRectangle
+                if ($dlgRect -and $r.X -ge $dlgRect.X -and $r.Y -ge $dlgRect.Y -and ($r.X + $r.Width) -le ($dlgRect.X + $dlgRect.Width) -and ($r.Y + $r.Height) -le ($dlgRect.Y + $dlgRect.Height)) { $target = $el; break }
+              } catch {}
+            }
+            # No bounds to scope by: the dialog is an overlay, so its
+            # elements enumerate after the page behind it.
+            if (-not $target -and $hits.Count -gt 0) { $target = $hits[$hits.Count - 1] }
+            if (-not $target) { Dump-Tree 'uia-folder-button-fail.txt'; Fail 'folder button (No folder) not found in the dialog' }
+            if (-not (Invoke-Element $target)) { Fail 'could not open the folder picker' }
+            Note 'folder picker opened'
+            Start-Sleep 2
+            # The popover's search box takes focus: type the name,
+            # then click the create row it offers.
+            if (-not (Activate-App)) { Fail 'could not activate the app window for the folder name' }
+            Type-Text $folder
+            Start-Sleep 2
+            Save-Shot 'ui-bulk-folder-typed.png'
+            Click-ByNameLike '^Create folder' 60 'folder-create-row'
+            $seen = Wait-TextLike ([regex]::Escape($folder)) 60
+            if (-not $seen) { Dump-Tree 'uia-folder-set-fail.txt'; Save-Shot 'fail-folder-set.png'; Fail "folder was not set on the dialog: $folder" }
+            Note "folder set on the dialog: $folder"
+          }
+
+          # ================= Phase B0: the pre-existing profile =================
+          $OVERRIDE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 S4B-KEEPER'
+          Open-ProfilesSection
+          Click-ByName 'New profile' 60
+          $cb = Wait-Element 'Create profile' 60
+          if (-not $cb) { Dump-Tree 'uia-create-open-fail.txt'; Fail 'profile form did not open' }
+          if (-not (Activate-App)) { Fail 'could not activate the app window for naming' }
+          Start-Sleep 1
+          Type-Text 'Keeper'
+          Click-ByName 'Create profile' 60
+          $kf = Wait-ProfileFile 'Keeper' 90
+          if (-not $kf) { Dump-Tree 'uia-keeper-fail.txt'; Save-Shot 'fail-keeper.png'; Fail 'Keeper was not stored after creation' }
+          Note "Keeper created: $kf"
+          # Manual UA override through the edit form (the profile
+          # rig's P3 path): reopen, Fingerprint tab, type over the
+          # User agent field, save.
+          Open-ProfilesSection
+          Click-ByName 'Keeper' 60
+          Click-ByName 'Edit' 60
+          $sv = Wait-TextLike 'Save' 60
+          if (-not $sv) { Dump-Tree 'uia-edit-open-fail.txt'; Fail 'edit form did not open for Keeper' }
+          Click-ByName 'Fingerprint' 60
+          Set-FieldByLabel 'User agent' $OVERRIDE_UA
+          Save-Shot 'ui-b0-override-typed.png'
+          Click-ByName 'Save' 60
+          Start-Sleep 3
+          $keeper = Get-Profile 'Keeper'
+          if ($keeper.navigator.user_agent -ne $OVERRIDE_UA) { Fail "Keeper's manual override was not stored verbatim: found $($keeper.navigator.user_agent)" }
+          if ($keeper.ua_config.custom_override -ne $true) { Fail "Keeper's override was stored without custom_override set" }
+          $keeperHash = Get-ProfileHash 'Keeper'
+          Note "PHASE B0 COMPLETE: Keeper exists with a manual UA override (hash $keeperHash)"
+
+          # ================= Phase B1: bulk 1 =================
+          Run-BulkBatch 'BulkA' 1 '^Created 1 profile$' 300 $null
+          if (-not (Wait-ProfileFile 'BulkA 1' 60)) { Fail 'BulkA 1 file missing after the batch' }
+          Note 'PHASE B1 COMPLETE: 1 created, file on disk'
+
+          # ================= Phase B2: bulk 2 =================
+          Run-BulkBatch 'BulkB' 2 '^Created 2 profiles$' 300 $null
+          foreach ($n in @('BulkB 1', 'BulkB 2')) {
+            if (-not (Wait-ProfileFile $n 60)) { Fail "$n file missing after the batch" }
+          }
+          Note 'PHASE B2 COMPLETE: 2 created, files on disk'
+
+          # ================= Phase B3: bulk 10 =================
+          Run-BulkBatch 'BulkC' 10 '^Created 10 profiles$' 600 $null
+          $bulkC = Get-ProfilesByPrefix 'BulkC '
+          if ($bulkC.Count -ne 10) { Fail "expected 10 BulkC profile files, found $($bulkC.Count)" }
+          Note 'PHASE B3 COMPLETE: 10 created, files on disk'
+
+          # ================= Phase B4: bulk 100 into a new folder =================
+          Run-BulkBatch 'BulkD' 100 '^Created 100 profiles$' 1500 'BulkFolder'
+          $bulkD = Get-ProfilesByPrefix 'BulkD '
+          if ($bulkD.Count -ne 100) { Fail "expected 100 BulkD profile files, found $($bulkD.Count)" }
+          $notFiled = @($bulkD | Where-Object { $_.Json._meta.folder -ne 'BulkFolder' })
+          if ($notFiled.Count -ne 0) { Fail "$($notFiled.Count) of the 100 BulkD profiles are not filed under BulkFolder" }
+          Note 'all 100 BulkD profiles filed under BulkFolder in their stored meta'
+          $hashes = @{}
+          $uas = @{}
+          foreach ($p in $bulkD) {
+            $hashes[(Config-Hash $p.Json)] = $true
+            $uas[$p.Json.navigator.user_agent] = $true
+          }
+          Note "BulkD distinct stored configurations: $($hashes.Count) of 100; distinct user agents: $($uas.Count)"
+          if ($hashes.Count -ne 100) { Fail "the 100 stored configurations are not pairwise distinct: $($hashes.Count) distinct" }
+          if ($uas.Count -lt 2) { Fail 'the 100 profiles share a single user agent: the draws were not independent' }
+          if ((Get-ProfileHash 'Keeper') -ne $keeperHash) { Fail 'Keeper file changed during the bulk runs' }
+          $keeperAfter = Get-Profile 'Keeper'
+          if ($keeperAfter.navigator.user_agent -ne $OVERRIDE_UA) { Fail "Keeper's manual override did not survive the bulk runs" }
+          $bulkDSample = 'BulkD 50'
+          $bulkDHash = Get-ProfileHash $bulkDSample
+          Note 'PHASE B4 COMPLETE: 100 created into BulkFolder, configurations distinct, Keeper untouched'
+
+          # ================= Phase B5: restart persistence =================
+          Restart-App $exe
+          $all = Get-ProfilesByPrefix ''
+          $total = 0
+          foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+            try { $j = Get-Content $f.FullName -Raw | ConvertFrom-Json; if ($j.name) { $total++ } } catch {}
+          }
+          Note "profile files after restart: $total"
+          if ($total -ne 114) { Fail "expected 114 profile files after restart, found $total" }
+          if ((Get-ProfileHash 'Keeper') -ne $keeperHash) { Fail 'Keeper file changed across the restart' }
+          if ((Get-ProfileHash $bulkDSample) -ne $bulkDHash) { Fail "$bulkDSample file changed across the restart" }
+          $bulkDAfter = Get-ProfilesByPrefix 'BulkD '
+          if ($bulkDAfter.Count -ne 100) { Fail "BulkD profiles missing after restart: $($bulkDAfter.Count) of 100" }
+          Open-ProfilesSection
+          Save-Shot 'ui-b5-after-restart.png'
+          Note 'PHASE B5 COMPLETE: all 114 profiles persist across a restart, byte-identical samples'
+          Note 'BULK CREATE INTEGRATION: ALL STEPS PASSED'
+          Close-App
+
+      - name: Upload bulk create evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bulk-create-evidence
+          path: ${{ runner.temp }}/bulk-create-evidence
+          if-no-files-found: warn
+
+      - name: Uninstall the test install
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\uninstall.exe'
+          if (Test-Path $uninstaller) {
+            Start-Process $uninstaller -ArgumentList '/S' -Wait | Out-Null
+            Start-Sleep 3
+            Write-Host 'test install removed'
+          }

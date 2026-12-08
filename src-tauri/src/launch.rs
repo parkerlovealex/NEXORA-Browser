@@ -599,6 +599,8 @@ struct Ready<'a> {
     ext_alone: bool,
     /// The proxy has a change-IP link and the launch has the bus (#162).
     change_ip: bool,
+    /// The bundled NEXORA start page, when the installed app carries one.
+    start_page: Option<&'a Path>,
 }
 
 async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) -> Result<LaunchOutcome> {
@@ -774,6 +776,7 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     };
 
     let change_ip = (opts.bus_port != 0).then(|| change_ip_link(&input)).flatten();
+    let start_page = start_page_path();
     let args = command_line(
         &input,
         &Ready {
@@ -786,6 +789,7 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
             x11: cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_some(),
             ext_alone,
             change_ip: change_ip.is_some(),
+            start_page: start_page.as_deref(),
         },
         opts,
         &s,
@@ -915,6 +919,92 @@ pub async fn change_ip_from_browser(profile_id: &str) -> serde_json::Value {
         Ok(ip) => serde_json::json!({ "reconnect": true, "change_ip_result": { "ok": true, "ip": ip } }),
         Err(e) => serde_json::json!({ "change_ip_result": { "ok": false, "error": format!("{e:#}") } }),
     }
+}
+
+/// The bundled NEXORA start page, resolved from the app's resource dir.
+/// An installed app carries it (tauri.conf.json `bundle.resources`); a dev
+/// build or a test has no resources beside it and launches exactly as
+/// before, with the engine's own start page.
+fn start_page_path() -> Option<PathBuf> {
+    use tauri::Manager;
+    if let Some(app) = crate::app_handle() {
+        if let Ok(dir) = app.path().resource_dir() {
+            let page = dir.join("startpage").join("index.html");
+            if page.is_file() {
+                return Some(page);
+            }
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let page = exe.parent()?.join("startpage").join("index.html");
+    page.is_file().then_some(page)
+}
+
+/// Whether this profile's own "On startup" setting leaves the start page
+/// to open: the default and the new-tab choice do. Restoring the last
+/// session and opening a set of URLs are the profile's own choices and
+/// win — the launch must not put a page in front of either. A profile
+/// that has never run has no Preferences file yet, so the default
+/// applies; a file that cannot be read or parsed is Chromium's to reset,
+/// and its own fallback is the default too.
+fn startup_opens_start_page(udd: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(udd.join("Default").join("Preferences")) else {
+        return true;
+    };
+    let Ok(prefs) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    let session = prefs.get("session");
+    match session.and_then(|s| s.get("restore_on_startup")).and_then(|v| v.as_i64()) {
+        // Restore the last session.
+        Some(1) => false,
+        // Open a specific set of URLs — only a real set replaces the page.
+        Some(4) => session
+            .and_then(|s| s.get("startup_urls"))
+            .and_then(|v| v.as_array())
+            .map(|urls| urls.is_empty())
+            .unwrap_or(true),
+        _ => true,
+    }
+}
+
+/// A page the operator put on the launch themselves, in their own extra
+/// args: a bare word (Chromium reads a non-switch argument as a page to
+/// open) or an explicit homepage/app switch. Their choice wins; the
+/// start page is never added next to it.
+fn operator_supplies_url(extra: &[String]) -> bool {
+    extra.iter().any(|a| {
+        let a = a.trim();
+        if !a.starts_with('-') && !a.starts_with('/') {
+            return true;
+        }
+        let name = a
+            .trim_start_matches(['-', '/'])
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(name.as_str(), "homepage" | "app" | "app-id")
+    })
+}
+
+/// A path as a file:// URL, percent-encoding what a URL cannot carry, so
+/// an install path with spaces or non-ASCII characters still opens.
+fn file_url(path: &Path) -> String {
+    let raw = path.display().to_string().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'.' | b'-' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn command_line(
@@ -1086,8 +1176,22 @@ fn command_line(
         args.push("--shardx-android-media".into());
     }
 
+    let operator_url = operator_supplies_url(&extra);
+
     // Operator's own switches, last so they win a repeat.
     args.extend(extra);
+
+    // The NEXORA start page, only where the launch would otherwise open
+    // the engine's own: an interactive launch (never headless, never one
+    // with debugging on), the profile's own startup setting at the
+    // default, and no page of the operator's own on the line. It goes
+    // last, as the one page to open; new tabs and the home button keep
+    // the engine's own page, unchanged.
+    if !opts.headless && !input.cdp && !operator_url {
+        if let Some(page) = ready.start_page.filter(|_| startup_opens_start_page(&input.udd)) {
+            args.push(file_url(page));
+        }
+    }
     args
 }
 
@@ -1793,7 +1897,7 @@ mod tests {
 
     use super::{command_line, LaunchInput, LaunchOpts, Ready};
     use crate::process::ExitHook;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn input(stored: serde_json::Value, proxy: Option<serde_json::Value>) -> LaunchInput {
         let stored: crate::space::profile::StoredProfile = serde_json::from_value(stored).unwrap();
@@ -1822,6 +1926,16 @@ mod tests {
     }
 
     fn argv_on(ext_alone: bool, input: &LaunchInput, opts: &LaunchOpts, s: &crate::settings::Settings) -> Vec<String> {
+        argv_on_sp(ext_alone, input, opts, s, None)
+    }
+
+    fn argv_on_sp(
+        ext_alone: bool,
+        input: &LaunchInput,
+        opts: &LaunchOpts,
+        s: &crate::settings::Settings,
+        start_page: Option<&Path>,
+    ) -> Vec<String> {
         let mut raw = input.stored.config.clone();
         raw.remove("_meta");
         // Spelled out rather than joined, so the snapshot reads the same on Windows.
@@ -1837,6 +1951,7 @@ mod tests {
             x11: false,
             ext_alone,
             change_ip: false,
+            start_page,
         };
         command_line(input, &ready, opts, s)
     }
@@ -1857,6 +1972,7 @@ mod tests {
             x11: false,
             ext_alone: false,
             change_ip,
+            start_page: None,
         };
         let s = crate::settings::Settings { change_ip_hotkey: Some(" Ctrl+Shift+U ".into()), ..settings() };
         let on = command_line(&p, &ready(true), &UI, &s);
@@ -1897,6 +2013,88 @@ mod tests {
                 "--shardx-camera",
             ]
         );
+    }
+
+    /// Stage 5B: a fresh profile — no Preferences yet, so the default
+    /// startup — opens the NEXORA start page, as the line's last word and
+    /// with nothing else on the line moved.
+    #[test]
+    fn a_fresh_profile_opens_the_nexora_start_page() {
+        let p = input(json!({ "_meta": { "id": "p1", "rev": 1, "color": "#3366ff" }, "name": "Plain" }), None);
+        let page = Path::new("/apps/NEXORA Browser/startpage/index.html");
+        let with = argv_on_sp(false, &p, &UI, &settings(), Some(page));
+        let mut want = argv(&p, &UI, &settings());
+        want.push("file:///apps/NEXORA%20Browser/startpage/index.html".to_string());
+        assert_eq!(with, want);
+    }
+
+    /// Stage 5B: a profile set to restore its last session keeps exactly
+    /// that — no start page is put in front of the restored session.
+    #[test]
+    fn a_restored_session_keeps_its_own_startup() {
+        let dir = std::env::temp_dir().join(format!("nexora-launch-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default").join("Preferences"),
+            r#"{"session":{"restore_on_startup":1}}"#,
+        )
+        .unwrap();
+        let mut p = input(json!({ "_meta": { "id": "p1", "rev": 1 }, "name": "Plain" }), None);
+        p.udd = dir.clone();
+        let page = Path::new("/apps/startpage/index.html");
+        let args = argv_on_sp(false, &p, &UI, &settings(), Some(page));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!args.iter().any(|a| a.starts_with("file://")), "{args:?}");
+    }
+
+    /// Stage 5B: a profile with its own startup URLs keeps them; the same
+    /// setting with an empty set has nothing to open, so the start page
+    /// still opens.
+    #[test]
+    fn startup_urls_keep_their_own_startup() {
+        let page = Path::new("/apps/startpage/index.html");
+        let with_urls = |body: &str| {
+            let dir = std::env::temp_dir().join(format!("nexora-launch-urls-{}-{body.len()}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("Default")).unwrap();
+            std::fs::write(dir.join("Default").join("Preferences"), body).unwrap();
+            let mut p = input(json!({ "_meta": { "id": "p1", "rev": 1 }, "name": "Plain" }), None);
+            p.udd = dir.clone();
+            let args = argv_on_sp(false, &p, &UI, &settings(), Some(page));
+            let _ = std::fs::remove_dir_all(&dir);
+            args.iter().any(|a| a.starts_with("file://"))
+        };
+        assert!(!with_urls(r#"{"session":{"restore_on_startup":4,"startup_urls":["https://example.com"]}}"#));
+        assert!(with_urls(r#"{"session":{"restore_on_startup":4,"startup_urls":[]}}"#));
+        assert!(with_urls(r#"{"session":{"restore_on_startup":5}}"#));
+    }
+
+    /// Stage 5B: a page of the operator's own, in their extra args, wins —
+    /// the start page is not added next to it.
+    #[test]
+    fn an_operator_url_wins_over_the_start_page() {
+        let p = input(json!({ "_meta": { "id": "p1", "rev": 1 }, "name": "Plain" }), None);
+        let page = Path::new("/apps/startpage/index.html");
+        let s = crate::settings::Settings { extra_args: "https://example.org".into(), ..settings() };
+        let args = argv_on_sp(false, &p, &UI, &s, Some(page));
+        assert!(args.iter().any(|a| a == "https://example.org"), "{args:?}");
+        assert!(!args.iter().any(|a| a.starts_with("file://")), "{args:?}");
+        let s = crate::settings::Settings { extra_args: "--homepage=https://example.org".into(), ..settings() };
+        let args = argv_on_sp(false, &p, &UI, &s, Some(page));
+        assert!(!args.iter().any(|a| a.starts_with("file://")), "{args:?}");
+    }
+
+    /// Stage 5B: automated launches — debugging on, or headless — keep
+    /// their command line exactly: no start page.
+    #[test]
+    fn no_start_page_for_automated_launches() {
+        let mut p = input(json!({ "_meta": { "id": "p1", "rev": 1 }, "name": "Plain" }), None);
+        let page = Path::new("/apps/startpage/index.html");
+        p.cdp = true;
+        let opts = LaunchOpts { enable_cdp: true, headless: true, ..UI };
+        let args = argv_on_sp(false, &p, &opts, &settings(), Some(page));
+        assert!(!args.iter().any(|a| a.starts_with("file://")), "{args:?}");
     }
 
     /// #126: off in Settings, the engine is told to show no name, and the pill colour goes too.

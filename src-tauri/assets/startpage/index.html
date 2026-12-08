@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXORA Browser</title>
+<link rel="icon" type="image/svg+xml" href="nexora.svg">
+<style>
+  /* Token values mirrored from the launcher's UI kit theme
+     (ui-kit tokens.css): the same semantic roles, in static CSS,
+     because this page is rendered by the engine, not the launcher.
+     Light is the default; dark follows the system, exactly as the
+     engine's own start page behaved. */
+  :root {
+    --bg-canvas: #f5f5f5;
+    --bg-surface: #ffffff;
+    --text-strong-950: #171717;
+    --text-sub-600: #4d4d4d;
+    --text-soft-400: #696969;
+    --stroke-soft-200: #00000012;
+    --primary-base: #535efd;
+    --primary-tint: #535efd1f;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg-canvas: #121212;
+      --bg-surface: #191919;
+      --text-strong-950: #ededed;
+      --text-sub-600: #bababa;
+      --text-soft-400: #9e9e9e;
+      --stroke-soft-200: #ffffff0f;
+      --primary-base: #535efd;
+      --primary-tint: #535efd38;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg-canvas);
+    color: var(--text-strong-950);
+    font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    max-width: 420px;
+    padding: 24px;
+  }
+  .mark {
+    width: 96px;
+    height: 96px;
+    border-radius: 22px;
+    display: block;
+  }
+  h1 {
+    margin: 20px 0 0;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+  p {
+    margin: 8px 0 0;
+    color: var(--text-sub-600);
+    text-wrap: pretty;
+  }
+  .note {
+    margin-top: 20px;
+    padding: 6px 10px;
+    border: 1px solid var(--stroke-soft-200);
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-soft-400);
+    font-size: 12px;
+    line-height: 16px;
+  }
+</style>
+</head>
+<body>
+  <main>
+    <img class="mark" src="nexora.svg" alt="" width="96" height="96">
+    <h1>NEXORA Browser</h1>
+    <p>A browser for working in many profiles at once — each profile with its own fingerprint, proxy and session, kept apart from the rest.</p>
+    <div class="note">This page is part of the app. It opens at once, offline, and asks nothing of the network.</div>
+  </main>
+</body>
+</html>

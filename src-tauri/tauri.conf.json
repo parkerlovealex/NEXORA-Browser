@@ -40,6 +40,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "assets/startpage/index.html": "startpage/index.html",
+      "assets/startpage/nexora.svg": "startpage/nexora.svg"
+    },
     "macOS": {
       "entitlements": "./Entitlements.plist"
     },

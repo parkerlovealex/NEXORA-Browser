@@ -611,11 +611,36 @@ jobs:
             Click-ByNameLike "^Create $quantity profiles$" 60 "create-$quantity"
             Wait-Status $summaryPattern $summaryTimeout "bulk-$prefix" | Out-Null
             Save-Shot "ui-bulk-$($prefix -replace '[^A-Za-z0-9]','_')-results.png"
-            # Close the results view (the footer's Close; the
-            # header's X carries the same name and closes it too).
-            Click-ByName 'Close' 60
+            Close-BulkDialog
             Start-Sleep 2
             Note "batch done: $prefix x$quantity"
+          }
+          function Close-BulkDialog {
+            # Close the results view. Three elements answer to
+            # "Close": the dialog's own X, its footer Close button,
+            # and the app window's chrome Close — the first run of
+            # this rig clicked the chrome one (it enumerates first)
+            # and closed the app. The chrome button sits in the
+            # window's top strip; of the rest, the footer button is
+            # the lower one. Either dialog button closes it.
+            for ($i = 0; $i -lt 30; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $best = $null; $bestY = -1
+                foreach ($el in (Find-ByName $root 'Close')) {
+                  try {
+                    $r = $el.Current.BoundingRectangle
+                    if ($r.Width -le 0 -or $r.Y -lt 40) { continue }
+                    if ($r.Y -gt $bestY) { $best = $el; $bestY = $r.Y }
+                  } catch {}
+                }
+                if ($best) {
+                  if (Invoke-Element $best) { Note 'dialog closed (Close)'; Start-Sleep 2; return }
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree 'uia-bulk-close-fail.txt'; Fail 'could not close the bulk dialog'
           }
           function Set-BulkFolder($folder) {
             # The Folder row's button reads "No folder" while

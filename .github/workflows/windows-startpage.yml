@@ -562,7 +562,17 @@ jobs:
             if (-not (Invoke-Element $best)) { Fail "could not invoke Start for '$name'" }
             Note "Start clicked for '$name'"
             for ($i = 0; $i -lt 60; $i++) {
-              if (Get-EngineProcess) { Note "engine window is up for '$name'"; Start-Sleep 3; return }
+              if (Get-EngineProcess) {
+                Note "engine window is up for '$name'"
+                Start-Sleep 3
+                # The engine's own command line, verbatim: the decisive
+                # record of what the launcher actually passed.
+                $cl = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CommandLine)
+                $cl | Set-Content (Join-Path $ev "engine-cmdline-$($name -replace '[^A-Za-z0-9]','_').txt")
+                $withPage = @($cl | Where-Object { $_ -match 'startpage' })
+                Note "engine command lines recorded: $($cl.Count); carrying the start page: $($withPage.Count)"
+                return
+              }
               Start-Sleep 2
             }
             Dump-Tree (Get-Root) 'uia-launch-noengine.txt'; Save-Shot 'fail-launch-noengine.png'

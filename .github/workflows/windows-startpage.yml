@@ -476,6 +476,23 @@ jobs:
             }
             return $out
           }
+          function Get-TabTitles {
+            # The engine's tab strip titles (the hover memory card is
+            # not a tab and is excluded).
+            $out = @()
+            $root = Get-EngineRoot
+            if ($root) {
+              foreach ($el in (All-Elements $root)) {
+                try {
+                  if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem) {
+                    $n = $el.Current.Name
+                    if ($n -and $n -notmatch 'Memory usage') { $out += $n }
+                  }
+                } catch {}
+              }
+            }
+            return $out
+          }
           function Wait-EngineText($text, $timeoutSec, $label) {
             for ($i = 0; $i -lt $timeoutSec; $i++) {
               $texts = Get-EngineTexts
@@ -569,8 +586,9 @@ jobs:
                 # record of what the launcher actually passed.
                 $cl = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CommandLine)
                 $cl | Set-Content (Join-Path $ev "engine-cmdline-$($name -replace '[^A-Za-z0-9]','_').txt")
-                $withPage = @($cl | Where-Object { $_ -match 'startpage' })
-                Note "engine command lines recorded: $($cl.Count); carrying the start page: $($withPage.Count)"
+                $browserLines = @($cl | Where-Object { $_ -notmatch '--type=' })
+                $script:cmdCarrying = @($browserLines | Where-Object { $_ -match 'startpage' }).Count
+                Note "engine command lines recorded: $($cl.Count); browser lines carrying the start page: $($script:cmdCarrying)"
                 return
               }
               Start-Sleep 2
@@ -616,6 +634,7 @@ jobs:
           }
 
           # ---------- offline engage / disengage (Stage 3D technique) ----------
+          $script:cmdCarrying = -1
           $script:wvRuleCount = 0
           $script:monJob = $null
           $script:monLog = $null
@@ -766,6 +785,7 @@ jobs:
 
           # ================= S1 (B3 fresh + B5): first launch of a fresh profile =================
           Launch-ProfileUi 'S5B Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "S1: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
           Wait-EngineText 'NEXORA Browser' 120 's1-fresh' | Out-Null
           $texts = Get-EngineTexts
           ($texts | Sort-Object -Unique) | Set-Content (Join-Path $ev 'engine-texts-s1.txt')
@@ -779,6 +799,7 @@ jobs:
 
           # ================= S2 (B3): the same profile again — existing, default startup =================
           Launch-ProfileUi 'S5B Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "S2: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
           Wait-EngineText 'NEXORA Browser' 120 's2-existing-default' | Out-Null
           Note 'PHASE S2 COMPLETE: an existing profile with default startup opens the NEXORA start page'
           Stop-Engine 'S5B Fresh'
@@ -794,23 +815,34 @@ jobs:
           [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
           Wait-EngineText 'S5B RESTORE MARKER' 120 's3-marker' | Out-Null
           Start-Sleep 3
+          # The session as it stands, tab for tab: after the relaunch
+          # with restore_on_startup=1 the restored session must be
+          # THIS session, untouched — the same tabs, no tab added,
+          # and (the command-line record) no start page passed.
+          $tabsBefore = @(Get-TabTitles | Sort-Object)
+          Note "S3 session tabs before close: $($tabsBefore -join ' | ')"
+          if ($tabsBefore.Count -eq 0) { Fail 'S3: no tabs recorded before the graceful close' }
           Close-EngineGraceful 'S5B Fresh'
           Set-StartupPrefs 'S5B Fresh' 1 $null
           Launch-ProfileUi 'S5B Fresh'
+          if ($script:cmdCarrying -ne 0) { Fail "S3: the restore launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's3-restored' | Out-Null
-          Assert-NoEngineText 'NEXORA Browser' 's3-restored'
+          $tabsAfter = @(Get-TabTitles | Sort-Object)
+          Note "S3 session tabs after restore: $($tabsAfter -join ' | ')"
+          if (($tabsBefore -join "`n") -ne ($tabsAfter -join "`n")) { Fail 'S3: the restored session differs from the session that was closed' }
           if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S3 restored)' }
           Save-Shot 'engine-s3-restored.png'
-          Note 'PHASE S3 COMPLETE: session restore restored the marker tab; no start page was put in front of it (B4)'
+          Note 'PHASE S3 COMPLETE: session restore restored the closed session tab-for-tab; no start page was passed or added (B4)'
           Stop-Engine 'S5B Fresh'
           $invB = Save-Inventory 'b-after-s3'
 
           # ================= S4 (B4): the profile's own startup URLs win =================
           Launch-ProfileUi 'S5B Custom'
           Wait-EngineText 'NEXORA Browser' 120 's4-first' | Out-Null
-          Stop-Engine 'S5B Custom'
+          Close-EngineGraceful 'S5B Custom'
           Set-StartupPrefs 'S5B Custom' 4 @($markerUrl)
           Launch-ProfileUi 'S5B Custom'
+          if ($script:cmdCarrying -ne 0) { Fail "S4: the startup-URLs launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's4-startup-urls' | Out-Null
           Assert-NoEngineText 'NEXORA Browser' 's4-startup-urls'
           Save-Shot 'engine-s4-startup-urls.png'
@@ -828,6 +860,7 @@ jobs:
           if (-not (Activate-App)) { Fail 'could not activate the app window (S5)' }
           Wait-Gate 120 | Out-Null
           Launch-ProfileUi 'S5B Operator'
+          if ($script:cmdCarrying -ne 0) { Fail "S5: the operator-URL launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's5-operator' | Out-Null
           Assert-NoEngineText 'NEXORA Browser' 's5-operator'
           Note 'PHASE S5 COMPLETE: the operator URL opened; the start page was not added next to it (B3)'
@@ -862,6 +895,7 @@ jobs:
           # ================= S7 (B6): offline launch =================
           Engage-Offline
           Launch-ProfileUi 'S5B Offline'
+          if ($script:cmdCarrying -ne 1) { Fail "S7: expected the offline launch to carry the start page, recorded $($script:cmdCarrying)" }
           Wait-EngineText 'NEXORA Browser' 120 's7-offline' | Out-Null
           if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S7)' }
           Save-Shot 'engine-s7-offline.png'

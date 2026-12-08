@@ -773,7 +773,7 @@ jobs:
             # element immediately after the ComboBox in document order.
             $root = Get-Root
             if (-not $root) { return '' }
-            $els = Get-AllElements $root
+            $els = All-Elements $root
             for ($i = 0; $i -lt $els.Count; $i++) {
               try {
                 if ($els[$i].Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox -and $els[$i].Current.Name -eq 'Platform') {

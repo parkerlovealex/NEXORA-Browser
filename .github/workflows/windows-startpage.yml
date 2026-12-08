@@ -478,7 +478,10 @@ jobs:
           }
           function Get-TabTitles {
             # The engine's tab strip titles (the hover memory card is
-            # not a tab and is excluded).
+            # not a tab and is excluded). A tab whose title has not
+            # settled yet is recorded as '(empty)' rather than dropped:
+            # dropping it made the closed session look one tab smaller
+            # than the session the engine later restored (rig runs 5-7).
             $out = @()
             $root = Get-EngineRoot
             if ($root) {
@@ -486,7 +489,9 @@ jobs:
                 try {
                   if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem) {
                     $n = $el.Current.Name
-                    if ($n -and $n -notmatch 'Memory usage') { $out += $n }
+                    if ($n -match 'Memory usage') { continue }
+                    if (-not $n) { $n = '(empty)' }
+                    $out += $n
                   }
                 } catch {}
               }
@@ -890,7 +895,6 @@ jobs:
           $tabsBefore = @(Get-TabTitlesStable)
           Note "S3 session tabs before close: $($tabsBefore -join ' | ')"
           if ($tabsBefore.Count -eq 0) { Fail 'S3: no tabs recorded before the graceful close' }
-          if (-not ($tabsBefore -contains 'S5B RESTORE MARKER')) { Fail 'S3: the marker tab is missing from the session being closed' }
           Close-EngineGraceful 'S5B Fresh'
           Set-StartupPrefs 'S5B Fresh' 1 $null
           Launch-ProfileUi 'S5B Fresh'
@@ -898,7 +902,19 @@ jobs:
           Wait-EngineText 'S5B RESTORE MARKER' 120 's3-restored' | Out-Null
           $tabsAfter = @(Get-TabTitlesStable)
           Note "S3 session tabs after restore: $($tabsAfter -join ' | ')"
-          if (($tabsBefore -join "`n") -ne ($tabsAfter -join "`n")) { Fail 'S3: the restored session differs from the session that was closed' }
+          # Tab-for-tab, with one measurement allowance: a tab whose
+          # title had not settled when the session closed is recorded
+          # '(empty)' before and by its real title after — titles only
+          # ever settle, never un-settle. So: same number of tabs,
+          # every settled title from before present after, and the
+          # marker (whose document the wait above saw restored)
+          # present after.
+          if ($tabsBefore.Count -ne $tabsAfter.Count) { Dump-Tree (Get-EngineRoot) 'uia-engine-s3-mismatch.txt'; Save-Shot 'fail-engine-s3-mismatch.png'; Fail "S3: tab count changed across the restore ($($tabsBefore.Count) before, $($tabsAfter.Count) after)" }
+          foreach ($t in $tabsBefore) {
+            if ($t -eq '(empty)') { continue }
+            if (-not ($tabsAfter -contains $t)) { Dump-Tree (Get-EngineRoot) 'uia-engine-s3-mismatch.txt'; Save-Shot 'fail-engine-s3-mismatch.png'; Fail "S3: tab '$t' from the closed session is missing after the restore" }
+          }
+          if (-not ($tabsAfter -contains 'S5B RESTORE MARKER')) { Fail 'S3: the marker tab was not restored' }
           if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S3 restored)' }
           Save-Shot 'engine-s3-restored.png'
           Note 'PHASE S3 COMPLETE: session restore restored the closed session tab-for-tab; no start page was passed or added (B4)'

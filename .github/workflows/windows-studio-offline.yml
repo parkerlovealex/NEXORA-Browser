@@ -767,14 +767,35 @@ jobs:
             if (-not $t) { Dump-Tree "uia-gen-fail-$($label -replace '[^A-Za-z0-9]','_').txt"; Save-Shot "fail-gen-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "generated Windows Chrome UA not found ($label)" }
             Note "generated UA matches the corpus vector ($label)"
           }
+          function Combo-Value($combo) {
+            $texts = $combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))
+            foreach ($t in $texts) { if ($t.Current.Name) { return $t.Current.Name } }
+            return ''
+          }
           function Select-Platform($currentLabel, $targetLabel) {
-            # The platform control is a ComboBox named 'Platform' whose
-            # value shows as a child text; open it, then click the target
-            # option in the opened list.
+            # The platform control is a native select (UIA ComboBox): its
+            # dropdown window is a separate top-level window the app-root
+            # search cannot see, so drive it by keyboard instead - focus,
+            # type-ahead, then arrow-stepping verified against the value
+            # the control actually shows.
             $combo = Wait-Element 'Platform' 30
-            if ($combo) { Invoke-Element $combo | Out-Null; Start-Sleep 2 }
-            else { Click-ByName $currentLabel 60 }
-            Click-ByName $targetLabel 60
+            if (-not $combo) { Fail 'platform select not found' }
+            try { $combo.SetFocus() } catch {}
+            Start-Sleep 1
+            [System.Windows.Forms.SendKeys]::SendWait($targetLabel.Substring(0, 1).ToLower())
+            Start-Sleep 1
+            $value = Combo-Value $combo
+            if ($value -ne $targetLabel) {
+              $dir = '{DOWN}'; $last = $value; $stuck = 0
+              for ($i = 0; $i -lt 14 -and $value -ne $targetLabel; $i++) {
+                [System.Windows.Forms.SendKeys]::SendWait($dir)
+                Start-Sleep 1
+                $value = Combo-Value $combo
+                if ($value -eq $last) { $stuck++; if ($stuck -ge 2) { $dir = '{UP}'; $stuck = 0 } } else { $stuck = 0 }
+                $last = $value
+              }
+            }
+            if ($value -ne $targetLabel) { Fail "platform select stuck at '$value', wanted '$targetLabel'" }
             Note "platform selected: $targetLabel"
           }
 

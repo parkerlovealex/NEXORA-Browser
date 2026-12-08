@@ -982,6 +982,34 @@ jobs:
           $invB = Save-Inventory 'b-after-s3'
 
           # ================= S4 (B4): the profile's own startup URLs win =================
+          # The marker over loopback HTTP for this phase: with the
+          # configuration persisted (run 16) the engine opened only
+          # its own start tab and never the file:// startup URL, so
+          # whether the engine honours startup URLs at all is tested
+          # with the kind of URL a user actually configures.
+          $markerHttp = 'http://127.0.0.1:8797/s5b-marker'
+          $listener = [System.Net.HttpListener]::new()
+          $listener.Prefixes.Add('http://127.0.0.1:8797/')
+          $listener.Start()
+          $markerHtml = '<html><head><title>S5B RESTORE MARKER</title></head><body><h1>S5B RESTORE MARKER</h1></body></html>'
+          $listenerRunspace = [runspacefactory]::CreateRunspace()
+          $listenerRunspace.Open()
+          $listenerPs = [powershell]::Create()
+          $listenerPs.Runspace = $listenerRunspace
+          [void]$listenerPs.AddScript({
+            param($listener, $html)
+            while ($listener.IsListening) {
+              try {
+                $ctx = $listener.GetContext()
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($html)
+                $ctx.Response.ContentType = 'text/html'
+                $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                $ctx.Response.Close()
+              } catch { break }
+            }
+          }).AddArgument($listener).AddArgument($markerHtml)
+          $listenerHandle = $listenerPs.BeginInvoke()
+          Note "S4 marker served at $markerHttp"
           # Configured the way a user configures them — in the engine's
           # own On startup settings — because Chromium protects the
           # startup-URLs preference with a MAC: a value written into
@@ -1000,7 +1028,7 @@ jobs:
           Wait-EngineText 'On startup' 120 's4-settings' | Out-Null
           Engine-ClickByName 'Open a specific page or set of pages' 60 | Out-Null
           Engine-ClickByName 'Add a new page' 60 | Out-Null
-          Engine-TypeIntoLastEdit $markerUrl
+          Engine-TypeIntoLastEdit $markerHttp
           Engine-ClickByName 'Add' 60 | Out-Null
           Start-Sleep 3
           # Diagnose where the engine actually persists the startup
@@ -1046,7 +1074,7 @@ jobs:
             if ($mergedUrls.Count -eq 0 -and $pj.session.startup_urls) { $mergedUrls = @($pj.session.startup_urls) }
           }
           Note "S4 persisted startup config (launcher's merged view): restore_on_startup=$mergedMode urls=$($mergedUrls -join ',')"
-          if ($mergedMode -ne 4 -or -not ($mergedUrls -contains $markerUrl)) { Fail 'S4: the settings-UI configuration did not persist as restore_on_startup=4 with the marker URL' }
+          if ($mergedMode -ne 4 -or -not ($mergedUrls -contains $markerHttp)) { Fail 'S4: the settings-UI configuration did not persist as restore_on_startup=4 with the marker URL' }
           Launch-ProfileUi 'S5B Custom'
           if ($script:cmdCarrying -ne 0) { Fail "S4: the startup-URLs launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's4-startup-urls' | Out-Null
@@ -1054,6 +1082,8 @@ jobs:
           Save-Shot 'engine-s4-startup-urls.png'
           Note 'PHASE S4 COMPLETE: the profile startup URLs opened; no start page was added (B4)'
           Stop-Engine 'S5B Custom'
+          try { $listener.Stop(); $listenerPs.Stop(); $listenerRunspace.Close() } catch {}
+          Note 'S4 marker listener stopped'
 
           # ================= S5 (B3): an operator-supplied URL wins =================
           Close-App

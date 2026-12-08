@@ -5,6 +5,7 @@ import {
   ProfileDisplayMenu,
   SaveAsViewButton,
 } from "../../features/manage-profiles";
+import { BulkCreateButton } from "../../features/bulk-create";
 
 /// Filters and Display act on rows; with none they are noise (LAYOUT-20).
 export function ProfileToolbar({ empty = false }: { empty?: boolean }) {
@@ -19,6 +20,7 @@ export function ProfileToolbar({ empty = false }: { empty?: boolean }) {
         </div>
       )}
       <ProfilesMoreMenu />
+      <BulkCreateButton />
       <NewProfileButton />
     </div>
   );

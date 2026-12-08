@@ -18,6 +18,7 @@ import { ShellWindowControls } from "../widgets/WindowControls/WindowControls";
 import { AssignProxiesHost, FolderDialog } from "../features/manage-profiles";
 import { ViewDialog } from "../features/manage-views";
 import { ProfileFormDialog, SaveTemplateDialog } from "../features/profile-form";
+import { BulkCreateDialog } from "../features/bulk-create";
 import { CommandPalette } from "../features/command-palette";
 import { ShortcutSheet } from "../features/shortcuts";
 import { TourEndCard, TourLayer, WelcomeDialog, usePageTips } from "../features/tour";
@@ -355,6 +356,7 @@ function Shell() {
       <AssignProxiesHost />
       <ViewDialog />
       <ProfileFormDialog />
+      <BulkCreateDialog />
       {/* Over the profile form: "Save as template" is asked from there too. */}
       <SaveTemplateDialog />
       {/* After the profile form: a protected profile's password is asked over it. */}

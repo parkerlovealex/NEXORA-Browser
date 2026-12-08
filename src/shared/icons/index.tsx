@@ -70,6 +70,7 @@ import {
   Briefcase01Icon,
   Megaphone01Icon,
   UserGroupIcon,
+  UserMultiple02Icon,
   CodeIcon,
   GameController01Icon,
   Wallet01Icon,
@@ -179,6 +180,8 @@ export const TrendUpIcon = make(ArrowUpRight02Icon, "trend-up");
 export const TrendDownIcon = make(ArrowDownRight02Icon, "trend-down");
 export const TrendFlatIcon = make(ArrowRight02Icon, "trend-flat");
 export const AddIcon = make(PlusSignIcon);
+/** Many profiles at once: the bulk create button and its dialog. */
+export const BulkCreateIcon = make(UserMultiple02Icon);
 export const SaveViewIcon = make(BookmarkAdd01Icon);
 /** Zoom out, beside AddIcon's zoom in. */
 export const MinusIcon = make(MinusSignIcon);

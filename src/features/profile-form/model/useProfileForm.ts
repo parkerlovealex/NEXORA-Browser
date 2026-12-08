@@ -236,23 +236,39 @@ function nextTemplateName(): string {
   return t("templates.newName", { n });
 }
 
-/** A new profile's draft, or a template's: a fingerprint drawn fresh (the caller's
- *  pick, the template's source, else one for this computer), then the template's
- *  settings over it. Null when the form moved on meanwhile or there is none to draw. */
-async function freshDraft(session: number, opts: { proxyId: string | null; preset?: Partial<ProfileForm>; tpl: ProfileTemplate | null; name: string }): Promise<ProfileFormDraft | null> {
+/** One new profile's draft, drawn fresh: a fingerprint (the caller's pick, the
+ *  template's source, else one at random for the OS), then the template's settings
+ *  over it. The create form draws through here (freshDraft below), and bulk create
+ *  (Stage 4B) draws one per profile through here too — the same generation and
+ *  randomization the single create uses, never a second mechanism. Null when
+ *  there is no fingerprint to draw, or when the caller went away mid-draw. */
+export async function drawNewProfileDraft(opts: {
+  proxyId: string | null; preset?: Partial<ProfileForm>; tpl: ProfileTemplate | null; name: string;
+  /** The OS the random draw picks for, when the caller names one (bulk create's
+   *  OS field): the draw is then always a fresh random one for that OS — never a
+   *  caller's preset and never the template's own library fingerprint, which a
+   *  batch would clone onto every profile. Left out, the draw is the form's own:
+   *  the template's OS, else this computer's. */
+  os?: string;
+  /** False once the caller has gone away (the form's session check). */
+  alive?: () => boolean;
+  /** This computer's screen, once read (the form keeps it for its fields). */
+  onHost?: (host: HostScreen | null) => void;
+}): Promise<ProfileFormDraft | null> {
   const { preset, tpl } = opts;
   const { fingerprints } = useProfile.getState();
-  if (fingerprints.length === 0) { set({ status: "error", error: t("useProfile.noFingerprints") }); return null; }
+  if (fingerprints.length === 0) return null;
   // A fingerprint the caller chose (the library's "New profile"), the template's own, else one at random.
-  const chosen = preset?.gpu_preset_id ? fingerprints.find((f) => f.id === preset.gpu_preset_id) : ownFingerprint(tpl);
+  const chosen = opts.os !== undefined ? undefined
+    : preset?.gpu_preset_id ? fingerprints.find((f) => f.id === preset.gpu_preset_id) : ownFingerprint(tpl);
   if (!chosen) {
     // The random pick waits up to a second for this machine's GPU verdicts, then
     // goes on without them: the check can hang, the form must not (badges come later).
     await verdictsLoaded();
-    if (get().session !== session) return null;
+    if (opts.alive && !opts.alive()) return null;
   }
-  const fp = chosen ?? pickFingerprint(useProfile.getState().fingerprints, tpl?.source.os || HOST_OS);
-  if (!fp) { set({ status: "error", error: t("useProfile.noFingerprints") }); return null; }
+  const fp = chosen ?? pickFingerprint(useProfile.getState().fingerprints, opts.os ?? (tpl?.source.os || HOST_OS));
+  if (!fp) return null;
   // Every field as the template has it, as the backend's create from a
   // template makes it: timezone, language and location follow the proxy
   // at launch (lib.rs `merge_library_fingerprint`).
@@ -263,8 +279,8 @@ async function freshDraft(session: number, opts: { proxyId: string | null; prese
   let picks: { hardware_concurrency?: number; device_memory?: number; platform_version?: string } = {};
   try { picks = await enrichPicksForPreset(fp.id); } catch { /* the template's own values */ }
   const host = await hostScreen();
-  if (get().session !== session) return null;
-  set({ host });
+  if (opts.alive && !opts.alive()) return null;
+  opts.onHost?.(host);
   const templated = fromStored({ ...structuredClone(fp.payload ?? {}), _meta: { gpu_preset_id: fp.id } });
   // A donor is not a live profile: a manual-override privilege recorded in
   // the donor payload never carries into the profile made from it
@@ -292,6 +308,18 @@ async function freshDraft(session: number, opts: { proxyId: string | null; prese
     newProxyLine: "",
     cookies: null,
   };
+}
+
+/** The form's own draw: drawNewProfileDraft with the form's session held
+ *  against it and its error state on a draw with nothing to draw from. */
+async function freshDraft(session: number, opts: { proxyId: string | null; preset?: Partial<ProfileForm>; tpl: ProfileTemplate | null; name: string }): Promise<ProfileFormDraft | null> {
+  const draft = await drawNewProfileDraft({
+    ...opts,
+    alive: () => get().session === session,
+    onHost: (host) => set({ host }),
+  });
+  if (!draft && get().session === session) set({ status: "error", error: t("useProfile.noFingerprints") });
+  return draft;
 }
 
 async function loadCreate(session: number, proxyId: string | null, preset: Partial<ProfileForm> | undefined, tpl: ProfileTemplate | null) {

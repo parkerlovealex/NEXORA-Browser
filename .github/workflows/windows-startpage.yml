@@ -493,6 +493,46 @@ jobs:
             }
             return $out
           }
+          function Engine-ClickByName($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-EngineRoot
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    if ($el.Current.Name -eq $name) {
+                      if (Invoke-Element $el) { Note "engine clicked: $name"; Start-Sleep 2; return $true }
+                    }
+                  } catch {}
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree (Get-EngineRoot) "uia-engine-noclick-$($name -replace '[^A-Za-z0-9]','_').txt"
+            Fail "engine element not clickable: $name"
+          }
+          function Engine-TypeIntoLastEdit($text) {
+            $root = Get-EngineRoot
+            if (-not $root) { Fail 'no engine window for the edit' }
+            $best = $null
+            foreach ($el in (All-Elements $root)) {
+              try {
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
+                $r = $el.Current.BoundingRectangle
+                if ($r.Width -le 0) { continue }
+                if ($el.Current.Name -eq 'Address and search bar') { continue }
+                $best = $el
+              } catch {}
+            }
+            if (-not $best) { Dump-Tree (Get-EngineRoot) 'uia-engine-noedit.txt'; Fail 'no engine edit control found (other than the address bar)' }
+            $r = $best.Current.BoundingRectangle
+            [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+            Start-Sleep -Milliseconds 300
+            [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 300
+            Type-Text $text
+            Note 'engine edit filled'
+          }
           function Wait-EngineText($text, $timeoutSec, $label) {
             for ($i = 0; $i -lt $timeoutSec; $i++) {
               $texts = Get-EngineTexts
@@ -837,10 +877,28 @@ jobs:
           $invB = Save-Inventory 'b-after-s3'
 
           # ================= S4 (B4): the profile's own startup URLs win =================
+          # Configured the way a user configures them — in the engine's
+          # own On startup settings — because Chromium protects the
+          # startup-URLs preference with a MAC: a value written into
+          # Preferences from outside is discarded by the engine (rig
+          # run 4 proved exactly that: the seeded launch opened the
+          # default page instead). The product surface under test is
+          # the launch, so the configuration goes through the product.
           Launch-ProfileUi 'S5B Custom'
           Wait-EngineText 'NEXORA Browser' 120 's4-first' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S4)' }
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait('^l')
+          Start-Sleep 1
+          Type-Text 'chrome://settings/onStartup'
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Wait-EngineText 'On startup' 120 's4-settings' | Out-Null
+          Engine-ClickByName 'Open a specific page or set of pages' 60 | Out-Null
+          Engine-ClickByName 'Add a new page' 60 | Out-Null
+          Engine-TypeIntoLastEdit $markerUrl
+          Engine-ClickByName 'Add' 60 | Out-Null
+          Start-Sleep 3
           Close-EngineGraceful 'S5B Custom'
-          Set-StartupPrefs 'S5B Custom' 4 @($markerUrl)
           Launch-ProfileUi 'S5B Custom'
           if ($script:cmdCarrying -ne 0) { Fail "S4: the startup-URLs launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's4-startup-urls' | Out-Null

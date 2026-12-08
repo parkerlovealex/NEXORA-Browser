@@ -7,9 +7,10 @@ import { useExtensions } from "../../../entities/extension";
 import { clean, useTags } from "../../../entities/tag";
 import { inFolder, teamRefusal } from "../../../entities/space";
 import {
-  bulkProblems, parseQuantity, planNames, prefixStemOf,
+  bulkProblems, firstBulkProblem, parseQuantity, planNames, prefixStemOf,
   type BulkCreateContext, type BulkCreateInput, type BulkCreateProblems,
 } from "./bulkCreate";
+import { runBulkCreate, type BulkRunOutcome } from "./bulkEngine";
 
 /// The bulk create dialog's state (Stage 4A): one dialog, opened from
 /// the Profiles toolbar, holding one batch's values until it closes.
@@ -28,6 +29,13 @@ type BulkCreateState = {
   tried: boolean;
   /** Each open is a session: a later open starts over. */
   session: number;
+  /** A batch is being created now (Stage 4B): the dialog shows its
+   *  running state, and closing the dialog stops it between profiles. */
+  running: boolean;
+  /** The last run's account, shown by the dialog once it lands; null
+   *  until a run finishes. Progress and the cancel control over a run
+   *  are Stage 4C; 4B reports the outcome whole. */
+  run: BulkRunOutcome | null;
 };
 
 const blank: BulkCreateInput = {
@@ -35,7 +43,20 @@ const blank: BulkCreateInput = {
   color: "", tagIds: [], newTags: [], proxyId: null, newProxyLine: "", extensions: [], notes: "",
 };
 
-export const useBulkCreate = create<BulkCreateState>(() => ({ open: false, input: blank, opened: blank, tried: false, session: 0 }));
+export const useBulkCreate = create<BulkCreateState>(() => ({
+  open: false, input: blank, opened: blank, tried: false, session: 0, running: false, run: null,
+}));
+
+/** The running batch's stop signal: raised by requestBulkCancel (and
+ *  by closing the dialog), read by the engine between profiles — a
+ *  save in flight always finishes. Stage 4C's control raises it too. */
+let cancelRequested = false;
+
+/** Asks the running batch to stop before its next profile. Nothing
+ *  when no batch runs. */
+export function requestBulkCancel(): void {
+  cancelRequested = true;
+}
 
 const get = () => useBulkCreate.getState();
 const set = (s: Partial<BulkCreateState>) => useBulkCreate.setState(s);
@@ -55,7 +76,8 @@ function defaults(): BulkCreateInput {
 
 export function openBulkCreate(): void {
   const input = defaults();
-  set({ open: true, input, opened: input, tried: false, session: get().session + 1 });
+  cancelRequested = false;
+  set({ open: true, input, opened: input, tried: false, session: get().session + 1, running: false, run: null });
 }
 
 /** True when the open batch differs from what the dialog opened with. */
@@ -64,6 +86,9 @@ export function isBulkDirty(s: Pick<BulkCreateState, "input" | "opened"> = get()
 }
 
 export function closeBulkCreate(): void {
+  // Closing mid-run stops the batch between profiles: the profile
+  // being saved lands, the rest are never started.
+  cancelRequested = true;
   set({ open: false, session: get().session + 1 });
 }
 
@@ -122,13 +147,37 @@ export function bulkRightsProblem(input: BulkCreateInput = get().input): string 
   return input.newTags.length > 0 ? teamRefusal("create") : null;
 }
 
-/// The creation engine's door (Stage 4B): the dialog's confirm calls
-/// this. In Stage 4A there is no engine, and the dialog holds its
-/// confirm disabled with the reason in its footer (the kit's rule:
-/// never a grey button alone) — this is never reached, and nothing in
-/// 4A creates a profile through any other path either. Stage 4B
-/// replaces this body with the run; Stage 4C adds its progress and
-/// cancellation state here.
+/// The creation engine's door: the dialog's confirm calls this. The
+/// batch is judged first, by the same rules the dialog shows (4A):
+/// an invalid batch, or one a team refuses, never starts. A valid one
+/// runs through the engine (bulkEngine), one profile at a time; the
+/// run's account lands in the store for the dialog to show. A second
+/// press while one runs is ignored, as the form's save ignores it.
 export function submitBulkCreate(): void {
+  const s = get();
+  if (!s.open || s.running) return;
   set({ tried: true });
+  if (firstBulkProblem(bulkProblemsOf(s.input)) || bulkRightsProblem(s.input)) return;
+  cancelRequested = false;
+  const session = s.session;
+  const input = s.input;
+  set({ running: true, run: null });
+  void (async () => {
+    let outcome: BulkRunOutcome;
+    try {
+      outcome = await runBulkCreate(input, { shouldStop: () => cancelRequested });
+    } catch (e) {
+      // The engine accounts for every profile itself; this is only
+      // for a failure outside any one profile (none is expected) —
+      // the batch is then reported failed whole, never half-claimed.
+      outcome = {
+        results: plannedNames(input).map((name) => ({ name, ok: false, error: e })),
+        cancelled: false,
+      };
+    }
+    if (get().session !== session) { set({ running: false }); return; }
+    // The batch is written: nothing of it is left unsaved, so the
+    // dialog's unsaved-changes guard has nothing to ask about.
+    set({ running: false, run: outcome, opened: get().input });
+  })();
 }

@@ -13,20 +13,22 @@ import { ExtensionPicker } from "../../manage-profiles";
 import { FolderField } from "../../profile-form/ui/FolderField";
 import { TagsField } from "../../profile-form/ui/TagsField";
 import { ColorRow, NotesRow, ProxyRow } from "../../profile-form/ui/fields";
+import { explainError } from "../../../shared/lib/errors";
 import { firstBulkProblem, parseQuantity } from "../model/bulkCreate";
+import type { BulkRunOutcome } from "../model/bulkEngine";
 import {
   addBulkTagName, bulkProblemsOf, bulkRightsProblem, closeBulkCreate, isBulkDirty, patchBulkInput,
   plannedNames, submitBulkCreate, useBulkCreate,
 } from "../model/useBulkCreate";
 
-/// Bulk create (Stage 4A): the Profiles toolbar's second create door,
-/// one dialog holding one batch's values — the single profile form's
-/// own fields, in its own arrangement, writing nothing while it is
-/// open. Its structure and validation are this stage; the engine that
-/// runs a valid batch is Stage 4B, and until it lands the confirm
-/// stays disabled with the reason in the footer, as the kit requires
-/// (never a grey button alone). Mounted once in the app shell, like
-/// the profile form.
+/// Bulk create: the Profiles toolbar's second create door, one dialog
+/// holding one batch's values — the single profile form's own fields,
+/// in its own arrangement, writing nothing while it is open. Confirm
+/// runs the batch through the engine (Stage 4B), one profile at a
+/// time; while it runs the dialog shows the batch as confirmed, and
+/// when it lands, the run's account — what was created, and what was
+/// not, with the reason. Progress and a cancel control over the run
+/// are Stage 4C. Mounted once in the app shell, like the profile form.
 export function BulkCreateDialog() {
   const open = useBulkCreate((s) => s.open);
   const life = useDialogLife(open);
@@ -42,15 +44,23 @@ function BulkCreateDialogBody({ open }: { open: boolean }) {
   // Said under the field once it was left, or Create was pressed: never
   // while typing the first letter (the form name field's rule).
   const [left, setLeft] = useState({ prefix: false, quantity: false });
+  const running = useBulkCreate((s) => s.running);
+  const run = useBulkCreate((s) => s.run);
   const problems = bulkProblemsOf(input);
   const names = plannedNames(input);
   const quantity = parseQuantity(input.quantity);
   const refusal = bulkRightsProblem(input);
-  const dirty = isBulkDirty();
-  const note = firstBulkProblem(problems) ?? refusal ?? t("bulkCreate.notReady");
-  const confirmLabel = quantity !== null && quantity >= 1
-    ? t("bulkCreate.createCount", { n: quantity })
-    : t("bulkCreate.create");
+  // A batch already running, or already written, is not unsaved work:
+  // the unsaved-changes guard has nothing to ask about either way.
+  const dirty = running || run ? false : isBulkDirty();
+  const note = firstBulkProblem(problems) ?? refusal ?? undefined;
+  const confirmLabel = run
+    ? t("common.close")
+    : running
+      ? t("bulkCreate.creating")
+      : quantity !== null && quantity >= 1
+        ? t("bulkCreate.createCount", { n: quantity })
+        : t("bulkCreate.create");
 
   return (
     <DialogModal
@@ -62,13 +72,21 @@ function BulkCreateDialogBody({ open }: { open: boolean }) {
       // At most 85% of the window; the body scrolls, the footer stays.
       className="max-h-[calc(var(--viewport-h)*0.85)]!"
       dirty={dirty}
-      // Stage 4A: no engine yet (see the model's submitBulkCreate).
-      // Disabled, with the reason under it; Stage 4B enables it.
-      isDisabled
+      isLoading={running}
+      isDisabled={run ? false : running || !!note}
       confirmLabel={confirmLabel}
-      onConfirm={submitBulkCreate}
-      footerNote={note}
+      onConfirm={run ? closeBulkCreate : submitBulkCreate}
+      hideCancel={!!run}
+      footerNote={run ? undefined : note}
     >
+      {run ? (
+        <RunResults run={run} />
+      ) : running ? (
+        <div className="flex flex-col gap-4 py-4">
+          <NamesPreview names={names} />
+          <p className="m-0 text-secondary text-text-sub-600">{t("bulkCreate.creating")}</p>
+        </div>
+      ) : (
       <div className="flex flex-col gap-4 py-4">
         <TemplatePicker />
         <Input
@@ -98,15 +116,7 @@ function BulkCreateDialogBody({ open }: { open: boolean }) {
           />
           <p className="m-0 text-help text-text-sub-600">{t("bulkCreate.quantityHelp")}</p>
         </div>
-        {names.length > 0 && (
-          <div className="flex flex-col gap-0.5">
-            <h3 className="m-0 text-section-label text-text-soft-400">{t("bulkCreate.namesLabel")}</h3>
-            <p className="m-0 text-secondary text-text-sub-600">
-              {names.slice(0, 3).join(", ")}
-              {names.length > 3 ? `, ${t("bulkCreate.namesMore", { n: names.length - 3 })}` : ""}
-            </p>
-          </div>
-        )}
+        <NamesPreview names={names} />
         <FieldGroup label={t("inlineEditor.osLabel")}>
           {(labelId) => (
             <SegmentControl
@@ -145,7 +155,67 @@ function BulkCreateDialogBody({ open }: { open: boolean }) {
         </PropertySheet>
         <ExtensionPicker listOnly value={input.extensions} onChange={(extensions) => patchBulkInput({ extensions })} />
       </div>
+      )}
     </DialogModal>
+  );
+}
+
+/// The batch's names, as confirmed: the first few, and how many more.
+/// Shown over the form, and again while the batch runs — the run's
+/// input is fixed at confirm, so what is listed is what is created.
+function NamesPreview({ names }: { names: string[] }) {
+  const t = useT();
+  if (names.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-0.5">
+      <h3 className="m-0 text-section-label text-text-soft-400">{t("bulkCreate.namesLabel")}</h3>
+      <p className="m-0 text-secondary text-text-sub-600">
+        {names.slice(0, 3).join(", ")}
+        {names.length > 3 ? `, ${t("bulkCreate.namesMore", { n: names.length - 3 })}` : ""}
+      </p>
+    </div>
+  );
+}
+
+/// A finished run's account: how many profiles were created, and —
+/// named, with the reason — every one that was not. Nothing here
+/// claims a profile the engine did not save.
+function RunResults({ run }: { run: BulkRunOutcome }) {
+  const t = useT();
+  const created = run.results.filter((r) => r.ok).length;
+  const failed = run.results.filter((r) => !r.ok);
+  const total = run.results.length;
+  const summary = created === 0
+    ? t("bulkCreate.createdNone")
+    : created === total
+      ? total === 1
+        ? t("bulkCreate.createdOne")
+        : t("bulkCreate.createdMany", { n: total })
+      : t("bulkCreate.createdSome", { ok: created, total });
+  return (
+    <div className="flex flex-col gap-4 py-4">
+      <div className="flex flex-col gap-0.5">
+        <p className="m-0 text-secondary">{summary}</p>
+        {run.cancelled && (
+          <p className="m-0 text-secondary text-text-sub-600">{t("bulkCreate.runStopped")}</p>
+        )}
+      </div>
+      {failed.length > 0 && (
+        <div className="flex flex-col gap-0.5">
+          <h3 className="m-0 text-section-label text-text-soft-400">{t("bulkCreate.failedLabel")}</h3>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {failed.map((r) => (
+              <li key={r.name} className="text-secondary">
+                <span>{r.name}</span>
+                {explainError(r.error) ? (
+                  <span className="text-error-text">{` — ${explainError(r.error)}`}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 

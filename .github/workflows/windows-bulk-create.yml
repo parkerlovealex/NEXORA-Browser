@@ -26,9 +26,12 @@
 #   Phase B4 — quantity 100 into a folder made in the dialog
 #   ("BulkFolder"): "Created 100 profiles"; 100 files exist, every
 #   one filed under BulkFolder in its stored meta; the 100 stored
-#   configurations are pairwise distinct (flattened-config hashes),
-#   with more than one drawn user agent among them; Keeper's file
-#   is byte-identical and its override intact.
+#   configurations are pairwise distinct (flattened-config hashes)
+#   and drew at least ten distinct library presets between them
+#   (each file's _meta.gpu_preset_id) — the user-agent string is
+#   not the independence carrier, since the catalog materializes
+#   one UA per browser and OS; Keeper's file is byte-identical
+#   and its override intact.
 #
 #   Phase B5 — restart: all 114 profile files persist (Keeper +
 #   1 + 2 + 10 + 100), Keeper and a sampled BulkD file are
@@ -729,14 +732,23 @@ jobs:
           if ($notFiled.Count -ne 0) { Fail "$($notFiled.Count) of the 100 BulkD profiles are not filed under BulkFolder" }
           Note 'all 100 BulkD profiles filed under BulkFolder in their stored meta'
           $hashes = @{}
+          $presets = @{}
           $uas = @{}
           foreach ($p in $bulkD) {
             $hashes[(Config-Hash $p.Json)] = $true
+            $presets[$p.Json._meta.gpu_preset_id] = $true
             $uas[$p.Json.navigator.user_agent] = $true
           }
-          Note "BulkD distinct stored configurations: $($hashes.Count) of 100; distinct user agents: $($uas.Count)"
+          # Independence is carried by the drawn library preset
+          # (stored in each file's _meta.gpu_preset_id) and by the
+          # whole stored configuration: the user-agent string is
+          # neither — the catalog materializes one UA per browser
+          # and OS, and the library's own entries share a UA across
+          # GPUs, so a single UA across the batch is expected (the
+          # fourth rig run: 100 distinct configurations, 1 UA).
+          Note "BulkD distinct stored configurations: $($hashes.Count) of 100; distinct drawn presets: $($presets.Count); distinct user agents: $($uas.Count)"
           if ($hashes.Count -ne 100) { Fail "the 100 stored configurations are not pairwise distinct: $($hashes.Count) distinct" }
-          if ($uas.Count -lt 2) { Fail 'the 100 profiles share a single user agent: the draws were not independent' }
+          if ($presets.Count -lt 10) { Fail "the 100 profiles drew too few distinct library presets: $($presets.Count) — the draws were not independent" }
           if ((Get-ProfileHash 'Keeper') -ne $keeperHash) { Fail 'Keeper file changed during the bulk runs' }
           $keeperAfter = Get-Profile 'Keeper'
           if ($keeperAfter.navigator.user_agent -ne $OVERRIDE_UA) { Fail "Keeper's manual override did not survive the bulk runs" }

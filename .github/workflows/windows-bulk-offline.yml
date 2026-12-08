@@ -1264,7 +1264,7 @@ jobs:
           }
           if ($stopCtl) { Fail 'D3c: a Stop control is still offered on a finished batch' }
           Close-BulkDialog
-          if (@(Get-ProfilesByPrefix 'DoneD ').Count -ne 2) { Fail 'D3c: the finished batch’s 2 profiles are not on disk' }
+          if (@(Get-ProfilesByPrefix 'DoneD ').Count -ne 2) { Fail 'D3c: the 2 profiles of the finished batch are not on disk' }
           Note 'PHASE D3c COMPLETE: a completed batch remains completed — no stop offered, no stopped wording, both profiles on disk'
 
           # ================= Phase D4 (4D.4 + 4D.5): integrity, offline record, restart =================

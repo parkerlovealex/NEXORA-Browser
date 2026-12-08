@@ -1003,11 +1003,37 @@ jobs:
           Engine-TypeIntoLastEdit $markerUrl
           Engine-ClickByName 'Add' 60 | Out-Null
           Start-Sleep 3
-          Close-EngineGraceful 'S5B Custom'
+          # Diagnose where the engine actually persists the startup
+          # configuration before assuming the file: run 14 set the
+          # radio and added the URL in the UI, yet Default\Preferences
+          # held no session values after the close. Search the whole
+          # profile directory, engine still running and again after
+          # the graceful close.
+          $uddS4 = Get-Udd 'S5B Custom'
+          foreach ($when in @('engine-running', 'after-close')) {
+            if ($when -eq 'after-close') { Close-EngineGraceful 'S5B Custom' }
+            $hits = @()
+            Get-ChildItem -Recurse $uddS4 -File -ErrorAction SilentlyContinue | ForEach-Object {
+              try {
+                if ($_.Length -lt 20MB -and (Select-String -Path $_.FullName -Pattern 's5b-marker' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)) { $hits += $_.FullName.Substring($uddS4.Length) }
+              } catch {}
+            }
+            Note "S4 ($when): files under the profile mentioning the marker URL: $($hits -join ' | ')"
+            foreach ($pf in @('Default\Preferences', 'Default\Secure Preferences', 'Preferences', 'Secure Preferences')) {
+              $pp = Join-Path $uddS4 $pf
+              if (Test-Path $pp) {
+                try {
+                  $pj = Get-Content $pp -Raw | ConvertFrom-Json
+                  $m = $null; $u = @()
+                  if ($pj.session) { $m = $pj.session.restore_on_startup; if ($pj.session.startup_urls) { $u = @($pj.session.startup_urls) } }
+                  Note "S4 ($when): $pf -> restore_on_startup=$m urls=$($u -join ',')"
+                } catch { Note "S4 ($when): $pf present but unparseable" }
+              }
+            }
+          }
           # Verify the configuration actually persisted the way the
           # launcher will read it — the same Preferences file, the
           # same keys — before spending a relaunch on it.
-          $uddS4 = Get-Udd 'S5B Custom'
           $prefsS4 = Get-Content (Join-Path $uddS4 'Default\Preferences') -Raw | ConvertFrom-Json
           $modeS4 = $null; $urlsS4 = @()
           if ($prefsS4.session) {

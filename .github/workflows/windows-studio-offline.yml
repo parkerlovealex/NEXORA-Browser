@@ -1000,8 +1000,6 @@ jobs:
           if (-not $t) { Fail 'sequence-6 Studio does not show the grouped device index (off4)' }
           Generate-WindowsChrome 'off4-seq6'
           Select-Platform 'Windows' 'Android'
-          $t = Wait-TextLike 'Generate with a device' 60
-          if (-not $t) { Dump-Tree 'uia-android-open-fail.txt'; Fail 'Android device section did not render (off4)' }
           Click-FirstByName 'Select' 60 'android-chrome-row'
           Click-ButtonByName 'Generate' 60
           $t = Wait-TextLike 'Android 10; K' 120
@@ -1009,6 +1007,8 @@ jobs:
           $t = Wait-TextLike 'Chrome/158\.0\.0\.0 Mobile Safari' 30
           if (-not $t) { Fail 'Android Layer 1 result lacks the recorded Chrome token (off4)' }
           Note 'Android Layer 1 generated offline on sequence 6 (device-less fixture form)'
+          $t = Wait-TextLike 'Generate with a device' 60
+          if (-not $t) { Dump-Tree 'uia-android-open-fail.txt'; Fail 'Android device section did not render (off4)' }
           Click-ByName 'Generate with a device' 60
           $t = Wait-TextLike 'SM-S921B' 120
           if (-not $t) { Dump-Tree 'uia-android-l2-fail.txt'; Save-Shot 'fail-android-l2.png'; Fail 'Android Layer 2 result not found (off4)' }

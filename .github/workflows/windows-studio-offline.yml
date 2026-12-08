@@ -325,6 +325,27 @@ jobs:
             Note "clicked: $name"
             Start-Sleep 2
           }
+          function Click-ButtonByName($name, $timeoutSec) {
+            # Prefer the Button-typed element with this name: several labels
+            # exist twice in the app (a card title as Text and the action as
+            # Button - the Studio's Generate is one).
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $els = Find-ByName $root $name
+                foreach ($el in $els) {
+                  try {
+                    if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                      if (Invoke-Element $el) { Note "clicked (button): $name"; Start-Sleep 2; return $true }
+                    }
+                  } catch {}
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree "uia-missing-button-$($name -replace '[^A-Za-z0-9]','_').txt"
+            Fail "button not found: $name"
+          }
           function Click-FirstByName($name, $timeoutSec, $label) {
             for ($i = 0; $i -lt $timeoutSec; $i++) {
               $root = Get-Root
@@ -729,15 +750,30 @@ jobs:
           # ---------- Studio generation helpers ----------
           $WIN_CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36'
           function Generate-WindowsChrome($label) {
-            Click-ByName 'Generate' 60
+            $root = Get-Root
+            $hasGenButton = $false
+            if ($root) {
+              foreach ($el in (Find-ByName $root 'Generate')) {
+                try { if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { $hasGenButton = $true } } catch {}
+              }
+            }
+            if (-not $hasGenButton) {
+              # No entry selected yet on this platform: the version fields
+              # and the Generate button render only after a selection.
+              Click-FirstByName 'Select' 60 "$label-first-entry"
+            }
+            Click-ButtonByName 'Generate' 60
             $t = Wait-TextLike ([regex]::Escape($WIN_CHROME_UA)) 120
             if (-not $t) { Dump-Tree "uia-gen-fail-$($label -replace '[^A-Za-z0-9]','_').txt"; Save-Shot "fail-gen-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "generated Windows Chrome UA not found ($label)" }
             Note "generated UA matches the corpus vector ($label)"
           }
           function Select-Platform($currentLabel, $targetLabel) {
-            # The kit select shows the current platform as its value; click it,
-            # then click the target option in the opened list.
-            Click-ByName $currentLabel 60
+            # The platform control is a ComboBox named 'Platform' whose
+            # value shows as a child text; open it, then click the target
+            # option in the opened list.
+            $combo = Wait-Element 'Platform' 30
+            if ($combo) { Invoke-Element $combo | Out-Null; Start-Sleep 2 }
+            else { Click-ByName $currentLabel 60 }
             Click-ByName $targetLabel 60
             Note "platform selected: $targetLabel"
           }
@@ -921,7 +957,7 @@ jobs:
           $t = Wait-TextLike 'Generate with a device' 60
           if (-not $t) { Dump-Tree 'uia-android-open-fail.txt'; Fail 'Android device section did not render (off4)' }
           Click-FirstByName 'Select' 60 'android-chrome-row'
-          Click-ByName 'Generate' 60
+          Click-ButtonByName 'Generate' 60
           $t = Wait-TextLike 'Android 10; K' 120
           if (-not $t) { Dump-Tree 'uia-android-l1-fail.txt'; Save-Shot 'fail-android-l1.png'; Fail 'Android Layer 1 result not found (off4)' }
           $t = Wait-TextLike 'Chrome/158\.0\.0\.0 Mobile Safari' 30

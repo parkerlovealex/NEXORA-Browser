@@ -786,19 +786,29 @@ jobs:
             return ''
           }
           function Select-Platform($currentLabel, $targetLabel) {
-            # The platform control is the kit's custom select (a UIA
-            # ComboBox with ExpandCollapse); open it, click the option,
-            # and verify against the value the control actually shows.
-            for ($try = 0; $try -lt 2; $try++) {
-              $combo = Wait-Element 'Platform' 30
-              if (-not $combo) { Fail 'platform select not found' }
-              Invoke-Element $combo | Out-Null
-              Start-Sleep 2
-              if (Click-ByName $targetLabel 20) {
+            # The platform control is a native select: its dropdown is a
+            # separate top-level popup window outside the app-root UIA
+            # tree, so option clicking cannot reach it. A focused native
+            # select, however, changes its selection with the arrow keys
+            # and fires its change event - drive it that way, verifying
+            # every step against the value the control actually shows.
+            $combo = Wait-Element 'Platform' 30
+            if (-not $combo) { Fail 'platform select not found' }
+            try { $combo.SetFocus() } catch {}
+            Start-Sleep 1
+            $value = Combo-Value
+            Note "platform select focused (HasKeyboardFocus=$($combo.Current.HasKeyboardFocus)); current value: '$value'"
+            if ($value -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
+            foreach ($dir in @('{DOWN}', '{UP}')) {
+              $last = $value
+              for ($i = 0; $i -lt 8; $i++) {
+                [System.Windows.Forms.SendKeys]::SendWait($dir)
                 Start-Sleep 1
-                if ((Combo-Value) -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
+                $value = Combo-Value
+                if ($value -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
+                if ($value -eq $last) { break }
+                $last = $value
               }
-              Note "platform switch attempt $($try + 1) did not land (value: '$(Combo-Value)')"
             }
             Fail "platform select did not switch to '$targetLabel' (value: '$(Combo-Value)')"
           }

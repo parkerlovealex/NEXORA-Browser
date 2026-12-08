@@ -728,7 +728,7 @@ jobs:
           function Assert-AccountIdentity($acc, $plannedCount, $label) {
             $sum = $acc.Created + $acc.Partly.Count + $acc.Failed.Count + $acc.NotAttempted
             Note "$label account: planned=$plannedCount created=$($acc.Created) partly=$($acc.Partly.Count) failed=$($acc.Failed.Count) notAttempted=$($acc.NotAttempted) stopped=$($acc.Stopped)"
-            if ($sum -ne $plannedCount) { Fail "$label: the account does not sum: $sum != $plannedCount (Planned = Created + Partly + Failed + NotAttempted)" }
+            if ($sum -ne $plannedCount) { Fail "${label}: the account does not sum: $sum != $plannedCount (Planned = Created + Partly + Failed + NotAttempted)" }
           }
           function Plan-Names($prefix, $qty) {
             return @(1..$qty | ForEach-Object { "$prefix $_" })

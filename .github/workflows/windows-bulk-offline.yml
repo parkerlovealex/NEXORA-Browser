@@ -766,40 +766,24 @@ jobs:
             Start-Sleep 2
           }
           function Set-DialogNotes($text) {
-            # The dialog's Notes row: its label sits below the
-            # Quantity field in the dialog (a list column header of
-            # the same name, if any, does not). Find that label, then
-            # the Edit nearest below it, as Set-FieldByLabel does.
+            # The sheet's rows are horizontal (label left, control
+            # right on the same line), and the Notes control itself
+            # is an Edit named 'Notes' (run 48055056143's tree dump,
+            # line 44). Take the LAST such Edit in tree order — the
+            # dialog is portalled after the page — and type into it.
             $root = Get-Root
             if (-not $root) { Fail 'no app window for the notes edit' }
-            $qty = $null
-            foreach ($el in (All-Elements $root)) { try { if ($el.Current.Name -eq 'Quantity') { $qty = $el; break } } catch {} }
-            if (-not $qty) { Fail 'Quantity label not found (notes scoping)' }
-            $qtyRect = $qty.Current.BoundingRectangle
-            # The dialog is portalled last in the tree, so its own
-            # Notes label is the LAST matching label below Quantity;
-            # same-named page elements enumerate earlier.
-            $labelEl = $null
+            $best = $null
             foreach ($el in (All-Elements $root)) {
               try {
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
                 if ($el.Current.Name -ne 'Notes') { continue }
                 $r = $el.Current.BoundingRectangle
-                if ($r.Y -gt $qtyRect.Y) { $labelEl = $el }
-              } catch {}
-            }
-            if (-not $labelEl) { Dump-Tree 'uia-notes-label-fail.txt'; Fail 'dialog Notes label not found' }
-            $lr = $labelEl.Current.BoundingRectangle
-            $best = $null; $bestDy = [double]::MaxValue
-            foreach ($el in (All-Elements $root)) {
-              try {
-                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit -and $el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Document) { continue }
-                $r = $el.Current.BoundingRectangle
                 if ($r.Width -le 0) { continue }
-                $dy = $r.Y - ($lr.Y + $lr.Height)
-                if ($dy -ge -4 -and $dy -lt 400 -and $dy -lt $bestDy -and [Math]::Abs($r.X - $lr.X) -lt 500) { $best = $el; $bestDy = $dy }
+                $best = $el
               } catch {}
             }
-            if (-not $best) { Dump-Tree 'uia-notes-edit-fail.txt'; Save-Shot 'fail-notes-edit.png'; Fail 'no edit control found below the dialog Notes label' }
+            if (-not $best) { Dump-Tree 'uia-notes-edit-fail.txt'; Save-Shot 'fail-notes-edit.png'; Fail 'no Notes edit control found in the dialog' }
             $r = $best.Current.BoundingRectangle
             [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
             Start-Sleep -Milliseconds 300

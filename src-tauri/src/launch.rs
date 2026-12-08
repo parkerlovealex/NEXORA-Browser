@@ -2055,7 +2055,7 @@ mod tests {
     fn startup_urls_keep_their_own_startup() {
         let page = Path::new("/apps/startpage/index.html");
         let with_urls = |body: &str| {
-            let dir = std::env::temp_dir().join(format!("nexora-launch-urls-{}-{body.len()}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("nexora-launch-urls-{}-{}", std::process::id(), body.len()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("Default")).unwrap();
             std::fs::write(dir.join("Default").join("Preferences"), body).unwrap();

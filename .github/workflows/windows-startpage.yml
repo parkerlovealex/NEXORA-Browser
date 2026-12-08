@@ -493,6 +493,24 @@ jobs:
             }
             return $out
           }
+          function Get-TabTitlesStable {
+            # UIA's view of the tab strip flickers while titles settle:
+            # repeated samples occasionally miss a tab that is really
+            # there (rig runs 5-6: the marker tab came and went between
+            # samples three seconds apart). The fullest sample of a
+            # short series is the true strip; two equal fullest samples
+            # in a row end the series early.
+            $best = @()
+            $prev = $null
+            for ($i = 0; $i -lt 8; $i++) {
+              $t = @(Get-TabTitles | Sort-Object)
+              if ($t.Count -gt $best.Count) { $best = $t }
+              if ($null -ne $prev -and ($t -join "`n") -eq ($prev -join "`n") -and $t.Count -eq $best.Count -and $t.Count -gt 0) { break }
+              $prev = $t
+              Start-Sleep 2
+            }
+            return $best
+          }
           function Engine-ClickByName($name, $timeoutSec) {
             for ($i = 0; $i -lt $timeoutSec; $i++) {
               $root = Get-EngineRoot
@@ -869,15 +887,16 @@ jobs:
           # with restore_on_startup=1 the restored session must be
           # THIS session, untouched — the same tabs, no tab added,
           # and (the command-line record) no start page passed.
-          $tabsBefore = @(Get-TabTitles | Sort-Object)
+          $tabsBefore = @(Get-TabTitlesStable)
           Note "S3 session tabs before close: $($tabsBefore -join ' | ')"
           if ($tabsBefore.Count -eq 0) { Fail 'S3: no tabs recorded before the graceful close' }
+          if (-not ($tabsBefore -contains 'S5B RESTORE MARKER')) { Fail 'S3: the marker tab is missing from the session being closed' }
           Close-EngineGraceful 'S5B Fresh'
           Set-StartupPrefs 'S5B Fresh' 1 $null
           Launch-ProfileUi 'S5B Fresh'
           if ($script:cmdCarrying -ne 0) { Fail "S3: the restore launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5B RESTORE MARKER' 120 's3-restored' | Out-Null
-          $tabsAfter = @(Get-TabTitles | Sort-Object)
+          $tabsAfter = @(Get-TabTitlesStable)
           Note "S3 session tabs after restore: $($tabsAfter -join ' | ')"
           if (($tabsBefore -join "`n") -ne ($tabsAfter -join "`n")) { Fail 'S3: the restored session differs from the session that was closed' }
           if (-not (Activate-Engine)) { Fail 'could not activate the engine window (S3 restored)' }

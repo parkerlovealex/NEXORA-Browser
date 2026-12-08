@@ -776,12 +776,15 @@ jobs:
             foreach ($el in (All-Elements $root)) { try { if ($el.Current.Name -eq 'Quantity') { $qty = $el; break } } catch {} }
             if (-not $qty) { Fail 'Quantity label not found (notes scoping)' }
             $qtyRect = $qty.Current.BoundingRectangle
+            # The dialog is portalled last in the tree, so its own
+            # Notes label is the LAST matching label below Quantity;
+            # same-named page elements enumerate earlier.
             $labelEl = $null
             foreach ($el in (All-Elements $root)) {
               try {
                 if ($el.Current.Name -ne 'Notes') { continue }
                 $r = $el.Current.BoundingRectangle
-                if ($r.Y -gt $qtyRect.Y) { $labelEl = $el; break }
+                if ($r.Y -gt $qtyRect.Y) { $labelEl = $el }
               } catch {}
             }
             if (-not $labelEl) { Dump-Tree 'uia-notes-label-fail.txt'; Fail 'dialog Notes label not found' }
@@ -789,14 +792,14 @@ jobs:
             $best = $null; $bestDy = [double]::MaxValue
             foreach ($el in (All-Elements $root)) {
               try {
-                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit -and $el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Document) { continue }
                 $r = $el.Current.BoundingRectangle
                 if ($r.Width -le 0) { continue }
                 $dy = $r.Y - ($lr.Y + $lr.Height)
-                if ($dy -ge -4 -and $dy -lt $bestDy -and [Math]::Abs($r.X - $lr.X) -lt 400) { $best = $el; $bestDy = $dy }
+                if ($dy -ge -4 -and $dy -lt 400 -and $dy -lt $bestDy -and [Math]::Abs($r.X - $lr.X) -lt 500) { $best = $el; $bestDy = $dy }
               } catch {}
             }
-            if (-not $best) { Fail 'no edit control found below the dialog Notes label' }
+            if (-not $best) { Dump-Tree 'uia-notes-edit-fail.txt'; Save-Shot 'fail-notes-edit.png'; Fail 'no edit control found below the dialog Notes label' }
             $r = $best.Current.BoundingRectangle
             [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
             Start-Sleep -Milliseconds 300

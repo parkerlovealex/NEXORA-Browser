@@ -990,8 +990,16 @@ fn operator_supplies_url(extra: &[String]) -> bool {
 
 /// A path as a file:// URL, percent-encoding what a URL cannot carry, so
 /// an install path with spaces or non-ASCII characters still opens.
+/// Extended-length Windows paths — `\\?\C:\…`, which is what the
+/// resource dir resolution hands back — are not URLs: the prefix is
+/// dropped first (the `\\?\UNC\` form keeps its server share).
 fn file_url(path: &Path) -> String {
-    let raw = path.display().to_string().replace('\\', "/");
+    let raw = path.display().to_string();
+    let raw = match raw.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => raw.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(raw),
+    };
+    let raw = raw.replace('\\', "/");
     let mut out = String::from("file://");
     if !raw.starts_with('/') {
         out.push('/');
@@ -2026,6 +2034,23 @@ mod tests {
         let mut want = argv(&p, &UI, &settings());
         want.push("file:///apps/NEXORA%20Browser/startpage/index.html".to_string());
         assert_eq!(with, want);
+    }
+
+    /// Stage 5B: an extended-length Windows path from the resource dir
+    /// (`\\?\C:\…`) becomes a plain file:// URL — the prefix is not a URL
+    /// and its `?` must not survive into one. (The rig's first run proved
+    /// the need: the verbatim prefix reached the engine encoded as %3F
+    /// and the page never loaded.)
+    #[test]
+    fn an_extended_length_windows_path_becomes_a_plain_file_url() {
+        let p = input(json!({ "_meta": { "id": "p1", "rev": 1 }, "name": "Plain" }), None);
+        let page = Path::new(r"\\?\C:\Users\test\AppData\Local\NEXORA Browser\startpage\index.html");
+        let args = argv_on_sp(false, &p, &UI, &settings(), Some(page));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("file:///C:/Users/test/AppData/Local/NEXORA%20Browser/startpage/index.html"),
+            "{args:?}"
+        );
     }
 
     /// Stage 5B: a profile set to restore its last session keeps exactly

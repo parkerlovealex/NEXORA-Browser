@@ -307,6 +307,7 @@ jobs:
             try {
               if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
             } catch { <# legacy pattern type unavailable under pwsh 7 here; coordinate fallback below covers those controls #> }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return $true }
             $r = $el.Current.BoundingRectangle
             if ($r.Width -gt 0 -and $r.Height -gt 0) {
               $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
@@ -767,36 +768,39 @@ jobs:
             if (-not $t) { Dump-Tree "uia-gen-fail-$($label -replace '[^A-Za-z0-9]','_').txt"; Save-Shot "fail-gen-$($label -replace '[^A-Za-z0-9]','_').png"; Fail "generated Windows Chrome UA not found ($label)" }
             Note "generated UA matches the corpus vector ($label)"
           }
-          function Combo-Value($combo) {
-            $texts = $combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))
-            foreach ($t in $texts) { if ($t.Current.Name) { return $t.Current.Name } }
+          function Combo-Value {
+            # The platform control's current value renders as the Text
+            # element immediately after the ComboBox in document order.
+            $root = Get-Root
+            if (-not $root) { return '' }
+            $els = Get-AllElements $root
+            for ($i = 0; $i -lt $els.Count; $i++) {
+              try {
+                if ($els[$i].Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox -and $els[$i].Current.Name -eq 'Platform') {
+                  for ($j = $i + 1; $j -lt [Math]::Min($i + 4, $els.Count); $j++) {
+                    if ($els[$j].Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and $els[$j].Current.Name) { return $els[$j].Current.Name }
+                  }
+                }
+              } catch {}
+            }
             return ''
           }
           function Select-Platform($currentLabel, $targetLabel) {
-            # The platform control is a native select (UIA ComboBox): its
-            # dropdown window is a separate top-level window the app-root
-            # search cannot see, so drive it by keyboard instead - focus,
-            # type-ahead, then arrow-stepping verified against the value
-            # the control actually shows.
-            $combo = Wait-Element 'Platform' 30
-            if (-not $combo) { Fail 'platform select not found' }
-            try { $combo.SetFocus() } catch {}
-            Start-Sleep 1
-            [System.Windows.Forms.SendKeys]::SendWait($targetLabel.Substring(0, 1).ToLower())
-            Start-Sleep 1
-            $value = Combo-Value $combo
-            if ($value -ne $targetLabel) {
-              $dir = '{DOWN}'; $last = $value; $stuck = 0
-              for ($i = 0; $i -lt 14 -and $value -ne $targetLabel; $i++) {
-                [System.Windows.Forms.SendKeys]::SendWait($dir)
+            # The platform control is the kit's custom select (a UIA
+            # ComboBox with ExpandCollapse); open it, click the option,
+            # and verify against the value the control actually shows.
+            for ($try = 0; $try -lt 2; $try++) {
+              $combo = Wait-Element 'Platform' 30
+              if (-not $combo) { Fail 'platform select not found' }
+              Invoke-Element $combo | Out-Null
+              Start-Sleep 2
+              if (Click-ByName $targetLabel 20) {
                 Start-Sleep 1
-                $value = Combo-Value $combo
-                if ($value -eq $last) { $stuck++; if ($stuck -ge 2) { $dir = '{UP}'; $stuck = 0 } } else { $stuck = 0 }
-                $last = $value
+                if ((Combo-Value) -eq $targetLabel) { Note "platform selected: $targetLabel"; return }
               }
+              Note "platform switch attempt $($try + 1) did not land (value: '$(Combo-Value)')"
             }
-            if ($value -ne $targetLabel) { Fail "platform select stuck at '$value', wanted '$targetLabel'" }
-            Note "platform selected: $targetLabel"
+            Fail "platform select did not switch to '$targetLabel' (value: '$(Combo-Value)')"
           }
 
           # ---------- install ----------

@@ -702,6 +702,20 @@ jobs:
             Type-Text $name
             Click-ByName 'Create profile' 60
             $f = Wait-ProfileFile $name 90
+            if (-not $f) {
+              # One retry of the submit: profile creation occasionally
+              # stalls on a loaded runner (run 13 lost the sixth
+              # profile this way, three minutes after the click, with
+              # the form still open). If the form is still up, submit
+              # it once more; if it closed without storing, that is a
+              # real failure and stays one.
+              $again = Wait-Element 'Create profile' 10
+              if ($again) {
+                Note "creation of '$name' stalled with the form open — submitting once more"
+                Click-ByName 'Create profile' 60
+                $f = Wait-ProfileFile $name 90
+              }
+            }
             if (-not $f) { Dump-Tree (Get-Root) 'uia-created-fail.txt'; Save-Shot 'fail-created.png'; Fail "profile was not stored after creation: $name" }
             Note "profile created and stored: $name"
             Start-Sleep 2

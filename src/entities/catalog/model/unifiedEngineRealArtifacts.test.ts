@@ -11,7 +11,7 @@ import {
   type GroupedIndexAttestation,
 } from "./catalogLoader.ts";
 import { catalogRead, type CatalogRead } from "./catalogRead.ts";
-import { generateUnifiedUa, resolveUnifiedTemplate } from "./unifiedEngine.ts";
+import { generateUnifiedUa, resolveUnifiedTemplate, templateNeedsEngineVersion } from "./unifiedEngine.ts";
 import { generateBrowserUa } from "../../profile/lib/uaGenerator.ts";
 import { catalogEngineVersion } from "../../profile/lib/catalogEngine.ts";
 import { desktopCatalogOptions, regenerateSelection } from "../../profile/lib/catalogPicker.ts";
@@ -392,3 +392,37 @@ realTest("sequence 6: a missing Android build fails closed on the unified snapsh
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.error, /no build/);
 });
+
+/* ------- templateNeedsEngineVersion (v2.3.0 Stage 3B, ruling G1) -------
+ * The helper was module-private until Stage 3B exported it for the
+ * User-Agent Studio's engine-version field. Its decisions are
+ * pinned here against BOTH published snapshots: exactly the five
+ * independent-coupling templates require an engine version, on
+ * sequence 5 and sequence 6 alike. */
+
+const ENGINE_VERSION_TEMPLATES = [
+  "tpl.macos.opera",
+  "tpl.macos.yandex",
+  "tpl.windows.edge",
+  "tpl.windows.opera",
+  "tpl.windows.yandex",
+];
+
+for (const releaseId of [SEQ5, SEQ6]) {
+  realTest(`${releaseId === SEQ5 ? "sequence 5" : "sequence 6"}: templateNeedsEngineVersion decisions (G1)`, async () => {
+    const read = catalogRead(await loadRealSnapshot(releaseId));
+    const templates = (read.unifiedTemplates() ?? []).filter((t: any) => t.scope_status === "active");
+    assert.equal(templates.length, 15, `${releaseId}: 15 verified templates`);
+    for (const template of templates) {
+      assert.equal(
+        templateNeedsEngineVersion(read, template),
+        ENGINE_VERSION_TEMPLATES.includes(template.id),
+        `${releaseId}/${template.id}: engine-version requirement`,
+      );
+    }
+    // A candidate id names no unified template record, so there is
+    // nothing to judge: the helper is a template-record question,
+    // and the Studio asks it only for verified entries.
+    assert.equal(read.unifiedTemplate("cand.android.edge"), null);
+  });
+}

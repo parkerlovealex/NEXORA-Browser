@@ -324,8 +324,11 @@ export function renderUnifiedSegmentVersion(
  *  input: a token segment bound directly to the engine version, or
  *  a member of a shared version group whose declared source is the
  *  engine version. Judged only from the template's own token
- *  sequence and its version mapping's declared bindings. */
-function templateNeedsEngineVersion(read: CatalogRead, template: any): boolean {
+ *  sequence and its version mapping's declared bindings. Exported
+ *  (v2.3.0 Stage 3B, ruling G1) so the User-Agent Studio can show
+ *  or hide its engine-version field from the same fact the engine
+ *  itself judges by — never a duplicate derivation. */
+export function templateNeedsEngineVersion(read: CatalogRead, template: any): boolean {
   const mapping = read.versionMapping(template.id);
   const groups = new Map<string, any>(
     (Array.isArray(mapping?.version_groups) ? mapping.version_groups : [])

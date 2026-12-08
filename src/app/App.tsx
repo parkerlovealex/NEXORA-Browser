@@ -63,6 +63,7 @@ import "./wireStores";
 const loadProxies = () => import("../pages/proxies");
 const loadNodeMaven = () => import("../pages/nodemaven");
 const loadFingerprints = () => import("../pages/fingerprints");
+const loadUserAgent = () => import("../pages/user-agent");
 const loadExtensions = () => import("../pages/extensions");
 const loadBookmarks = () => import("../pages/bookmarks");
 const loadTrash = () => import("../pages/trash");
@@ -73,6 +74,7 @@ const loadTeam = () => import("../pages/team");
 const ProxiesPage = lazy(() => loadProxies().then((m) => ({ default: m.ProxiesPage })));
 const NodeMavenPage = lazy(() => loadNodeMaven().then((m) => ({ default: m.default })));
 const FingerprintsPage = lazy(() => loadFingerprints().then((m) => ({ default: m.FingerprintsPage })));
+const UserAgentPage = lazy(() => loadUserAgent().then((m) => ({ default: m.default })));
 const ExtensionsPage = lazy(() => loadExtensions().then((m) => ({ default: m.ExtensionsPage })));
 const BookmarksPage = lazy(() => loadBookmarks().then((m) => ({ default: m.BookmarksPage })));
 const TrashPage = lazy(() => loadTrash().then((m) => ({ default: m.TrashPage })));
@@ -84,6 +86,7 @@ const WARM: Partial<Record<string, () => Promise<unknown>>> = {
   proxies: loadProxies,
   nodemaven: loadNodeMaven,
   fingerprints: loadFingerprints,
+  "user-agent": loadUserAgent,
   extensions: loadExtensions,
   bookmarks: loadBookmarks,
   trash: loadTrash,
@@ -94,7 +97,7 @@ const WARM: Partial<Record<string, () => Promise<unknown>>> = {
   space: loadTeam,
 };
 /** The order the idle preload fetches them in: the pages most sessions open first. */
-const PRELOAD = [loadProxies, loadFingerprints, loadExtensions, loadBookmarks, loadNodeMaven, loadTrash, loadSettings, loadAutomation];
+const PRELOAD = [loadProxies, loadFingerprints, loadUserAgent, loadExtensions, loadBookmarks, loadNodeMaven, loadTrash, loadSettings, loadAutomation];
 
 /** What each lazy page shows while its code loads: its own header (so its
  *  title and heading are there from the first frame) over its own loading
@@ -103,6 +106,7 @@ const LOADING: Partial<Record<Section, { title: (t: ReturnType<typeof useT>) => 
   proxies: { title: (t) => t("proxies.title"), look: "rows" },
   nodemaven: { title: () => "NodeMaven", look: "rows" },
   fingerprints: { title: (t) => t("fingerprints.title"), look: "cards" },
+  "user-agent": { title: (t) => t("sidebar.navUserAgent"), look: "form" },
   extensions: { title: (t) => t("extensions.title"), look: "cards" },
   bookmarks: { title: (t) => t("bookmarks.heading"), look: "rows" },
   trash: { title: (t) => t("trash.title"), look: "rows" },
@@ -335,6 +339,7 @@ function Shell() {
         {section === "proxies" && <LazyPage section="proxies"><ProxiesPage /></LazyPage>}
         {section === "nodemaven" && <LazyPage section="nodemaven"><NodeMavenPage /></LazyPage>}
         {section === "fingerprints" && <LazyPage section="fingerprints"><FingerprintsPage /></LazyPage>}
+        {section === "user-agent" && <LazyPage section="user-agent"><UserAgentPage /></LazyPage>}
         {section === "extensions" && <LazyPage section="extensions"><ExtensionsPage /></LazyPage>}
         {section === "bookmarks" && <LazyPage section="bookmarks"><BookmarksPage /></LazyPage>}
         {section === "automation" && <LazyPage section="automation"><AutomationPage /></LazyPage>}

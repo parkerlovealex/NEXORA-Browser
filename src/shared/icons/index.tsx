@@ -90,6 +90,7 @@ import {
   Loading03Icon,
   SidebarRight01Icon,
   IdIcon,
+  IdentityCardIcon,
   MagicWand01Icon,
   HelpCircleIcon as HugeHelpCircleIcon,
   MinusSignIcon,
@@ -136,6 +137,7 @@ export const NavBrowsersIcon = make(BrowserIcon);
 export const NavProxiesIcon = make(Route01Icon);
 export const NavShopIcon = make(ShoppingCart01Icon);
 export const NavFingerprintsIcon = make(FingerPrintIcon);
+export const NavUserAgentIcon = make(IdentityCardIcon);
 export const NavSettingsIcon = make(Settings01Icon);
 export const DocsIcon = make(BookOpen01Icon);
 export const NavPatchLogIcon = make(SparklesIcon);

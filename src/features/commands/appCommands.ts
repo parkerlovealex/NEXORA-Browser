@@ -1,7 +1,7 @@
 import { t } from "../../shared/i18n";
 import {
   ComputerIcon, FolderAddIconApp, HelpCircleIcon, KeyboardIcon, MoonIcon, NavAutomationIcon, NavBookmarksIcon, NavBrowsersIcon,
-  NavExtensionsIcon, NavFingerprintsIcon, NavPatchLogIcon, NavSettingsIcon, NavShopIcon, NavTrashIcon,
+  NavExtensionsIcon, NavFingerprintsIcon, NavPatchLogIcon, NavSettingsIcon, NavShopIcon, NavTrashIcon, NavUserAgentIcon,
   RouteIcon, SpaceTeamIcon, StopIcon, SunIcon, AddIcon, SyncedIcon,
 } from "../../shared/icons";
 import type { Section } from "../../shared/types";
@@ -193,6 +193,7 @@ export const APP_COMMANDS: readonly Command[] = [
   },
   { ...APP, id: "nav.proxies", group: "navigate", icon: RouteIcon, label: () => t("sidebar.navProxies"), keys: ["G P"], keyWhere: "app", singleKey: true, surfaces: ["palette", "sheet"], run: go("proxies") },
   { ...APP, id: "nav.fingerprints", group: "navigate", icon: NavFingerprintsIcon, label: () => t("sidebar.navFingerprints"), keys: ["G F"], keyWhere: "app", singleKey: true, surfaces: ["palette", "sheet"], run: go("fingerprints") },
+  { ...APP, id: "nav.user-agent", group: "navigate", icon: NavUserAgentIcon, label: () => t("sidebar.navUserAgent"), keywords: () => ["user agent", "ua", "user-agent"], surfaces: ["palette"], run: go("user-agent") },
   { ...APP, id: "nav.extensions", group: "navigate", icon: NavExtensionsIcon, label: () => t("sidebar.navExtensions"), surfaces: ["palette"], run: go("extensions") },
   { ...APP, id: "nav.bookmarks", group: "navigate", icon: NavBookmarksIcon, label: () => t("sidebar.navBookmarks"), surfaces: ["palette"], run: go("bookmarks") },
   // The pages' names before F5 made titles equal the nav labels still find them.

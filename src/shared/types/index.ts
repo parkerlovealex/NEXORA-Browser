@@ -3,6 +3,7 @@ export const SECTIONS = [
   "proxies",
   "nodemaven",
   "fingerprints",
+  "user-agent",
   "extensions",
   "bookmarks",
   "automation",

@@ -10,6 +10,7 @@ import {
   NavBrowsersIcon,
   NavExtensionsIcon,
   NavFingerprintsIcon,
+  NavUserAgentIcon,
   NavSettingsIcon,
   NavShopIcon,
   NavTrashIcon,
@@ -1052,6 +1053,7 @@ export function Sidebar() {
           <AllProfilesItem compact={compact} />
           <PageItem id="proxies" label={t("sidebar.navProxies")} icon={<RouteIcon className="size-3.5" />} compact={compact} />
           <PageItem id="fingerprints" label={t("sidebar.navFingerprints")} icon={<NavFingerprintsIcon className="size-3.5" />} compact={compact} />
+          <PageItem id="user-agent" label={t("sidebar.navUserAgent")} icon={<NavUserAgentIcon className="size-3.5" />} compact={compact} />
           <ExtensionsItem compact={compact} />
           <PageItem id="bookmarks" label={t("sidebar.navBookmarks")} icon={<NavBookmarksIcon className="size-3.5" />} compact={compact} />
           <PageItem id="automation" label={t("sidebar.navProjects")} icon={<NavAutomationIcon className="size-3.5" />} compact={compact} />

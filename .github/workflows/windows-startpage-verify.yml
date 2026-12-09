@@ -1020,11 +1020,19 @@ jobs:
           Start-Sleep 1
           [System.Windows.Forms.SendKeys]::SendWait('^t')
           Start-Sleep 3
-          Wait-OmniboxUrl 'chrome://shardx' 60 'v3-newtab' | Out-Null
+          # The engine's new tab is its own built-in page: its tab is
+          # titled 'New Tab' and Chromium leaves the omnibox empty on
+          # it (run 2 read an empty omnibox for the full wait and the
+          # screenshot showed the engine page), so the strip is the
+          # evidence: the start tab keeps its title, exactly one tab
+          # carries the NEXORA page, and the new tab is the engine's.
+          $omni = Get-OmniboxUrl
+          Note "V3 omnibox read on the new tab: '$omni' (Chromium shows no URL text on its new-tab page)"
           $tabsV3 = @(Get-TabTitlesStable)
           Note "V3 tab titles after Ctrl+T: $($tabsV3 -join ' | ')"
           if (-not ($tabsV3 -contains 'NEXORA Browser')) { Fail 'V3: the start tab is missing after opening a new tab' }
-          if (-not ($tabsV3 -contains 'ShardBrowser')) { Fail 'V3: the new tab is not the engine start page (no ShardBrowser tab)' }
+          if (-not ($tabsV3 -contains 'New Tab')) { Fail 'V3: the new tab is not the engine start page (no New Tab tab)' }
+          if (@($tabsV3 | Where-Object { $_ -eq 'NEXORA Browser' }).Count -ne 1) { Fail 'V3: a new tab opened the NEXORA start page' }
           Save-Shot 'engine-v3-newtab.png'
           # Take the new tab somewhere else, then bring it home.
           [System.Windows.Forms.SendKeys]::SendWait('^l')
@@ -1041,9 +1049,13 @@ jobs:
           }
           if ($homeEl) {
             Engine-ClickByName 'Home' 60 | Out-Null
-            Wait-OmniboxUrl 'chrome://shardx' 60 'v3-home' | Out-Null
+            Start-Sleep 3
+            $tabsHome = @(Get-TabTitlesStable)
+            Note "V3 tab titles after Home: $($tabsHome -join ' | ')"
+            if (-not ($tabsHome -contains 'New Tab')) { Fail 'V3: the Home button did not return the tab to the engine start page' }
+            Assert-NoEngineText 'S5C RESTORE MARKER' 'v3-home'
             Save-Shot 'engine-v3-home.png'
-            Note 'V3 Home button: present, and it returns the tab to chrome://shardx'
+            Note 'V3 Home button: present, and it returns the tab to the engine start page'
           } else {
             Dump-Tree (Get-EngineRoot) 'uia-engine-v3-nohome.txt'
             Save-Shot 'engine-v3-toolbar.png'

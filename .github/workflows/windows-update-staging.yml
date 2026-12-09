@@ -469,16 +469,16 @@ jobs:
             # shortcut into the app's commands).
             $deadline = (Get-Date).AddSeconds($budgetSec)
             while ((Get-Date) -lt $deadline) {
-              if (& $condition) { Note "$label: outcome observed"; return $true }
+              if (& $condition) { Note "${label}: outcome observed"; return $true }
               Start-Sleep 5
             }
             return $false
           }
           function Assert-VersionUnchanged($label) {
             $h = Wait-Health 30
-            if (-not $h) { Fail "$label: health endpoint did not answer for the version assertion" }
-            if ($h.version -ne $expectVersion) { Fail "$label: app version changed to $($h.version) - something was installed" }
-            Note "$label: app version unchanged ($($h.version)); nothing was installed"
+            if (-not $h) { Fail "${label}: health endpoint did not answer for the version assertion" }
+            if ($h.version -ne $expectVersion) { Fail "${label}: app version changed to $($h.version) - something was installed" }
+            Note "${label}: app version unchanged ($($h.version)); nothing was installed"
           }
           function Save-StateCopy($name) {
             if (Test-Path $stateFile) { Copy-Item $stateFile (Join-Path $ev $name) -Force }

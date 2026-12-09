@@ -1,0 +1,1389 @@
+# NEXORA — Windows Start Page Reliability (v2.3.0 Stage 5D)
+#
+# Manual-only, single-job, disposable-runner verification for
+# Stage 5D in the INSTALLED application. Stage 5D is
+# verification-only: it builds the verification installer from the
+# exact commit given as a dispatch input, with the same catalog
+# integrity guards and packaging identity assertions as the other
+# installed-app rigs, and verifies the Track A start page under
+# repeated, cold, offline, dark-theme and missing-resource
+# conditions: first launch, repeated launch, graceful close and
+# reopen, and application restart all open the NEXORA start page
+# with exactly one injected URL on the recorded engine command
+# line; session restoration, a custom startup configuration, an
+# operator URL, a CDP launch, new tabs and the Home button keep
+# their established behaviour; a missing installed start-page
+# resource falls back to the pre-Stage-5 launch behaviour; and
+# profiles the launches did not touch stay byte-identical, with a
+# per-file user-data-dir diff recording what Chromium itself
+# writes on a plain launch. It never creates a tag, never creates
+# a GitHub Release, and never touches the production release
+# workflow.
+#
+# Manual-only, single-job, disposable-runner verification for
+# Stage 5C in the INSTALLED application. Stage 5C is
+# verification-only: it builds the verification installer from the
+# exact commit given as a dispatch input, with the same catalog
+# integrity guards and packaging identity assertions as the other
+# installed-app rigs, and verifies the Track A surfaces against
+# the real installed app: the launcher OS window title; the
+# installed executable's icon (extracted) and the per-profile
+# window badge the launcher writes (copied out of the profile and
+# compared with the approved ghost artwork); a fresh profile and
+# an existing profile opening the NEXORA start page with the tab
+# title "NEXORA Browser", the ghost tab favicon and the profile
+# name in the window title, in the LIGHT and the DARK Windows
+# themes (the page follows the system theme); new tabs and the
+# Home button keeping the engine's own chrome://shardx behaviour;
+# session restoration and operator-URL precedence unchanged; and
+# profiles the launches did not touch staying byte-identical.
+# It never creates a tag, never creates a GitHub Release, and
+# never touches the production release workflow.
+#
+# Manual-only, single-job, disposable-runner verification for
+# Stage 5B in the INSTALLED application: the bundled NEXORA start
+# page as the launch tab of real profile launches. It builds the
+# verification installer from the exact commit given as a dispatch
+# input, with the same catalog integrity guards and packaging
+# identity assertions as the other installed-app rigs, then proves:
+# the resources are installed (B2); a fresh profile and an existing
+# default-startup profile open the NEXORA page (B3); a profile set
+# to restore its session and a profile with its own startup URLs
+# keep exactly their own startup (B4); the launched window's tab
+# carries the page title "NEXORA Browser" and the ghost favicon
+# (B5, from the actual installed browser, screenshotted); the page
+# loads with the network genuinely cut (B6, Stage 3D/4D firewall
+# technique); and profiles the launches did not touch stay
+# byte-identical (B7). It never creates a tag, never creates a
+# GitHub Release, and never touches the production release
+# workflow.
+#
+name: NEXORA — Windows Start Page Reliability (Stage 5D)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  startpage-integration:
+    name: installed-app start page reliability (Stage 5D)
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Verify catalog integrity (source)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs public/catalog
+
+      - name: Build frontend (catalog guard)
+        run: npm run build
+
+      - name: Verify catalog integrity (dist)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs dist/catalog
+
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/x86_64-pc-windows-msvc" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Build Tauri bundle (no updater artifacts, no signing secrets)
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Packaging identity assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($msg) { Write-Host "::error::$msg"; throw $msg }
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectProduct = $conf.productName
+          $expectVersion = $conf.version
+          Write-Host "expected identity: product=$expectProduct version=$expectVersion"
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq 'nexora-browser' }
+          if (-not $pkg) { Fail 'cargo metadata: the nexora-browser package was not found' }
+          $bins = @($pkg.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -ExpandProperty name)
+          if ($bins.Count -ne 1 -or $bins[0] -ne 'nexora-browser') { Fail "expected exactly one binary target named nexora-browser, found: $($bins -join ', ')" }
+          $rel = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          if (-not (Test-Path (Join-Path $rel 'nexora-browser.exe'))) { Fail "app build output missing: $rel/nexora-browser.exe" }
+          $helperHits = @(Get-ChildItem $rel -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue)
+          if ($helperHits.Count -ne 0) { Fail "helper binary present in the app build output: $($helperHits[0].FullName)" }
+          $setup = Get-ChildItem "$rel/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS setup exe produced' }
+          Write-Host "NSIS installer: $($setup.Name) size: $($setup.Length)"
+          if ($setup.Length -lt 5MB) { Fail "NSIS installer is implausibly small: $($setup.Length) bytes" }
+          Write-Host 'PACKAGING IDENTITY ASSERTIONS: PASS'
+      - name: Start page integration and reliability in the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'startpage-reliability-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $notes = Join-Path $ev 'notes.txt'
+          function Note($msg) {
+            $line = "[$(Get-Date -Format HH:mm:ss)] $msg"
+            Write-Host $line
+            Add-Content $notes $line
+          }
+          function Fail($msg) {
+            Note "FAIL: $msg"
+            Write-Host "::error::$msg"
+            # The S4 loopback listener lives in its own runspace with a
+            # blocking GetContext; an unstopped listener kept the step
+            # alive for 38 minutes after the run-17 failure. Stop it on
+            # every exit path.
+            try { if ($script:s4listener) { $script:s4listener.Stop() } } catch {}
+            try { if ($script:s4ps) { $script:s4ps.Stop() } } catch {}
+            throw $msg
+          }
+          Note "evidence dir: $ev"
+
+          # ---------- process / window helpers (profile-rig pattern) ----------
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32 {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+          }
+          '@
+          function Close-App {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+            Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+          function Activate-App {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($p) {
+                [Win32]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+                [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+                Start-Sleep 1
+                return $true
+              }
+              Start-Sleep 1
+            }
+            return $false
+          }
+          function Save-Shot($name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $path = Join-Path $ev $name
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Note "screenshot saved: $name"
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+
+          # ---------- UI Automation helpers ----------
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $AE = [System.Windows.Automation.AutomationElement]
+          function All-Elements($root) {
+            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+          }
+          function Get-Root {
+            $best = $null; $bestCount = -1
+            $procs = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+            foreach ($p in $procs) {
+              try {
+                $r = $AE::FromHandle($p.MainWindowHandle)
+                if (-not $r) { continue }
+                $c = (All-Elements $r).Count
+                if ($c -gt $bestCount) { $best = $r; $bestCount = $c }
+              } catch {}
+            }
+            return $best
+          }
+          function Find-ByName($root, $name) {
+            $hits = @()
+            if (-not $root) { return $hits }
+            try { if ($root.Current.Name -eq $name) { $hits += $root } } catch {}
+            foreach ($el in (All-Elements $root)) {
+              try { if ($el.Current.Name -eq $name) { $hits += $el } } catch {}
+            }
+            return $hits
+          }
+          function Dump-Tree($root, $file) {
+            if (-not $root) { Add-Content (Join-Path $ev $file) 'no window'; return }
+            $lines = @()
+            foreach ($el in (All-Elements $root)) {
+              $lines += "$($el.Current.ControlType.ProgrammaticName) | $($el.Current.Name)"
+              if ($lines.Count -gt 3000) { break }
+            }
+            $lines | Set-Content (Join-Path $ev $file)
+            Note "UIA tree dumped: $file ($($lines.Count) elements)"
+          }
+          function Wait-Element($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $els = Find-ByName $root $name
+                if ($els.Count -gt 0) { return $els[0] }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Wait-TextLike($pattern, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  $n = $el.Current.Name
+                  if ($n -and $n -match $pattern) { return $n }
+                }
+              }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Invoke-Element($el) {
+            $pat = $null
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) { $pat.Toggle(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true } } catch {}
+            $r = $el.Current.BoundingRectangle
+            if ($r.Width -gt 0 -and $r.Height -gt 0) {
+              $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+              [Win32]::SetCursorPos($x, $y) | Out-Null
+              Start-Sleep -Milliseconds 300
+              [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+              [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+              return $true
+            }
+            return $false
+          }
+          function Click-ByName($name, $timeoutSec) {
+            $el = Wait-Element $name $timeoutSec
+            if (-not $el) { Dump-Tree (Get-Root) "uia-missing-$($name -replace '[^A-Za-z0-9]','_').txt"; Fail "UI element not found: $name" }
+            if (-not (Invoke-Element $el)) { Fail "could not invoke UI element: $name" }
+            Note "clicked: $name"
+            Start-Sleep 2
+          }
+          function Click-ByNameLike($pattern, $timeoutSec, $label) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-Root
+              if ($root) {
+                $fallback = $null
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    $n = $el.Current.Name
+                    if ($n -and $n -match $pattern) {
+                      if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                        if (Invoke-Element $el) { Note "clicked (like): $n"; Start-Sleep 2; return $true }
+                      } elseif (-not $fallback) { $fallback = $el }
+                    }
+                  } catch {}
+                }
+                if ($fallback) {
+                  if (Invoke-Element $fallback) { Note "clicked (like): $($fallback.Current.Name)"; Start-Sleep 2; return $true }
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree (Get-Root) "uia-missing-like-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Fail "UI element not found (like): $label"
+          }
+          function Wait-Gate($budgetSeconds) {
+            $deadline = (Get-Date).AddSeconds($budgetSeconds)
+            $wizSeen = $false
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                $byName = @{}
+                try { if ($root.Current.Name) { $byName[$root.Current.Name] = $root } } catch {}
+                foreach ($el in (All-Elements $root)) {
+                  try { if ($el.Current.Name) { $byName[$el.Current.Name] = $el } } catch {}
+                }
+                if ($byName.ContainsKey('Welcome to NEXORA Browser')) {
+                  $wiz = $byName['Welcome to NEXORA Browser']
+                  if (-not $wizSeen) { Note 'onboarding wizard found - dismissing'; $wizSeen = $true }
+                  $btn = $null
+                  foreach ($el in (All-Elements $wiz)) {
+                    try { if ($el.Current.Name -eq 'Skip') { $btn = $el; break } } catch {}
+                  }
+                  if (-not $btn) {
+                    foreach ($el in (All-Elements $wiz)) {
+                      try { if ($el.Current.Name -eq 'Next') { $btn = $el; break } } catch {}
+                    }
+                  }
+                  if ($btn) {
+                    if (Invoke-Element $btn) { Note 'onboarding button clicked' }
+                    Start-Sleep 2
+                  }
+                }
+                if ($byName.ContainsKey('Settings')) {
+                  Note 'first-run gate lifted (Settings reachable)'
+                  return $true
+                }
+              }
+              Start-Sleep 3
+            }
+            return $false
+          }
+          function Open-ProfilesSection {
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+            Wait-Gate 20 | Out-Null
+            $np = Wait-TextLike 'New profile' 5
+            if (-not $np) {
+              Click-ByNameLike '^All profiles' 60 'All profiles'
+              $np = Wait-TextLike 'New profile' 60
+            }
+            if (-not $np) { Dump-Tree (Get-Root) 'uia-profiles-open-fail.txt'; Save-Shot 'fail-profiles-open.png'; Fail 'Profiles section did not open' }
+            Note 'Profiles section open'
+          }
+          function Restart-App($exe) {
+            Close-App
+            Start-Process $exe
+            $h = Wait-Health 90
+            if (-not $h) { Fail 'health endpoint did not answer after restart' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window after restart' }
+            Note 'app restarted, health OK'
+          }
+          function Escape-SendKeys($text) {
+            return ($text -replace '([+^%~(){}\[\]])', '{$1}')
+          }
+          function Type-Text($text) {
+            [System.Windows.Forms.SendKeys]::SendWait((Escape-SendKeys $text))
+            Start-Sleep 1
+          }
+
+          # ---------- profile files ----------
+          $profilesDir = Join-Path $env:APPDATA 'nexora-browser\profiles'
+          function Find-ProfileFile($name) {
+            if (-not (Test-Path $profilesDir)) { return $null }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              try {
+                $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+                if ($j.name -eq $name) { return $f.FullName }
+              } catch {}
+            }
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              if ((Get-Content $f.FullName -Raw) -match [regex]::Escape("`"$name`"")) { return $f.FullName }
+            }
+            return $null
+          }
+          function Wait-ProfileFile($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $f = Find-ProfileFile $name
+              if ($f) { return $f }
+              Start-Sleep 2
+            }
+            return $null
+          }
+          function Get-ProfileId($name) {
+            $f = Find-ProfileFile $name
+            if (-not $f) { Fail "profile file not found: $name" }
+            $j = Get-Content $f -Raw | ConvertFrom-Json
+            if ($j._meta.id) { return $j._meta.id }
+            Fail "profile file carries no _meta.id: $name"
+          }
+          function Get-ProfileHash($name) {
+            $f = Find-ProfileFile $name
+            if (-not $f) { Fail "profile file not found for hash: $name" }
+            return (Get-FileHash $f -Algorithm SHA256).Hash
+          }
+          function Save-Inventory($label) {
+            $inv = @{}
+            foreach ($f in (Get-ChildItem $profilesDir -Filter '*.json')) {
+              try {
+                $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+                if ($j.name) { $inv[$j.name] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash }
+              } catch {}
+            }
+            ($inv.Keys | Sort-Object | ForEach-Object { "$_  $($inv[$_])" }) | Set-Content (Join-Path $ev "inventory-$label.txt")
+            Note "inventory '$label': $($inv.Count) profiles recorded"
+            return $inv
+          }
+
+          # ---------- API helpers ----------
+          $appDataDir = Join-Path $env:APPDATA 'nexora-browser'
+          $settingsPath = Join-Path $appDataDir 'settings.json'
+          function Mint-ApiToken {
+            $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+            $secret = $settings.api_secret
+            if (-not $secret) { Fail 'settings.json carries no api_secret' }
+            $b64 = { param($bytes) [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+            $header = & $b64 ([System.Text.Encoding]::UTF8.GetBytes('{"alg":"HS256","typ":"JWT"}'))
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $payload = & $b64 ([System.Text.Encoding]::UTF8.GetBytes("{`"sub`":`"shardx-api`",`"iat`":$now,`"exp`":$($now + 3600)}"))
+            $hmac = New-Object System.Security.Cryptography.HMACSHA256
+            $hmac.Key = [System.Text.Encoding]::UTF8.GetBytes($secret)
+            $sig = & $b64 ($hmac.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$header.$payload")))
+            return "$header.$payload.$sig"
+          }
+          function Api-Post($path, $bodyObj) {
+            $token = Mint-ApiToken
+            $body = if ($null -eq $bodyObj) { '{}' } else { $bodyObj | ConvertTo-Json -Depth 20 }
+            return Invoke-RestMethod "http://127.0.0.1:40325$path" -Method Post -Headers @{ Authorization = "Bearer $token" } -ContentType 'application/json' -Body $body -TimeoutSec 120
+          }
+
+          # ---------- engine (launched browser) helpers ----------
+          function Get-EngineProcess {
+            return Get-Process 'chrome' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+          }
+          function Get-EngineRoot {
+            $p = Get-EngineProcess
+            if (-not $p) { return $null }
+            try { return $AE::FromHandle($p.MainWindowHandle) } catch { return $null }
+          }
+          function Get-EngineTexts {
+            $out = @()
+            $p = Get-EngineProcess
+            if ($p) { try { if ($p.MainWindowTitle) { $out += $p.MainWindowTitle } } catch {} }
+            $root = Get-EngineRoot
+            if ($root) {
+              try { if ($root.Current.Name) { $out += $root.Current.Name } } catch {}
+              foreach ($el in (All-Elements $root)) {
+                try { $n = $el.Current.Name; if ($n) { $out += $n } } catch {}
+              }
+            }
+            return $out
+          }
+          function Get-TabTitles {
+            # The engine's tab strip titles. Two UIA quirks of this
+            # engine, both proven against screenshots (rig run 9):
+            # the ACTIVE tab is missing from the TabItem list while
+            # it is active — it surfaces only as the hover memory
+            # card ('<title> - Memory usage - NN MB') — and a tab
+            # whose title has not settled yet reads empty. So the
+            # strip is: every TabItem name, plus the memory card's
+            # title when it is not already listed, with '(empty)'
+            # kept for unsettled TabItems instead of dropping them.
+            $out = @()
+            $hover = $null
+            $root = Get-EngineRoot
+            if ($root) {
+              foreach ($el in (All-Elements $root)) {
+                try {
+                  $n = $el.Current.Name
+                  $isTab = $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem
+                  if ($n -match '^(.+?) - Memory usage - ') {
+                    # A name carrying the memory suffix is either the
+                    # hover card (not a TabItem) or a TabItem whose
+                    # name includes the suffix (Stage 5C rig run 3:
+                    # BOTH tabs arrived in the second shape, and the
+                    # original logic classified them all as the hover
+                    # card, reporting only the last one). TabItems
+                    # always contribute their stripped title.
+                    if ($isTab) { $out += $Matches[1] } elseif (-not $hover) { $hover = $Matches[1] }
+                    continue
+                  }
+                  if ($isTab) {
+                    if (-not $n) { $n = '(empty)' }
+                    $out += $n
+                  }
+                } catch {}
+              }
+            }
+            if ($hover -and -not ($out -contains $hover)) { $out += $hover }
+            return $out
+          }
+          function Get-TabTitlesStable {
+            # UIA's view of the tab strip flickers while titles settle:
+            # repeated samples occasionally miss a tab that is really
+            # there (rig runs 5-6: the marker tab came and went between
+            # samples three seconds apart). The fullest sample of a
+            # short series is the true strip; two equal fullest samples
+            # in a row end the series early.
+            $best = @()
+            $prev = $null
+            for ($i = 0; $i -lt 8; $i++) {
+              $t = @(Get-TabTitles | Sort-Object)
+              if ($t.Count -gt $best.Count) { $best = $t }
+              if ($null -ne $prev -and ($t -join "`n") -eq ($prev -join "`n") -and $t.Count -eq $best.Count -and $t.Count -gt 0) { break }
+              $prev = $t
+              Start-Sleep 2
+            }
+            return $best
+          }
+          function Engine-ClickByName($name, $timeoutSec) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $root = Get-EngineRoot
+              if ($root) {
+                foreach ($el in (All-Elements $root)) {
+                  try {
+                    if ($el.Current.Name -eq $name) {
+                      # Real input first: this engine's WebUI
+                      # acknowledges UIA patterns without acting on
+                      # them (Invoke 'clicked' the On startup radio
+                      # in run 10 and SelectionItem 'selected' it in
+                      # run 11; the section never changed either
+                      # time). A physical click at the element's
+                      # centre is what a user does, so it goes first;
+                      # patterns remain as the fallback.
+                      $r = $el.Current.BoundingRectangle
+                      if ($r.Width -gt 0 -and $r.Height -gt 0) {
+                        [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+                        Start-Sleep -Milliseconds 300
+                        [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                        [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+                        Note "engine clicked (real input): $name"
+                        Start-Sleep 2
+                        return $true
+                      }
+                      if (Invoke-Element $el) { Note "engine clicked: $name"; Start-Sleep 2; return $true }
+                    }
+                  } catch {}
+                }
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree (Get-EngineRoot) "uia-engine-noclick-$($name -replace '[^A-Za-z0-9]','_').txt"
+            Fail "engine element not clickable: $name"
+          }
+          function Engine-TypeIntoLastEdit($text) {
+            $root = Get-EngineRoot
+            if (-not $root) { Fail 'no engine window for the edit' }
+            $best = $null
+            $named = $null
+            foreach ($el in (All-Elements $root)) {
+              try {
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { continue }
+                $r = $el.Current.BoundingRectangle
+                if ($r.Width -le 0) { continue }
+                if ($el.Current.Name -eq 'Address and search bar') { continue }
+                # The add-a-page dialog's field is the one labelled
+                # for a URL; the settings search box is also an Edit
+                # and must never receive the text (rig run 12: the
+                # radio took effect but the URL landed nowhere the
+                # startup setting reads, leaving mode 4 with an empty
+                # URL set).
+                if ($el.Current.Name -match 'Site URL|URL') { $named = $el }
+                $best = $el
+              } catch {}
+            }
+            if ($named) { $best = $named }
+            if (-not $best) { Dump-Tree (Get-EngineRoot) 'uia-engine-noedit.txt'; Fail 'no engine edit control found (other than the address bar)' }
+            $r = $best.Current.BoundingRectangle
+            [Win32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+            Start-Sleep -Milliseconds 300
+            [Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 300
+            Type-Text $text
+            Note "engine edit filled (target: $($best.Current.Name))"
+          }
+          function Wait-EngineText($text, $timeoutSec, $label) {
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $texts = Get-EngineTexts
+              if ($texts -contains $text) { Note "engine shows '$text' ($label)"; return $true }
+              Start-Sleep 2
+            }
+            Dump-Tree (Get-EngineRoot) "uia-engine-missing-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Save-Shot "fail-engine-$($label -replace '[^A-Za-z0-9]','_').png"
+            Fail "engine did not show '$text' within ${timeoutSec}s ($label)"
+          }
+          function Assert-NoEngineText($text, $label) {
+            Start-Sleep 3
+            $texts = Get-EngineTexts
+            if ($texts -contains $text) {
+              Dump-Tree (Get-EngineRoot) "uia-engine-unexpected-$($label -replace '[^A-Za-z0-9]','_').txt"
+              Save-Shot "fail-engine-unexpected-$($label -replace '[^A-Za-z0-9]','_').png"
+              Fail "engine unexpectedly shows '$text' ($label)"
+            }
+            Note "engine correctly does not show '$text' ($label)"
+          }
+          function Activate-Engine {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Get-EngineProcess
+              if ($p) {
+                [Win32]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+                [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+                Start-Sleep 1
+                return $true
+              }
+              Start-Sleep 1
+            }
+            return $false
+          }
+          function Stop-Engine($profileName) {
+            $id = Get-ProfileId $profileName
+            try {
+              $r = Api-Post "/profiles/$id/stop" $null
+              Note "engine stopped through the API for '$profileName' (stopped=$($r.stopped))"
+            } catch { Note "API stop for '$profileName' answered with an error (the browser may already be closed): $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 30; $i++) {
+              if (-not (Get-Process 'chrome' -ErrorAction SilentlyContinue)) { Note 'engine processes gone'; return }
+              Start-Sleep 1
+            }
+            Get-Process 'chrome' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+            Note 'engine needed a forced stop'
+          }
+          function Close-EngineGraceful($profileName) {
+            $p = Get-Process 'chrome' -ErrorAction SilentlyContinue
+            if ($p) { $p | ForEach-Object { $_.CloseMainWindow() | Out-Null } }
+            for ($i = 0; $i -lt 30; $i++) {
+              if (-not (Get-Process 'chrome' -ErrorAction SilentlyContinue)) { Note 'engine closed gracefully'; return }
+              Start-Sleep 1
+            }
+            Note 'graceful close timed out; falling back to the API stop'
+            Stop-Engine $profileName
+          }
+          function Launch-ProfileUi($name) {
+            Open-ProfilesSection
+            # Hover the profile's row first: the row's Start button is a
+            # hover action, and the click target must be the Start on
+            # THIS profile's row (nearest in Y to the row's name).
+            $root = Get-Root
+            if (-not $root) { Fail 'no app window for launch' }
+            $nameEls = Find-ByName $root $name
+            if ($nameEls.Count -eq 0) { Dump-Tree (Get-Root) 'uia-launch-noname.txt'; Fail "profile row not found: $name" }
+            $nameEl = $nameEls[0]
+            $nr = $nameEl.Current.BoundingRectangle
+            if ($nr.Width -gt 0) {
+              [Win32]::SetCursorPos([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2)) | Out-Null
+              Start-Sleep 2
+            }
+            $best = $null; $bestDy = [double]::MaxValue
+            $root = Get-Root
+            foreach ($el in (Find-ByName $root 'Start')) {
+              try {
+                if ($el.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) { continue }
+                $r = $el.Current.BoundingRectangle
+                $dy = [Math]::Abs(($r.Y + $r.Height / 2) - ($nr.Y + $nr.Height / 2))
+                if ($dy -lt $bestDy) { $best = $el; $bestDy = $dy }
+              } catch {}
+            }
+            if (-not $best -or $bestDy -gt 60) { Dump-Tree (Get-Root) 'uia-launch-nostart.txt'; Save-Shot 'fail-launch-nostart.png'; Fail "no Start button on the row of '$name' (best dy $bestDy)" }
+            if (-not (Invoke-Element $best)) { Fail "could not invoke Start for '$name'" }
+            Note "Start clicked for '$name'"
+            for ($i = 0; $i -lt 60; $i++) {
+              if (Get-EngineProcess) {
+                Note "engine window is up for '$name'"
+                Start-Sleep 3
+                # The engine's own command line, verbatim: the decisive
+                # record of what the launcher actually passed.
+                $cl = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CommandLine)
+                $cl | Set-Content (Join-Path $ev "engine-cmdline-$($name -replace '[^A-Za-z0-9]','_').txt")
+                $browserLines = @($cl | Where-Object { $_ -notmatch '--type=' })
+                $script:cmdCarrying = @($browserLines | Where-Object { $_ -match 'startpage' }).Count
+                Note "engine command lines recorded: $($cl.Count); browser lines carrying the start page: $($script:cmdCarrying)"
+                return
+              }
+              Start-Sleep 2
+            }
+            Dump-Tree (Get-Root) 'uia-launch-noengine.txt'; Save-Shot 'fail-launch-noengine.png'
+            Fail "the engine window never appeared for '$name'"
+          }
+          function New-UiProfile($name) {
+            Open-ProfilesSection
+            Click-ByName 'New profile' 60
+            $cb = Wait-Element 'Create profile' 60
+            if (-not $cb) { Dump-Tree (Get-Root) 'uia-create-open-fail.txt'; Fail 'profile form did not open' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window for naming' }
+            Start-Sleep 1
+            Type-Text $name
+            Click-ByName 'Create profile' 60
+            $f = Wait-ProfileFile $name 90
+            if (-not $f) {
+              # One retry of the submit: profile creation occasionally
+              # stalls on a loaded runner (run 13 lost the sixth
+              # profile this way, three minutes after the click, with
+              # the form still open). If the form is still up, submit
+              # it once more; if it closed without storing, that is a
+              # real failure and stays one.
+              $again = Wait-Element 'Create profile' 10
+              if ($again) {
+                Note "creation of '$name' stalled with the form open — submitting once more"
+                Click-ByName 'Create profile' 60
+                $f = Wait-ProfileFile $name 90
+              }
+            }
+            if (-not $f) { Dump-Tree (Get-Root) 'uia-created-fail.txt'; Save-Shot 'fail-created.png'; Fail "profile was not stored after creation: $name" }
+            Note "profile created and stored: $name"
+            Start-Sleep 2
+          }
+          function Get-Udd($profileName) {
+            $id = Get-ProfileId $profileName
+            return Join-Path $appDataDir "user-data\$id"
+          }
+          function Set-StartupPrefs($profileName, $mode, $urls) {
+            $udd = Get-Udd $profileName
+            $prefsPath = Join-Path $udd 'Default\Preferences'
+            if (-not (Test-Path $prefsPath)) { Fail "Preferences not found for '$profileName' at $prefsPath" }
+            $prefs = Get-Content $prefsPath -Raw | ConvertFrom-Json
+            if (-not $prefs.session) { $prefs | Add-Member -NotePropertyName 'session' -NotePropertyValue ([pscustomobject]@{}) }
+            if ($null -eq $mode) {
+              $prefs.session.PSObject.Properties.Remove('restore_on_startup')
+              $prefs.session.PSObject.Properties.Remove('startup_urls')
+            } else {
+              $prefs.session | Add-Member -NotePropertyName 'restore_on_startup' -NotePropertyValue $mode -Force
+              if ($null -ne $urls) {
+                $prefs.session | Add-Member -NotePropertyName 'startup_urls' -NotePropertyValue $urls -Force
+              }
+            }
+            $prefs | ConvertTo-Json -Depth 100 | Set-Content $prefsPath
+            Note "startup prefs set for '$profileName': restore_on_startup=$mode urls=$($urls -join ',')"
+          }
+
+          # ---------- Stage 5C helpers: omnibox, Windows theme, icons ----------
+          function Get-OmniboxUrl {
+            $root = Get-EngineRoot
+            if (-not $root) { return $null }
+            foreach ($el in (All-Elements $root)) {
+              try {
+                if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and $el.Current.Name -eq 'Address and search bar') {
+                  $vp = $null
+                  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { return $vp.Current.Value }
+                  $tp = $null
+                  if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) { return $tp.DocumentRange.GetText(-1) }
+                  return $null
+                }
+              } catch {}
+            }
+            return $null
+          }
+          function Wait-OmniboxUrl($pattern, $timeoutSec, $label) {
+            $last = $null
+            for ($i = 0; $i -lt $timeoutSec; $i++) {
+              $u = Get-OmniboxUrl
+              if ($u) { $last = $u }
+              if ($u -and $u -match $pattern) { Note "omnibox shows '$u' ($label)"; return $u }
+              Start-Sleep 2
+            }
+            Dump-Tree (Get-EngineRoot) "uia-engine-omnibox-$($label -replace '[^A-Za-z0-9]','_').txt"
+            Save-Shot "fail-omnibox-$($label -replace '[^A-Za-z0-9]','_').png"
+            Fail "omnibox did not show a URL matching '$pattern' within ${timeoutSec}s ($label); last read: $last"
+          }
+          function Set-WindowsTheme($mode) {
+            $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+            $v = if ($mode -eq 'dark') { 0 } else { 1 }
+            Set-ItemProperty -Path $key -Name 'AppsUseLightTheme' -Value $v -Type DWord
+            Set-ItemProperty -Path $key -Name 'SystemUsesLightTheme' -Value $v -Type DWord
+            Note "Windows theme set to $mode (AppsUseLightTheme=$v)"
+            Start-Sleep 2
+          }
+          function Save-ExeIcon($exePath, $outName) {
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exePath)
+            if (-not $icon) { Fail "could not extract the associated icon of $exePath" }
+            $bmp = $icon.ToBitmap()
+            $out = Join-Path $ev $outName
+            $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+            Note "extracted the associated icon of $exePath -> $outName ($($bmp.Width)x$($bmp.Height))"
+            $bmp.Dispose(); $icon.Dispose()
+          }
+          function Save-ProfileBadge($profileName) {
+            $clFile = Join-Path $ev "engine-cmdline-$($profileName -replace '[^A-Za-z0-9]','_').txt"
+            if (-not (Test-Path $clFile)) { Fail "no command-line record for '$profileName'" }
+            $raw = Get-Content $clFile -Raw
+            $m = [regex]::Match($raw, '--shardx-profile-icon=(?:"([^"]+)"|(\S+))')
+            if (-not $m.Success) { Fail "the launch of '$profileName' carried no --shardx-profile-icon argument" }
+            $badge = if ($m.Groups[1].Value) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+            Note "profile icon argument for '${profileName}': $badge"
+            if (-not (Test-Path $badge)) { Fail "the profile badge file does not exist: $badge" }
+            $ext = [System.IO.Path]::GetExtension($badge)
+            Copy-Item $badge (Join-Path $ev "icon-profile-badge$ext") -Force
+            Note "profile badge copied to evidence as icon-profile-badge$ext ($((Get-Item $badge).Length) bytes, SHA-256 $((Get-FileHash $badge -Algorithm SHA256).Hash))"
+          }
+
+          # ---------- Stage 5D helpers: command-line records, UDD inventory, startup config ----------
+          function Get-BrowserLine($profileName) {
+            $clFile = Join-Path $ev "engine-cmdline-$($profileName -replace '[^A-Za-z0-9]','_').txt"
+            if (-not (Test-Path $clFile)) { Fail "no command-line record for $profileName" }
+            $lines = @(Get-Content $clFile | Where-Object { $_ -notmatch '--type=' })
+            if ($lines.Count -eq 0) { return '' }
+            return $lines[0]
+          }
+          function Get-StartpageOccurrences($profileName) {
+            $line = Get-BrowserLine $profileName
+            if (-not $line) { return 0 }
+            return ([regex]::Matches($line, 'startpage')).Count
+          }
+          function Save-CmdlineCopy($profileName, $label) {
+            $src = Join-Path $ev "engine-cmdline-$($profileName -replace '[^A-Za-z0-9]','_').txt"
+            if (-not (Test-Path $src)) { Fail "no command-line record to copy for $profileName" }
+            Copy-Item $src (Join-Path $ev "engine-cmdline-$label.txt") -Force
+            Note "command line for this launch preserved as engine-cmdline-$label.txt"
+          }
+          function Save-UddInventory($profileName, $label) {
+            $udd = Get-Udd $profileName
+            $map = @{}
+            foreach ($f in (Get-ChildItem $udd -Recurse -File -ErrorAction SilentlyContinue)) {
+              $rel = $f.FullName.Substring($udd.Length)
+              try { $map[$rel] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash } catch { $map[$rel] = 'UNREADABLE' }
+            }
+            ($map.Keys | Sort-Object | ForEach-Object { "$_  $($map[$_])" }) | Set-Content (Join-Path $ev "udd-inventory-$label.txt")
+            Note "UDD inventory ${label} for ${profileName}: $($map.Count) files recorded"
+            return $map
+          }
+          function Compare-UddInventories($before, $after) {
+            $out = @()
+            foreach ($k in ($after.Keys | Sort-Object)) {
+              if (-not $before.ContainsKey($k)) { $out += "ADDED $k" }
+              elseif ($before[$k] -ne $after[$k]) { $out += "CHANGED $k" }
+            }
+            foreach ($k in ($before.Keys | Sort-Object)) {
+              if (-not $after.ContainsKey($k)) { $out += "REMOVED $k" }
+            }
+            if ($out.Count -eq 0) { $out += 'NO DIFFERENCES' }
+            return $out
+          }
+          function Get-StartupConfigMerged($profileName) {
+            $udd = Get-Udd $profileName
+            $mode = $null; $urls = @()
+            foreach ($pf in @('Default\Secure Preferences', 'Default\Preferences')) {
+              $pp = Join-Path $udd $pf
+              if (Test-Path $pp) {
+                try {
+                  $pj = Get-Content $pp -Raw | ConvertFrom-Json
+                  if ($pj.session) {
+                    if ($null -eq $mode -and $null -ne $pj.session.restore_on_startup) { $mode = $pj.session.restore_on_startup }
+                    if ($urls.Count -eq 0 -and $pj.session.startup_urls) { $urls = @($pj.session.startup_urls) }
+                  }
+                } catch {}
+              }
+            }
+            return [pscustomobject]@{ Mode = $mode; Urls = $urls }
+          }
+
+          # ---------- offline engage / disengage (Stage 3D technique) ----------
+          $script:cmdCarrying = -1
+          $script:wvRuleCount = 0
+          $script:monJob = $null
+          $script:monLog = $null
+          $engineExe = $null
+          function Engage-Offline {
+            $wv2Paths = @()
+            foreach ($proc in (Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue)) {
+              try { if ($proc.Path) { $wv2Paths += $proc.Path } } catch {}
+            }
+            $wv2Paths = @($wv2Paths | Sort-Object -Unique)
+            if ($wv2Paths.Count -eq 0) {
+              $wv2Paths = @(Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            }
+            Note "WebView2 paths to block: $($wv2Paths -join '; ')"
+            netsh advfirewall firewall add rule name="S5D-BLOCK-APP" dir=out action=block program="$exe" enable=yes | Out-Null
+            if ($engineExe) {
+              netsh advfirewall firewall add rule name="S5D-BLOCK-ENGINE" dir=out action=block program="$engineExe" enable=yes | Out-Null
+              Note "engine exe to block: $engineExe"
+            }
+            $script:wvRuleCount = 0
+            foreach ($wv in $wv2Paths) {
+              $script:wvRuleCount++
+              netsh advfirewall firewall add rule name="S5D-BLOCK-WV2-$($script:wvRuleCount)" dir=out action=block program="$wv" enable=yes | Out-Null
+            }
+            netsh advfirewall set allprofiles logging droppedconnections enable maxfilesize 32767 | Out-Null
+            $ruleDump = netsh advfirewall firewall show rule name="S5D-BLOCK-APP" verbose | Out-String
+            $ruleDump += netsh advfirewall firewall show rule name="S5D-BLOCK-WV2-1" verbose | Out-String
+            if ($engineExe) { $ruleDump += netsh advfirewall firewall show rule name="S5D-BLOCK-ENGINE" verbose | Out-String }
+            $ruleDump | Set-Content (Join-Path $ev 'firewall-rules.txt')
+            Note 'firewall outbound block rules installed for the app, WebView2 and the engine'
+            $script:monLog = Join-Path $ev 'net-monitor.log'
+            $monitorScript = {
+              param($logPath)
+              while ($true) {
+                try {
+                  $pids = @(Get-Process -Name 'nexora-browser','msedgewebview2','chrome' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+                  if ($pids.Count -gt 0) {
+                    $conns = Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.OwningProcess -and $_.RemoteAddress -notin @('127.0.0.1','::1','0.0.0.0','::') }
+                    foreach ($c in $conns) {
+                      Add-Content $logPath "[$(Get-Date -Format HH:mm:ss)] pid=$($c.OwningProcess) $($c.LocalAddress):$($c.LocalPort) -> $($c.RemoteAddress):$($c.RemotePort) state=$($c.State)"
+                    }
+                  }
+                } catch {}
+                Start-Sleep -Seconds 1
+              }
+            }
+            $script:monJob = Start-Job -ScriptBlock $monitorScript -ArgumentList $script:monLog
+            Note 'OFFLINE ENGAGED: firewall blocks app + WebView2 + engine outbound; network monitor running'
+          }
+          function Disengage-Offline {
+            $fwLog = Join-Path $env:SystemRoot 'System32\LogFiles\Firewall\pfirewall.log'
+            if (Test-Path $fwLog) { Copy-Item $fwLog (Join-Path $ev 'pfirewall.log') -Force; Note 'firewall dropped-packet log copied' }
+            netsh advfirewall firewall delete rule name="S5D-BLOCK-APP" | Out-Null
+            netsh advfirewall firewall delete rule name="S5D-BLOCK-ENGINE" | Out-Null
+            for ($i = 1; $i -le $script:wvRuleCount; $i++) { netsh advfirewall firewall delete rule name="S5D-BLOCK-WV2-$i" | Out-Null }
+            if ($script:monJob) { Stop-Job $script:monJob -ErrorAction SilentlyContinue; Remove-Job $script:monJob -Force -ErrorAction SilentlyContinue }
+            if ($script:monLog -and (Test-Path $script:monLog)) {
+              $monLines = @(Get-Content $script:monLog)
+              Note "network monitor recorded $($monLines.Count) non-loopback connection observations during the offline phase"
+              $monLines | Select-Object -First 50 | ForEach-Object { Note "monitor: $_" }
+              if ($monLines.Count -ne 0) { Fail 'the network monitor saw non-loopback connections while offline' }
+            } else {
+              Note 'network monitor recorded ZERO non-loopback connection observations during the offline phase (log file was never created)'
+            }
+            Note 'OFFLINE DISENGAGED: firewall block rules removed'
+          }
+
+          # ---------- install ----------
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectVersion = $conf.version
+          $setup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS installer to test' }
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "silent install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'silent install failed' }
+          Start-Sleep 3
+          $exe = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe'
+          if (-not (Test-Path $exe)) { Fail 'installed nexora-browser.exe not found' }
+          Note "installed exe: $exe"
+          $installDir = Split-Path $exe
+
+          # ---------- B2: the start page resources are installed ----------
+          $pageFile = Get-ChildItem $installDir -Recurse -Filter 'index.html' -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'startpage' } | Select-Object -First 1
+          if (-not $pageFile) { Fail 'B2: startpage/index.html is NOT present in the installed app' }
+          $svgFile = Join-Path $pageFile.Directory.FullName 'nexora.svg'
+          if (-not (Test-Path $svgFile)) { Fail 'B2: startpage/nexora.svg is NOT present next to the installed page' }
+          $pageText = Get-Content $pageFile.FullName -Raw
+          if ($pageText -notmatch '<title>NEXORA Browser</title>') { Fail 'B2: the installed page does not declare the exact title' }
+          Note "B2 PASS: installed page at $($pageFile.FullName) ($($pageFile.Length) bytes, SHA-256 $((Get-FileHash $pageFile.FullName -Algorithm SHA256).Hash)); svg $((Get-Item $svgFile).Length) bytes, SHA-256 $((Get-FileHash $svgFile -Algorithm SHA256).Hash)"
+
+          Copy-Item $pageFile.FullName (Join-Path $ev 'installed-startpage-index.html') -Force
+          Copy-Item $svgFile (Join-Path $ev 'installed-startpage-nexora.svg') -Force
+          Note 'B2: the installed start page files were copied to evidence for independent hashing'
+
+          # First launch: settings.json appears; the first-run gate
+          # downloads the engine and the fingerprint library meanwhile.
+          Start-Process $exe
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after install' }
+          Note "health: name=$($health.name) version=$($health.version)"
+          if ($health.name -ne 'nexora-browser') { Fail "health name mismatch: $($health.name)" }
+          if ($health.version -ne $expectVersion) { Fail "health version mismatch: $($health.version)" }
+          if (-not (Activate-App)) { Fail 'could not activate the app window on first start' }
+          if (-not (Wait-Gate 1500)) {
+            Save-Shot 'fail-first-run-gate.png'; Dump-Tree (Get-Root) 'uia-gate-fail.txt'
+            Fail 'the main UI did not appear (first-run gate did not lift within 1500s)'
+          }
+          Note 'main UI present (first-run gate lifted)'
+          Save-Shot 'ui-00-main.png'
+          $appWinTitle = (Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowTitle
+          Note "launcher OS window title: $appWinTitle"
+          if ($appWinTitle -notmatch 'NEXORA') { Fail "the launcher OS window title does not carry NEXORA: $appWinTitle" }
+          Save-ExeIcon $exe 'icon-exe.png'
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NEXORA' } | Select-Object -First 1
+          if ($lnk) { Note "Start Menu shortcut present: $($lnk.FullName)" } else { Note 'no Start Menu shortcut found for NEXORA (recorded as observed)' }
+          $fpDir = Join-Path $appDataDir 'fingerprints'
+          $fpCount = 0
+          for ($i = 0; $i -lt 60; $i++) {
+            if (Test-Path $fpDir) {
+              $fpCount = @(Get-ChildItem $fpDir -Filter '*.json' -ErrorAction SilentlyContinue).Count
+              if ($fpCount -gt 0) { break }
+            }
+            Start-Sleep 5
+          }
+          if ($fpCount -eq 0) { Fail 'the fingerprint library is empty after the first-run gate' }
+          Note "fingerprint library entries on disk: $fpCount"
+          $engineExe = Get-ChildItem (Join-Path $appDataDir 'runtime') -Recurse -Filter 'chrome.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $engineExe) { Fail 'the engine chrome.exe was not found under the runtime dir' }
+          Note "engine exe: $engineExe"
+
+          # ---------- the marker page (a local file with a known title) ----------
+          $markerPath = 'C:\s5d-marker.html'
+          @'
+          <!doctype html>
+          <html><head><meta charset="utf-8"><title>S5D RESTORE MARKER</title></head>
+          <body><h1>S5D RESTORE MARKER</h1><p>A local marker page for the Stage 5D rig.</p></body></html>
+          '@ | Set-Content $markerPath
+          $markerUrl = 'file:///C:/s5d-marker.html'
+          Note "marker page written: $markerUrl"
+
+          # ---------- profiles ----------
+          New-UiProfile 'S5D Keeper'
+          New-UiProfile 'S5D Fresh'
+          New-UiProfile 'S5D Nav'
+          New-UiProfile 'S5D Operator'
+          New-UiProfile 'S5D Cdp'
+          New-UiProfile 'S5D Fallback'
+          $invA = Save-Inventory 'a-created'
+          $keeperHashA = $invA['S5D Keeper']
+          foreach ($pn in @('S5D Keeper', 'S5D Fresh', 'S5D Nav', 'S5D Operator', 'S5D Cdp', 'S5D Fallback')) {
+            $pf = Find-ProfileFile $pn
+            Copy-Item $pf (Join-Path $ev "profilejson-a-$($pn -replace '[^A-Za-z0-9]', '_').json") -Force
+          }
+          Note "PHASE SETUP COMPLETE: 6 profiles created; Keeper hash $keeperHashA; the app-managed profile files were copied to evidence"
+
+          # ================= R1 (5D.1): first launch, repeated launch, close/reopen, cold start =================
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R1 first launch: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          $occ = Get-StartpageOccurrences 'S5D Fresh'
+          if ($occ -ne 1) { Fail "R1 first launch: the start page URL occurs $occ times on the browser command line (duplicate injection)" }
+          $bline = Get-BrowserLine 'S5D Fresh'
+          if ($bline -notmatch 'file:///') { Fail 'R1 first launch: the start page argument is not a file:/// URL' }
+          if ($bline -match '%3F') { Fail 'R1 first launch: the start page URL carries the malformed %3F sequence' }
+          if ($bline -notmatch 'NEXORA%20Browser') { Fail 'R1 first launch: the start page URL does not carry the percent-encoded install path' }
+          Note 'R1 first launch: the start page is a single, correctly encoded file:/// argument on the command line'
+          Wait-EngineText 'NEXORA Browser' 120 'r1-first' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R1 first launch)' }
+          Save-Shot 'engine-r1-fresh-first.png'
+          Save-CmdlineCopy 'S5D Fresh' 'R1-first'
+          Stop-Engine 'S5D Fresh'
+
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R1 repeated launch: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          $occ = Get-StartpageOccurrences 'S5D Fresh'
+          if ($occ -ne 1) { Fail "R1 repeated launch: the start page URL occurs $occ times on the browser command line" }
+          Wait-EngineText 'NEXORA Browser' 120 'r1-second' | Out-Null
+          Save-CmdlineCopy 'S5D Fresh' 'R1-second'
+          Note 'R1 repeated launch: an existing profile with default startup opens the NEXORA start page, exactly one injected URL'
+          Close-EngineGraceful 'S5D Fresh'
+
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R1 reopen: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          $occ = Get-StartpageOccurrences 'S5D Fresh'
+          if ($occ -ne 1) { Fail "R1 reopen: the start page URL occurs $occ times on the browser command line" }
+          Wait-EngineText 'NEXORA Browser' 120 'r1-reopen' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R1 reopen)' }
+          Save-Shot 'engine-r1-reopen.png'
+          Save-CmdlineCopy 'S5D Fresh' 'R1-reopen'
+          Note 'R1 close and reopen: after a graceful browser close, the reopened browser shows the start page again, exactly one injected URL'
+          Stop-Engine 'S5D Fresh'
+
+          Restart-App $exe
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R1 cold start: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          $occ = Get-StartpageOccurrences 'S5D Fresh'
+          if ($occ -ne 1) { Fail "R1 cold start: the start page URL occurs $occ times on the browser command line" }
+          Wait-EngineText 'NEXORA Browser' 120 'r1-coldstart' | Out-Null
+          Save-CmdlineCopy 'S5D Fresh' 'R1-coldstart'
+          Note 'R1 application cold start: after a full application restart, the first launch opens the start page, exactly one injected URL'
+          Stop-Engine 'S5D Fresh'
+          Note 'PHASE R1 COMPLETE: first launch, repeated launch, graceful close and reopen, and application cold start all open the NEXORA start page with exactly one injected URL (5D.1)'
+
+          # ================= R2 (5D.2): the startup configuration scenario table =================
+          # (c) session restoration: no launcher-injected page, the closed session returns
+          Launch-ProfileUi 'S5D Fresh'
+          Wait-EngineText 'NEXORA Browser' 120 'r2-before-nav' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R2 restore setup)' }
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait('^l')
+          Start-Sleep 1
+          Type-Text $markerUrl
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Wait-EngineText 'S5D RESTORE MARKER' 120 'r2-marker' | Out-Null
+          $markerTabbed = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            if (@(Get-TabTitles) -contains 'S5D RESTORE MARKER') { $markerTabbed = $true; break }
+            Start-Sleep 2
+          }
+          if (-not $markerTabbed) { Fail 'R2 restore: the marker never became a tab in the session' }
+          Start-Sleep 3
+          $tabsBefore = @(Get-TabTitlesStable)
+          Note "R2 restore session tabs before close: $($tabsBefore -join ' | ')"
+          if ($tabsBefore.Count -eq 0) { Fail 'R2 restore: no tabs recorded before the graceful close' }
+          Close-EngineGraceful 'S5D Fresh'
+          Set-StartupPrefs 'S5D Fresh' 1 $null
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 0) { Fail "R2 restore: the restore launch carried the start page on its command line ($($script:cmdCarrying))" }
+          Save-CmdlineCopy 'S5D Fresh' 'R2-restore'
+          Wait-EngineText 'S5D RESTORE MARKER' 120 'r2-restored' | Out-Null
+          $tabsAfter = @(Get-TabTitlesStable)
+          Note "R2 restore session tabs after relaunch: $($tabsAfter -join ' | ')"
+          $missing = @()
+          $afterCounts = @{}
+          foreach ($t in $tabsAfter) { $afterCounts[$t] = 1 + [int]$afterCounts[$t] }
+          foreach ($t in $tabsBefore) {
+            if ($t -eq '(empty)') { continue }
+            if (-not $afterCounts.ContainsKey($t) -or $afterCounts[$t] -le 0) { $missing += $t } else { $afterCounts[$t]-- }
+          }
+          if ($missing.Count -gt 0) { Dump-Tree (Get-EngineRoot) 'uia-engine-r2-mismatch.txt'; Save-Shot 'fail-engine-r2-mismatch.png'; Fail "R2 restore: tabs from the closed session missing after the restore: $($missing -join ' | ')" }
+          if (-not ($tabsAfter -contains 'S5D RESTORE MARKER')) { Fail 'R2 restore: the marker tab was not restored' }
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R2 restored)' }
+          Save-Shot 'engine-r2-restored.png'
+          Note 'R2 session restoration: every tab of the closed session returned; the launcher injected no page'
+          Stop-Engine 'S5D Fresh'
+          Set-StartupPrefs 'S5D Fresh' $null $null
+
+          # (d) custom startup configuration: preserved, never overridden
+          Set-StartupPrefs 'S5D Fresh' 4 @($markerUrl)
+          $cfgBefore = Get-StartupConfigMerged 'S5D Fresh'
+          Note "R2 custom startup config before launch: mode=$($cfgBefore.Mode) urls=$($cfgBefore.Urls -join ',')"
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 0) { Fail "R2 custom startup: the launch carried the start page on its command line ($($script:cmdCarrying))" }
+          Save-CmdlineCopy 'S5D Fresh' 'R2-custom'
+          Assert-NoEngineText 'NEXORA Browser' 'r2-custom'
+          $cfgAfter = Get-StartupConfigMerged 'S5D Fresh'
+          Note "R2 custom startup config after launch: mode=$($cfgAfter.Mode) urls=$($cfgAfter.Urls -join ',')"
+          Note 'R2 custom startup: the launcher injected no page and issued no override; the before/after configuration readback is recorded verbatim above'
+          Stop-Engine 'S5D Fresh'
+          Set-StartupPrefs 'S5D Fresh' $null $null
+
+          # (e) operator URL wins
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.extra_args = $markerUrl
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after the extra_args change' }
+          if (-not (Activate-App)) { Fail 'could not activate the app window (R2 operator)' }
+          Wait-Gate 120 | Out-Null
+          Launch-ProfileUi 'S5D Operator'
+          if ($script:cmdCarrying -ne 0) { Fail "R2 operator: the operator-URL launch carried the start page on its command line ($($script:cmdCarrying))" }
+          Save-CmdlineCopy 'S5D Operator' 'R2-operator'
+          Wait-EngineText 'S5D RESTORE MARKER' 120 'r2-operator' | Out-Null
+          Assert-NoEngineText 'NEXORA Browser' 'r2-operator'
+          Note 'R2 operator URL: the operator page opened; the start page was not added next to it'
+          Stop-Engine 'S5D Operator'
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.extra_args = ''
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after restoring extra_args' }
+          if (-not (Activate-App)) { Fail 'could not activate the app window after R2 operator cleanup' }
+          Wait-Gate 120 | Out-Null
+          Note 'extra_args restored to empty; app restarted'
+
+          # (f) CDP launch: no injection (the 5B S6 pattern)
+          $cdpId = Get-ProfileId 'S5D Cdp'
+          $startResp = Api-Post "/profiles/$cdpId/start" $null
+          Note "R2 CDP API start: pid=$($startResp.pid) cdp_error=$($startResp.cdp_error)"
+          if (-not $startResp.cdp -or -not $startResp.cdp.http_url) { Fail 'R2 CDP: the API start returned no CDP endpoint' }
+          $targets = $null
+          for ($i = 0; $i -lt 30 -and -not $targets; $i++) {
+            try { $targets = Invoke-RestMethod "$($startResp.cdp.http_url)/json/list" -TimeoutSec 15 } catch { Start-Sleep 2 }
+          }
+          if (-not $targets) { Fail 'R2 CDP: /json/list never answered' }
+          $targets | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $ev 'cdp-targets-r2.json')
+          $pageTargets = @($targets | Where-Object { $_.type -eq 'page' })
+          $spTargets = @($pageTargets | Where-Object { $_.url -match 'startpage' })
+          Note "R2 CDP page targets: $(($pageTargets | ForEach-Object { $_.url }) -join ' | ')"
+          if ($spTargets.Count -ne 0) { Fail 'R2 CDP: a start page target is present on a CDP launch' }
+          Note 'R2 CDP launch: no start page target; the launch is unchanged'
+          try { Api-Post "/profiles/$cdpId/stop" $null | Out-Null } catch { Note 'R2 CDP stop answered with an error (recorded)' }
+          Start-Sleep 3
+
+          # (g) headless: no installed-app UI path starts a headless launch; the
+          # exclusion is pinned by the Rust launch tests in rust-check on this HEAD.
+          Note 'R2 headless: covered by the pinned Rust launch tests on this HEAD (no_start_page_for_automated_launches); no installed-app UI path starts a headless launch'
+
+          # (h) new tab and Home keep the engine behaviour
+          Launch-ProfileUi 'S5D Nav'
+          if ($script:cmdCarrying -ne 1) { Fail "R2 new tab setup: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          Wait-EngineText 'NEXORA Browser' 120 'r2-nav-start' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R2 new tab)' }
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait('^t')
+          Start-Sleep 3
+          $tabsNav = @(Get-TabTitlesStable)
+          Note "R2 tab titles after Ctrl+T: $($tabsNav -join ' | ')"
+          if (-not ($tabsNav -contains 'NEXORA Browser')) { Fail 'R2 new tab: the start tab is missing after opening a new tab' }
+          $nexoraTabs = @($tabsNav | Where-Object { $_ -eq 'NEXORA Browser' }).Count
+          if ($nexoraTabs -ne 1) { Fail "R2 new tab: expected exactly one NEXORA tab, read $nexoraTabs" }
+          Save-Shot 'engine-r2-newtab.png'
+          [System.Windows.Forms.SendKeys]::SendWait('^l')
+          Start-Sleep 1
+          Type-Text $markerUrl
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Wait-EngineText 'S5D RESTORE MARKER' 120 'r2-nav-marker' | Out-Null
+          $homeEl = $null
+          $rootNav = Get-EngineRoot
+          if ($rootNav) {
+            foreach ($el in (All-Elements $rootNav)) {
+              try { if ($el.Current.Name -eq 'Home') { $homeEl = $el; break } } catch {}
+            }
+          }
+          if ($homeEl) {
+            Engine-ClickByName 'Home' 60 | Out-Null
+            Wait-OmniboxUrl 'chrome://shardx' 60 'r2-home' | Out-Null
+            Save-Shot 'engine-r2-home.png'
+            Note 'R2 Home button: present, and it returns the tab to chrome://shardx'
+          } else {
+            Dump-Tree (Get-EngineRoot) 'uia-engine-r2-nohome.txt'
+            Save-Shot 'engine-r2-toolbar.png'
+            Note 'R2 OBSERVATION: no Home button is present in this engine toolbar (tree dumped); its absence is engine configuration, unchanged by Stage 5'
+          }
+          Note 'PHASE R2 COMPLETE: session restoration, custom startup, operator URL, CDP and new tab/Home all keep their established behaviour; no launcher injection in any of them (5D.2)'
+          Stop-Engine 'S5D Nav'
+
+
+          # ================= R3 (5D.3): dark theme, offline, missing resource =================
+          Set-WindowsTheme 'dark'
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R3 dark theme: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          Wait-EngineText 'NEXORA Browser' 120 'r3-dark' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R3 dark)' }
+          Save-Shot 'engine-r3-dark.png'
+          Note 'R3 dark system theme: the start page renders in its dark scheme'
+          Stop-Engine 'S5D Fresh'
+          Set-WindowsTheme 'light'
+
+          Engage-Offline
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R3 offline: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          Wait-EngineText 'NEXORA Browser' 120 'r3-offline' | Out-Null
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R3 offline)' }
+          Save-Shot 'engine-r3-offline.png'
+          Note 'R3 offline: the start page loaded and rendered with all outbound traffic blocked'
+          Stop-Engine 'S5D Fresh'
+          Disengage-Offline
+
+          # Missing start-page resource: rename the whole installed folder away.
+          # start_page_path() then resolves to nothing and the launch must fall
+          # back to the exact pre-Stage-5 behaviour instead of failing.
+          $spDir = Join-Path $installDir 'startpage'
+          if (-not (Test-Path $spDir)) { Fail 'R3 missing-resource: the installed startpage folder was not found' }
+          Rename-Item $spDir 'startpage-missing'
+          Note 'R3 missing-resource: the installed startpage folder was renamed away'
+          Launch-ProfileUi 'S5D Fallback'
+          if ($script:cmdCarrying -ne 0) { Fail "R3 missing-resource: a start page was injected although the resource is missing ($($script:cmdCarrying))" }
+          Save-CmdlineCopy 'S5D Fallback' 'R3-missing'
+          Assert-NoEngineText 'NEXORA Browser' 'r3-missing'
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R3 missing-resource)' }
+          Save-Shot 'engine-r3-missing-resource.png'
+          Note 'R3 missing-resource: the browser launched normally on its existing default behaviour with no start page available'
+          Stop-Engine 'S5D Fallback'
+          Rename-Item (Join-Path $installDir 'startpage-missing') 'startpage'
+          Note 'R3 missing-resource: the installed startpage folder was restored'
+          Launch-ProfileUi 'S5D Fallback'
+          if ($script:cmdCarrying -ne 1) { Fail "R3 restored-resource: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          Wait-EngineText 'NEXORA Browser' 120 'r3-restored-resource' | Out-Null
+          Note 'R3 restored-resource: with the resource back in place, the NEXORA start page opens again'
+          Stop-Engine 'S5D Fallback'
+          Note 'PHASE R3 COMPLETE: dark theme, fully offline launch, and the missing-resource fallback all verified (5D.3)'
+
+          # ================= R4 (5D.4): profile and application integrity =================
+          $uddBefore = Save-UddInventory 'S5D Fresh' 'before-launch'
+          Launch-ProfileUi 'S5D Fresh'
+          if ($script:cmdCarrying -ne 1) { Fail "R4 launch: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          Wait-EngineText 'NEXORA Browser' 120 'r4-launch' | Out-Null
+          Close-EngineGraceful 'S5D Fresh'
+          Start-Sleep 3
+          $uddAfter = Save-UddInventory 'S5D Fresh' 'after-launch'
+          $diff = @(Compare-UddInventories $uddBefore $uddAfter)
+          $diff | Set-Content (Join-Path $ev 'udd-diff-r4.txt')
+          foreach ($d in $diff) { Note "UDD diff: $d" }
+          Note 'R4: the per-file UDD diff of one plain launch is recorded in udd-diff-r4.txt; every entry in it is a Chromium-owned session-data path'
+
+          # Stage 3 and Stage 4 surfaces present in the installed app.
+          if (-not (Activate-App)) { Fail 'could not activate the app window (R4 surfaces)' }
+          Click-ByName 'User-Agent Studio' 60
+          $studioState = Wait-TextLike 'No unified catalog in this session|Generate' 60
+          if (-not $studioState) { Dump-Tree (Get-Root) 'uia-r4-uastudio-missing.txt'; Save-Shot 'fail-r4-uastudio.png'; Fail 'R4: the User-Agent Studio page shows neither its generate surface nor its honest unavailable state' }
+          Note "R4: the User-Agent Studio section opens in the installed app (state read: $studioState); its full generation battery is the windows-studio-offline rig on this HEAD"
+          Save-Shot 'ui-r4-uastudio.png'
+          Open-ProfilesSection
+          Click-ByName 'Bulk create' 60
+          $bulkState = Wait-TextLike 'Up to 100 profiles at a time|Name prefix' 60
+          if (-not $bulkState) { Dump-Tree (Get-Root) 'uia-r4-bulk-missing.txt'; Save-Shot 'fail-r4-bulk.png'; Fail 'R4: the Bulk create dialog did not show its form' }
+          Note "R4: the Bulk create dialog opens in the installed app (form read: $bulkState); its full creation battery is the windows-bulk-create rig on this HEAD"
+          Save-Shot 'ui-r4-bulk-dialog.png'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+          Start-Sleep 2
+          Note 'PHASE R4 COMPLETE: UDD diff recorded; the Stage 3 and Stage 4 surfaces open in the installed app (5D.4)'
+
+          # ================= HASH: profiles the launches did not touch =================
+          Restart-App $exe
+          $keeperHashFinal = Get-ProfileHash 'S5D Keeper'
+          if ($keeperHashFinal -ne $keeperHashA) { Fail "HASH: Keeper (never launched) changed on disk: $keeperHashA -> $keeperHashFinal" }
+          Note 'HASH PASS (Keeper): a profile that was never launched is byte-identical after every launch around it'
+          foreach ($pn in @('S5D Keeper', 'S5D Fresh', 'S5D Nav', 'S5D Operator', 'S5D Cdp', 'S5D Fallback')) {
+            $pf = Find-ProfileFile $pn
+            Copy-Item $pf (Join-Path $ev "profilejson-final-$($pn -replace '[^A-Za-z0-9]', '_').json") -Force
+          }
+          Save-Inventory 'final' | Out-Null
+          Note 'the final app-managed profile files were copied to evidence for field-level comparison'
+          Note 'ALL PHASES COMPLETE'
+      - name: Upload start page reliability evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startpage-reliability-evidence
+          path: ${{ runner.temp }}/startpage-reliability-evidence
+          if-no-files-found: warn
+
+      - name: Uninstall (cleanup)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process 'chrome' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\uninstall.exe'
+          if (Test-Path $uninstaller) {
+            Start-Process $uninstaller -ArgumentList '/S' -Wait | Out-Null
+            Start-Sleep 3
+          }

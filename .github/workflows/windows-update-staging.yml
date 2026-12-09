@@ -130,7 +130,7 @@ jobs:
 
       - name: Build Tauri bundle (no updater artifacts, no signing secrets)
         shell: bash
-        run: npx tauri build --target x86_64-pc-windows-msvc --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - name: Packaging identity assertions
         shell: pwsh

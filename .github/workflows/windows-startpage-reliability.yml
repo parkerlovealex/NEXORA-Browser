@@ -1076,13 +1076,14 @@ jobs:
           New-UiProfile 'S5D Operator'
           New-UiProfile 'S5D Cdp'
           New-UiProfile 'S5D Fallback'
+          New-UiProfile 'S5D Custom'
           $invA = Save-Inventory 'a-created'
           $keeperHashA = $invA['S5D Keeper']
-          foreach ($pn in @('S5D Keeper', 'S5D Fresh', 'S5D Nav', 'S5D Operator', 'S5D Cdp', 'S5D Fallback')) {
+          foreach ($pn in @('S5D Keeper', 'S5D Fresh', 'S5D Nav', 'S5D Operator', 'S5D Cdp', 'S5D Fallback', 'S5D Custom')) {
             $pf = Find-ProfileFile $pn
             Copy-Item $pf (Join-Path $ev "profilejson-a-$($pn -replace '[^A-Za-z0-9]', '_').json") -Force
           }
-          Note "PHASE SETUP COMPLETE: 6 profiles created; Keeper hash $keeperHashA; the app-managed profile files were copied to evidence"
+          Note "PHASE SETUP COMPLETE: 7 profiles created; Keeper hash $keeperHashA; the app-managed profile files were copied to evidence"
 
           # ================= R1 (5D.1): first launch, repeated launch, close/reopen, cold start =================
           Launch-ProfileUi 'S5D Fresh'
@@ -1187,19 +1188,28 @@ jobs:
           Stop-Engine 'S5D Fresh'
           Set-StartupPrefs 'S5D Fresh' $null $null
 
-          # (d) custom startup configuration: preserved, never overridden
-          Set-StartupPrefs 'S5D Fresh' 4 @($markerUrl)
-          $cfgBefore = Get-StartupConfigMerged 'S5D Fresh'
+          # (d) custom startup configuration: preserved, never overridden.
+          # A dedicated profile whose browser is closed gracefully first:
+          # after an ungraceful stop this engine restores the killed
+          # session tabs on the next launch (the 5C run-5 observation),
+          # and those restored tabs are session content, not injection —
+          # they would mask exactly what this phase measures.
+          Launch-ProfileUi 'S5D Custom'
+          if ($script:cmdCarrying -ne 1) { Fail "R2 custom setup: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
+          Wait-EngineText 'NEXORA Browser' 120 'r2-custom-setup' | Out-Null
+          Close-EngineGraceful 'S5D Custom'
+          Set-StartupPrefs 'S5D Custom' 4 @($markerUrl)
+          $cfgBefore = Get-StartupConfigMerged 'S5D Custom'
           Note "R2 custom startup config before launch: mode=$($cfgBefore.Mode) urls=$($cfgBefore.Urls -join ',')"
-          Launch-ProfileUi 'S5D Fresh'
+          Launch-ProfileUi 'S5D Custom'
           if ($script:cmdCarrying -ne 0) { Fail "R2 custom startup: the launch carried the start page on its command line ($($script:cmdCarrying))" }
-          Save-CmdlineCopy 'S5D Fresh' 'R2-custom'
+          Save-CmdlineCopy 'S5D Custom' 'R2-custom'
           Assert-NoEngineText 'NEXORA Browser' 'r2-custom'
-          $cfgAfter = Get-StartupConfigMerged 'S5D Fresh'
+          $cfgAfter = Get-StartupConfigMerged 'S5D Custom'
           Note "R2 custom startup config after launch: mode=$($cfgAfter.Mode) urls=$($cfgAfter.Urls -join ',')"
           Note 'R2 custom startup: the launcher injected no page and issued no override; the before/after configuration readback is recorded verbatim above'
-          Stop-Engine 'S5D Fresh'
-          Set-StartupPrefs 'S5D Fresh' $null $null
+          Stop-Engine 'S5D Custom'
+          Set-StartupPrefs 'S5D Custom' $null $null
 
           # (e) operator URL wins
           Close-App
@@ -1372,7 +1382,7 @@ jobs:
           $keeperHashFinal = Get-ProfileHash 'S5D Keeper'
           if ($keeperHashFinal -ne $keeperHashA) { Fail "HASH: Keeper (never launched) changed on disk: $keeperHashA -> $keeperHashFinal" }
           Note 'HASH PASS (Keeper): a profile that was never launched is byte-identical after every launch around it'
-          foreach ($pn in @('S5D Keeper', 'S5D Fresh', 'S5D Nav', 'S5D Operator', 'S5D Cdp', 'S5D Fallback')) {
+          foreach ($pn in @('S5D Keeper', 'S5D Fresh', 'S5D Nav', 'S5D Operator', 'S5D Cdp', 'S5D Fallback', 'S5D Custom')) {
             $pf = Find-ProfileFile $pn
             Copy-Item $pf (Join-Path $ev "profilejson-final-$($pn -replace '[^A-Za-z0-9]', '_').json") -Force
           }

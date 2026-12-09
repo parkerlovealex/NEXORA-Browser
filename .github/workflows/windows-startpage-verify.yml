@@ -1063,7 +1063,13 @@ jobs:
             Start-Sleep 3
             $tabsHome = @(Get-TabTitlesStable)
             Note "V3 tab titles after Home: $($tabsHome -join ' | ')"
-            if (-not ($tabsHome -contains 'New Tab')) { Fail 'V3: the Home button did not return the tab to the engine start page' }
+            # The engine start page shows its own document title
+            # 'ShardBrowser' when it is reached by navigation (the
+            # Home button; the same title the engine's own launch tab
+            # carried throughout Stage 5B), while a fresh Ctrl+T tab
+            # labels it 'New Tab' (rig runs 3-4). Either is the
+            # engine page; the marker must be gone either way.
+            if (-not ($tabsHome -contains 'ShardBrowser') -and -not ($tabsHome -contains 'New Tab')) { Fail 'V3: the Home button did not return the tab to the engine start page' }
             Assert-NoEngineText 'S5C RESTORE MARKER' 'v3-home'
             Save-Shot 'engine-v3-home.png'
             Note 'V3 Home button: present, and it returns the tab to the engine start page'

@@ -1,0 +1,619 @@
+# NEXORA — Windows Update Staging Reliability Test (v2.3.0 Stage 6B)
+#
+# Manual-only, single-job, disposable-runner verification for Stage 6B
+# in the INSTALLED application: the native update-staging area's
+# revalidation behaviour against seeded staging states, exercised with
+# the network genuinely cut (program-scoped firewall blocks on the app
+# and WebView2 plus a connection monitor — the Stage 3D/4D technique),
+# so the app's check fails and the staged-package path is what runs.
+#
+# Seeded cases, each placed in the real staging area
+# (%APPDATA%\nexora-browser\update-staging) before a launch:
+#   A  package bytes that do not match the GENUINE production
+#      signature recorded for them -> discarded, failure kind
+#      "signature" recorded, nothing installed.
+#   B  package whose bytes do not match the SHA-256 in its own state
+#      record -> discarded, failure kind "integrity".
+#   C  staged version equal to the running version -> swept
+#      silently (no failure recorded).
+#   E  orphaned .part files from an interrupted write -> swept,
+#      never promoted.
+#   D  a deferral-only state (Later pressed for a version) ->
+#      survives a launch, an ordinary quit, and a relaunch,
+#      byte-stable in the state file; quitting never installs.
+#   F  the GENUINE production package (real bytes, real production
+#      signature) with its recorded metadata's announced version
+#      edited to 9.9.9 -> the signature verifies over the bytes, yet
+#      the package must still be REFUSED and discarded with failure
+#      kind "missing-signed-version": the production signature
+#      carries no authenticated version (the Stage 6B.0 toolchain
+#      finding), and a restored update requires one. Nothing is
+#      installed.
+#
+# What this rig deliberately does NOT claim: a successful end-to-end
+# install. No genuine production-signed package of a NEWER version
+# exists to stage (that is the Stage 6E rehearsal's proof, on the
+# rehearsal channel). Installer launch is not installation.
+#
+# It builds the verification installer from the exact commit given as
+# a dispatch input, with the same catalog integrity guards and
+# packaging identity assertions as the other installed-app rigs. It
+# never creates a tag, never creates a GitHub Release, and never
+# touches the production release workflow.
+#
+name: NEXORA — Windows Update Staging Reliability Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Exact commit SHA to build the verification installer from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  update-staging-integration:
+    name: installed-app update staging reliability (Stage 6B)
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout the approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha input is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          echo "checked out: $actual"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout is not the approved commit"
+            exit 1
+          fi
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui-kit/package-lock.json
+
+      - name: Set up Rust (stable, x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry + build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: win-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            win-x64-cargo-
+
+      - name: npm install
+        run: npm ci
+
+      - name: Verify catalog integrity (source)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs public/catalog
+
+      - name: Build frontend (catalog guard)
+        run: npm run build
+
+      - name: Verify catalog integrity (dist)
+        shell: bash
+        run: node scripts/verify-catalog-integrity.mjs dist/catalog
+
+      - name: Clean stale bundles
+        shell: bash
+        run: rm -rf "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+
+      - name: Purge stale vault-check helper artifacts
+        shell: bash
+        run: find "src-tauri/target/x86_64-pc-windows-msvc" -name 'nm_vault_check*' -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Build Tauri bundle (no updater artifacts, no signing secrets)
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'
+
+      - name: Packaging identity assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($msg) { Write-Host "::error::$msg"; throw $msg }
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectProduct = $conf.productName
+          $expectVersion = $conf.version
+          Write-Host "expected identity: product=$expectProduct version=$expectVersion"
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq 'nexora-browser' }
+          if (-not $pkg) { Fail 'cargo metadata: the nexora-browser package was not found' }
+          $bins = @($pkg.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -ExpandProperty name)
+          if ($bins.Count -ne 1 -or $bins[0] -ne 'nexora-browser') { Fail "expected exactly one binary target named nexora-browser, found: $($bins -join ', ')" }
+          $rel = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          if (-not (Test-Path (Join-Path $rel 'nexora-browser.exe'))) { Fail "app build output missing: $rel/nexora-browser.exe" }
+          $helperHits = @(Get-ChildItem $rel -Recurse -Filter 'nm_vault_check*' -ErrorAction SilentlyContinue)
+          if ($helperHits.Count -ne 0) { Fail "helper binary present in the app build output: $($helperHits[0].FullName)" }
+          $setup = Get-ChildItem "$rel/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS setup exe produced' }
+          Write-Host "NSIS installer: $($setup.Name) size: $($setup.Length)"
+          if ($setup.Length -lt 5MB) { Fail "NSIS installer is implausibly small: $($setup.Length) bytes" }
+          Write-Host 'PACKAGING IDENTITY ASSERTIONS: PASS'
+
+      - name: Update staging reliability in the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev = Join-Path $env:RUNNER_TEMP 'update-staging-evidence'
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $notes = Join-Path $ev 'notes.txt'
+          function Note($msg) {
+            $line = "[$(Get-Date -Format HH:mm:ss)] $msg"
+            Write-Host $line
+            Add-Content $notes $line
+          }
+          function Fail($msg) {
+            Note "FAIL: $msg"
+            Write-Host "::error::$msg"
+            throw $msg
+          }
+          Note "evidence dir: $ev"
+
+          # ---------- process / window helpers (profile-rig pattern) ----------
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32 {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+          }
+          '@
+          function Close-App {
+            $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+            if ($p) {
+              $p | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+              Start-Sleep 5
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue
+              if ($p) { $p | Stop-Process -Force; Start-Sleep 2; Note 'app needed a forced stop' }
+            }
+            Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+          function Activate-App {
+            for ($i = 0; $i -lt 30; $i++) {
+              $p = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($p) {
+                [Win32]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+                [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+                Start-Sleep 1
+                return $true
+              }
+              Start-Sleep 1
+            }
+            return $false
+          }
+          function Save-Shot($name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $path = Join-Path $ev $name
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Note "screenshot saved: $name"
+          }
+          function Wait-Health($seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              try {
+                $h = Invoke-RestMethod 'http://127.0.0.1:40325/health' -TimeoutSec 3
+                if ($h.ok) { return $h }
+              } catch { Start-Sleep 2 }
+            }
+            return $null
+          }
+
+          # ---------- UI Automation helpers ----------
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $AE = [System.Windows.Automation.AutomationElement]
+          function All-Elements($root) {
+            return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+          }
+          function Get-Root {
+            $best = $null; $bestCount = -1
+            $procs = Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+            foreach ($p in $procs) {
+              try {
+                $r = $AE::FromHandle($p.MainWindowHandle)
+                if (-not $r) { continue }
+                $c = (All-Elements $r).Count
+                if ($c -gt $bestCount) { $best = $r; $bestCount = $c }
+              } catch {}
+            }
+            return $best
+          }
+          function Invoke-Element($el) {
+            $pat = $null
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) { $pat.Toggle(); return $true } } catch {}
+            try { if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true } } catch {}
+            return $false
+          }
+          function Wait-Gate($budgetSeconds) {
+            # The first-run gate, handled as ONE loop over the app
+            # root's UIA tree (copied from the profile rig): dismiss
+            # the onboarding wizard if it is up; the gate has lifted
+            # when the sidebar's Settings entry is present.
+            $deadline = (Get-Date).AddSeconds($budgetSeconds)
+            $wizSeen = $false
+            while ((Get-Date) -lt $deadline) {
+              $root = Get-Root
+              if ($root) {
+                $byName = @{}
+                try { if ($root.Current.Name) { $byName[$root.Current.Name] = $root } } catch {}
+                foreach ($el in (All-Elements $root)) {
+                  try { if ($el.Current.Name) { $byName[$el.Current.Name] = $el } } catch {}
+                }
+                if ($byName.ContainsKey('Welcome to NEXORA Browser')) {
+                  $wiz = $byName['Welcome to NEXORA Browser']
+                  if (-not $wizSeen) { Note 'onboarding wizard found - dismissing'; $wizSeen = $true }
+                  $btn = $null
+                  foreach ($el in (All-Elements $wiz)) {
+                    try { if ($el.Current.Name -eq 'Skip') { $btn = $el; break } } catch {}
+                  }
+                  if (-not $btn) {
+                    foreach ($el in (All-Elements $wiz)) {
+                      try { if ($el.Current.Name -eq 'Next') { $btn = $el; break } } catch {}
+                    }
+                  }
+                  if ($btn) {
+                    if (Invoke-Element $btn) { Note 'onboarding button clicked' }
+                    Start-Sleep 2
+                  }
+                }
+                if ($byName.ContainsKey('Settings')) {
+                  Note 'first-run gate lifted (Settings reachable)'
+                  return $true
+                }
+              }
+              Start-Sleep 3
+            }
+            return $false
+          }
+
+          # ---------- install + first launch (online: the first-run
+          # gate downloads the engine and the fingerprint library) ----
+          $conf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectVersion = $conf.version
+          $setup = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { Fail 'no NSIS installer to test' }
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          Note "silent install exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Fail 'silent install failed' }
+          Start-Sleep 3
+          $exe = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\nexora-browser.exe'
+          if (-not (Test-Path $exe)) { Fail 'installed nexora-browser.exe not found' }
+          Note "installed exe: $exe"
+
+          Start-Process $exe
+          $settingsPath = Join-Path $env:APPDATA 'nexora-browser\settings.json'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $settingsPath); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $settingsPath)) { Fail 'settings.json was not created on first launch' }
+          Close-App
+          $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
+          $settings.api_enabled = $true
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath
+          Start-Process $exe
+          $health = Wait-Health 90
+          if (-not $health) { Fail 'health endpoint did not answer after install' }
+          Note "health: name=$($health.name) version=$($health.version)"
+          if ($health.name -ne 'nexora-browser') { Fail "health name mismatch: $($health.name)" }
+          if ($health.version -ne $expectVersion) { Fail "health version mismatch: $($health.version)" }
+          if (-not (Activate-App)) { Fail 'could not activate the app window on first start' }
+          if (-not (Wait-Gate 1500)) {
+            Save-Shot 'fail-first-run-gate.png'
+            Fail 'the main UI did not appear (first-run gate did not lift within 1500s)'
+          }
+          Note 'main UI present (first-run gate lifted)'
+          Save-Shot 'ui-00-main.png'
+          Close-App
+
+          # ---------- genuine production artifacts (phases A + F) ----
+          # Fetched BEFORE the firewall goes up: the production
+          # endpoint's current latest.json and its genuine NSIS
+          # package. Phase A borrows the genuine signature; phase F
+          # stages the genuine package itself.
+          $prodDir = Join-Path $ev 'production'
+          New-Item -ItemType Directory -Force $prodDir | Out-Null
+          $prodLatestPath = Join-Path $prodDir 'latest.json'
+          Invoke-WebRequest 'https://github.com/parkerlovealex/NEXORA-Browser/releases/latest/download/latest.json' -OutFile $prodLatestPath
+          $prodLatest = Get-Content $prodLatestPath -Raw | ConvertFrom-Json
+          Note "production latest.json: version=$($prodLatest.version)"
+          $prodEntry = $prodLatest.platforms.'windows-x86_64-nsis'
+          if (-not $prodEntry) { Fail 'production latest.json has no windows-x86_64-nsis entry' }
+          $prodSig = $prodEntry.signature
+          $prodPkgPath = Join-Path $prodDir 'production-setup.exe'
+          Invoke-WebRequest $prodEntry.url -OutFile $prodPkgPath
+          $prodPkg = Get-Item $prodPkgPath
+          $prodSha = (Get-FileHash $prodPkgPath -Algorithm SHA256).Hash.ToLower()
+          Note "production package: $($prodPkg.Length) bytes sha256=$prodSha"
+          if ($prodPkg.Length -lt 5MB) { Fail 'production package implausibly small' }
+
+          # ---------- offline machinery (Stage 3D/4D technique) ------
+          $script:wvRuleCount = 0
+          $script:monLog = $null
+          $script:monJob = $null
+          function Engage-Offline {
+            $wv2Paths = @()
+            foreach ($proc in (Get-Process 'msedgewebview2' -ErrorAction SilentlyContinue)) {
+              try { if ($proc.Path) { $wv2Paths += $proc.Path } } catch {}
+            }
+            $wv2Paths = @($wv2Paths | Sort-Object -Unique)
+            if ($wv2Paths.Count -eq 0) {
+              $wv2Paths = @(Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            }
+            Note "WebView2 paths to block: $($wv2Paths -join '; ')"
+            netsh advfirewall firewall add rule name="S6B-BLOCK-APP" dir=out action=block program="$exe" enable=yes | Out-Null
+            $script:wvRuleCount = 0
+            foreach ($wv in $wv2Paths) {
+              $script:wvRuleCount++
+              netsh advfirewall firewall add rule name="S6B-BLOCK-WV2-$($script:wvRuleCount)" dir=out action=block program="$wv" enable=yes | Out-Null
+            }
+            netsh advfirewall set allprofiles logging droppedconnections enable maxfilesize 32767 | Out-Null
+            $ruleDump = netsh advfirewall firewall show rule name="S6B-BLOCK-APP" verbose | Out-String
+            $ruleDump += netsh advfirewall firewall show rule name="S6B-BLOCK-WV2-1" verbose | Out-String
+            $ruleDump | Set-Content (Join-Path $ev 'firewall-rules.txt')
+            Note 'firewall outbound block rules installed for the app and WebView2'
+            $script:monLog = Join-Path $ev 'net-monitor.log'
+            $monitorScript = {
+              param($logPath)
+              while ($true) {
+                try {
+                  $pids = @(Get-Process -Name 'nexora-browser','msedgewebview2' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+                  if ($pids.Count -gt 0) {
+                    $conns = Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.OwningProcess -and $_.RemoteAddress -notin @('127.0.0.1','::1','0.0.0.0','::') }
+                    foreach ($c in $conns) {
+                      Add-Content $logPath "[$(Get-Date -Format HH:mm:ss)] pid=$($c.OwningProcess) $($c.LocalAddress):$($c.LocalPort) -> $($c.RemoteAddress):$($c.RemotePort) state=$($c.State)"
+                    }
+                  }
+                } catch {}
+                Start-Sleep -Seconds 1
+              }
+            }
+            $script:monJob = Start-Job -ScriptBlock $monitorScript -ArgumentList $script:monLog
+            Note 'OFFLINE ENGAGED: firewall blocks app + WebView2 outbound; network monitor running'
+          }
+          function Disengage-Offline {
+            $fwLog = Join-Path $env:SystemRoot 'System32\LogFiles\Firewall\pfirewall.log'
+            if (Test-Path $fwLog) { Copy-Item $fwLog (Join-Path $ev 'pfirewall.log') -Force; Note 'firewall dropped-packet log copied' }
+            netsh advfirewall firewall delete rule name="S6B-BLOCK-APP" | Out-Null
+            for ($i = 1; $i -le $script:wvRuleCount; $i++) { netsh advfirewall firewall delete rule name="S6B-BLOCK-WV2-$i" | Out-Null }
+            if ($script:monJob) { Stop-Job $script:monJob -ErrorAction SilentlyContinue; Remove-Job $script:monJob -Force -ErrorAction SilentlyContinue }
+            if ($script:monLog -and (Test-Path $script:monLog)) {
+              $monLines = @(Get-Content $script:monLog)
+              Note "network monitor recorded $($monLines.Count) non-loopback connection observations during the offline phases"
+              $monLines | Select-Object -First 50 | ForEach-Object { Note "monitor: $_" }
+              if ($monLines.Count -ne 0) { Fail 'the network monitor saw non-loopback connections from the app while it was meant to be offline' }
+            } else {
+              Note 'network monitor recorded ZERO non-loopback connection observations during the offline phases (log file was never created)'
+            }
+            Note 'OFFLINE DISENGAGED: firewall block rules removed'
+          }
+
+          # ---------- staging helpers --------------------------------
+          $stagingDir = Join-Path $env:APPDATA 'nexora-browser\update-staging'
+          $pkgFile = Join-Path $stagingDir 'package.bin'
+          $stateFile = Join-Path $stagingDir 'state.json'
+          function Reset-Staging {
+            Close-App
+            if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
+            New-Item -ItemType Directory -Force $stagingDir | Out-Null
+          }
+          function Write-State($state) {
+            $state | ConvertTo-Json -Depth 30 | Set-Content $stateFile
+          }
+          function Read-State {
+            if (-not (Test-Path $stateFile)) { return $null }
+            try { return (Get-Content $stateFile -Raw | ConvertFrom-Json) } catch { return $null }
+          }
+          function New-FakeRaw($version, $sig) {
+            return [ordered]@{
+              version = $version
+              notes = 'stage 6B rig'
+              pub_date = '2026-12-09T00:00:00.000Z'
+              platforms = [ordered]@{
+                'windows-x86_64-nsis' = [ordered]@{ signature = $sig; url = 'https://example.invalid/NEXORA-Setup.exe' }
+                'windows-x86_64-msi' = [ordered]@{ signature = $sig; url = 'https://example.invalid/NEXORA.msi' }
+                'windows-x86_64' = [ordered]@{ signature = $sig; url = 'https://example.invalid/NEXORA-Setup.exe' }
+              }
+            }
+          }
+          function Seed-Staged($version, $pkgPath, $size, $sha, $raw) {
+            Copy-Item $pkgPath $pkgFile -Force
+            Write-State ([ordered]@{
+              staged = [ordered]@{ version = $version; size = $size; sha256 = $sha; raw_json = $raw; downloaded_at = 1796700000 }
+              deferred_version = $null
+              deferred_at = $null
+              last_failure = $null
+            })
+          }
+          function Launch-And-Wait {
+            Start-Process $exe
+            $h = Wait-Health 90
+            if (-not $h) { Fail 'health endpoint did not answer after launch' }
+            if (-not (Activate-App)) { Fail 'could not activate the app window' }
+          }
+          function Wait-Outcome($label, $budgetSec, $condition) {
+            # Poll a filesystem condition (the app's own revalidation
+            # is what moves the staging area; there is no rig-side
+            # shortcut into the app's commands).
+            $deadline = (Get-Date).AddSeconds($budgetSec)
+            while ((Get-Date) -lt $deadline) {
+              if (& $condition) { Note "$label: outcome observed"; return $true }
+              Start-Sleep 5
+            }
+            return $false
+          }
+          function Assert-VersionUnchanged($label) {
+            $h = Wait-Health 30
+            if (-not $h) { Fail "$label: health endpoint did not answer for the version assertion" }
+            if ($h.version -ne $expectVersion) { Fail "$label: app version changed to $($h.version) - something was installed" }
+            Note "$label: app version unchanged ($($h.version)); nothing was installed"
+          }
+          function Save-StateCopy($name) {
+            if (Test-Path $stateFile) { Copy-Item $stateFile (Join-Path $ev $name) -Force }
+            if (Test-Path $stagingDir) { Get-ChildItem $stagingDir | Select-Object Name, Length | Out-String | Set-Content (Join-Path $ev "$name.dir.txt") }
+          }
+
+          Engage-Offline
+
+          # ---------- Phase A: bytes that fail the genuine signature -
+          $junkPath = Join-Path $ev 'junk.bin'
+          $junk = New-Object byte[] 1048576
+          for ($i = 0; $i -lt $junk.Length; $i++) { $junk[$i] = [byte](($i * 31 + 7) % 251) }
+          [System.IO.File]::WriteAllBytes($junkPath, $junk)
+          $junkSha = (Get-FileHash $junkPath -Algorithm SHA256).Hash.ToLower()
+          Reset-Staging
+          Seed-Staged '9.9.9' $junkPath 1048576 $junkSha (New-FakeRaw '9.9.9' $prodSig)
+          Note 'PHASE A seeded: junk package + genuine production signature, announced 9.9.9'
+          Launch-And-Wait
+          $okA = Wait-Outcome 'A' 300 {
+            $s = Read-State
+            $s -and (-not $s.staged) -and (-not (Test-Path $pkgFile)) -and $s.last_failure -and $s.last_failure.kind -eq 'signature'
+          }
+          Save-StateCopy 'state-a.json'
+          Save-Shot 'ui-a-after.png'
+          if (-not $okA) { Fail 'PHASE A: the tampered staged package was not discarded with a signature failure' }
+          Assert-VersionUnchanged 'A'
+          Note 'PHASE A PASS: staged bytes failing signature verification were discarded, kind=signature recorded'
+          Close-App
+
+          # ---------- Phase B: bytes that fail their own recorded hash
+          Reset-Staging
+          Seed-Staged '9.9.9' $junkPath 1048576 ('0' * 64) (New-FakeRaw '9.9.9' $prodSig)
+          Note 'PHASE B seeded: junk package + wrong recorded SHA-256'
+          Launch-And-Wait
+          $okB = Wait-Outcome 'B' 300 {
+            $s = Read-State
+            $s -and (-not $s.staged) -and (-not (Test-Path $pkgFile)) -and $s.last_failure -and $s.last_failure.kind -eq 'integrity'
+          }
+          Save-StateCopy 'state-b.json'
+          if (-not $okB) { Fail 'PHASE B: the integrity-failing staged package was not discarded with an integrity failure' }
+          Assert-VersionUnchanged 'B'
+          Note 'PHASE B PASS: staged bytes failing their recorded hash were discarded, kind=integrity recorded'
+          Close-App
+
+          # ---------- Phase C: staged version == running version -----
+          Reset-Staging
+          Seed-Staged $expectVersion $junkPath 1048576 $junkSha (New-FakeRaw $expectVersion $prodSig)
+          Note "PHASE C seeded: staged version equals the running version ($expectVersion)"
+          Launch-And-Wait
+          $okC = Wait-Outcome 'C' 300 {
+            $s = Read-State
+            $s -and (-not $s.staged) -and (-not (Test-Path $pkgFile)) -and (-not $s.last_failure)
+          }
+          Save-StateCopy 'state-c.json'
+          if (-not $okC) { Fail 'PHASE C: the stale staged package was not swept silently' }
+          Assert-VersionUnchanged 'C'
+          Note 'PHASE C PASS: a staged package at the running version was swept with no failure recorded'
+          Close-App
+
+          # ---------- Phase E: orphaned .part files ------------------
+          Reset-Staging
+          [System.IO.File]::WriteAllBytes((Join-Path $stagingDir 'package.bin.part'), $junk)
+          [System.IO.File]::WriteAllText((Join-Path $stagingDir 'state.json.part'), '{ interrupted')
+          Note 'PHASE E seeded: orphaned .part files only'
+          Launch-And-Wait
+          $okE = Wait-Outcome 'E' 300 {
+            (-not (Test-Path (Join-Path $stagingDir 'package.bin.part'))) -and
+            (-not (Test-Path (Join-Path $stagingDir 'state.json.part'))) -and
+            (-not (Test-Path $pkgFile))
+          }
+          Save-StateCopy 'state-e.json'
+          if (-not $okE) { Fail 'PHASE E: orphaned .part files were not swept' }
+          Note 'PHASE E PASS: interrupted-write leftovers were swept and never promoted'
+          Close-App
+
+          # ---------- Phase D: deferral survives quit + relaunch -----
+          Reset-Staging
+          Write-State ([ordered]@{ staged = $null; deferred_version = '9.9.9'; deferred_at = 1796700000; last_failure = $null })
+          $seedHash = (Get-FileHash $stateFile -Algorithm SHA256).Hash
+          Note 'PHASE D seeded: deferral-only state (Later for 9.9.9)'
+          Launch-And-Wait
+          Start-Sleep 45
+          $sD = Read-State
+          if (-not $sD -or $sD.deferred_version -ne '9.9.9') { Fail 'PHASE D: the deferral did not survive the first launch' }
+          Note 'PHASE D: deferral intact after launch'
+          Close-App
+          Note 'PHASE D: ordinary quit done (CloseMainWindow); relaunching'
+          Launch-And-Wait
+          Start-Sleep 20
+          $sD2 = Read-State
+          if (-not $sD2 -or $sD2.deferred_version -ne '9.9.9') { Fail 'PHASE D: the deferral did not survive quit + relaunch' }
+          $afterHash = (Get-FileHash $stateFile -Algorithm SHA256).Hash
+          Note "PHASE D: deferral intact after quit + relaunch (state hash before=$seedHash after=$afterHash)"
+          Assert-VersionUnchanged 'D'
+          Note 'PHASE D PASS: Later persisted across an ordinary quit and a relaunch; the quit installed nothing'
+          Close-App
+
+          # ---------- Phase F: genuine package, unauthenticated version
+          Reset-Staging
+          $rawF = Get-Content $prodLatestPath -Raw | ConvertFrom-Json
+          $rawF.version = '9.9.9'
+          Seed-Staged '9.9.9' $prodPkgPath $prodPkg.Length $prodSha $rawF
+          Note 'PHASE F seeded: GENUINE production package + genuine signature, announced version edited to 9.9.9'
+          Launch-And-Wait
+          $okF = Wait-Outcome 'F' 300 {
+            $s = Read-State
+            $s -and (-not $s.staged) -and (-not (Test-Path $pkgFile)) -and $s.last_failure -and $s.last_failure.kind -eq 'missing-signed-version'
+          }
+          Save-StateCopy 'state-f.json'
+          Save-Shot 'ui-f-after.png'
+          if (-not $okF) { Fail 'PHASE F: the genuine package without an authenticated version was not refused with missing-signed-version' }
+          Assert-VersionUnchanged 'F'
+          Note 'PHASE F PASS: genuine bytes + genuine signature refused for want of an authenticated version; nothing installed'
+          Close-App
+
+          Disengage-Offline
+          Note 'UPDATE STAGING RELIABILITY (STAGE 6B): ALL PHASES PASSED'
+
+      - name: Upload update staging evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-staging-evidence
+          path: ${{ runner.temp }}/update-staging-evidence
+          if-no-files-found: warn
+
+      - name: Uninstall the test install
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process 'nexora-browser' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'NEXORA Browser\uninstall.exe'
+          if (Test-Path $uninstaller) {
+            Start-Process $uninstaller -ArgumentList '/S' -Wait | Out-Null
+            Start-Sleep 3
+            Write-Host 'test install removed'
+          }

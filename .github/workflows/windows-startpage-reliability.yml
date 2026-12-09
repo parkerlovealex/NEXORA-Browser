@@ -1158,12 +1158,24 @@ jobs:
           if ($script:cmdCarrying -ne 0) { Fail "R2 restore: the restore launch carried the start page on its command line ($($script:cmdCarrying))" }
           Save-CmdlineCopy 'S5D Fresh' 'R2-restore'
           Wait-EngineText 'S5D RESTORE MARKER' 120 'r2-restored' | Out-Null
+          # A restored file:// tab shows its file name until its document
+          # title settles (the 5B rig runs 5-9 measurement fact): wait for
+          # the settling, then still normalise the file name to the page
+          # title in the comparison below.
+          for ($i = 0; $i -lt 15; $i++) {
+            $probe = @(Get-TabTitles)
+            if (-not ($probe -contains 'index.html')) { break }
+            Start-Sleep 2
+          }
           $tabsAfter = @(Get-TabTitlesStable)
           Note "R2 restore session tabs after relaunch: $($tabsAfter -join ' | ')"
+          $normTitle = { param($t) if ($t -eq 'index.html') { 'NEXORA Browser' } else { $t } }
+          $tabsBeforeN = @($tabsBefore | ForEach-Object { & $normTitle $_ })
+          $tabsAfterN = @($tabsAfter | ForEach-Object { & $normTitle $_ })
           $missing = @()
           $afterCounts = @{}
-          foreach ($t in $tabsAfter) { $afterCounts[$t] = 1 + [int]$afterCounts[$t] }
-          foreach ($t in $tabsBefore) {
+          foreach ($t in $tabsAfterN) { $afterCounts[$t] = 1 + [int]$afterCounts[$t] }
+          foreach ($t in $tabsBeforeN) {
             if ($t -eq '(empty)') { continue }
             if (-not $afterCounts.ContainsKey($t) -or $afterCounts[$t] -le 0) { $missing += $t } else { $afterCounts[$t]-- }
           }

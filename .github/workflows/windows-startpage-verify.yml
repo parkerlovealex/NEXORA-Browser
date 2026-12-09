@@ -1134,7 +1134,7 @@ jobs:
           if ($freshHashFinal -ne $invB['S5C Fresh']) { Fail "HASH: Fresh changed after its last launch (post-V4 snapshot): $($invB['S5C Fresh']) -> $freshHashFinal" }
           Note 'HASH PASS (Fresh): byte-identical from the post-V4 snapshot across V5 and two app restarts'
           Save-Inventory 'final' | Out-Null
-          Note 'ALL PHASES COMPLETE
+          Note 'ALL PHASES COMPLETE'
 
       - name: Upload start page verification evidence
         if: always()

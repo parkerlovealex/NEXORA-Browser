@@ -1197,6 +1197,20 @@ jobs:
           Launch-ProfileUi 'S5D Custom'
           if ($script:cmdCarrying -ne 1) { Fail "R2 custom setup: expected exactly one browser command line carrying the start page, recorded $($script:cmdCarrying)" }
           Wait-EngineText 'NEXORA Browser' 120 'r2-custom-setup' | Out-Null
+          # Take the only tab away from the start page before closing:
+          # this engine restores the previous session tabs on a
+          # no-argument launch (observed in R1/R2 — the Fresh session
+          # accumulated its earlier start-page tabs the same way), so a
+          # session still holding a start-page tab would show that tab
+          # again after the configured launch — restored session
+          # content, not injection, and it would mask this phase.
+          if (-not (Activate-Engine)) { Fail 'could not activate the engine window (R2 custom setup)' }
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait('^l')
+          Start-Sleep 1
+          Type-Text $markerUrl
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Wait-EngineText 'S5D RESTORE MARKER' 120 'r2-custom-setup-nav' | Out-Null
           Close-EngineGraceful 'S5D Custom'
           Set-StartupPrefs 'S5D Custom' 4 @($markerUrl)
           $cfgBefore = Get-StartupConfigMerged 'S5D Custom'

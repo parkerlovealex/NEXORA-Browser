@@ -12,18 +12,25 @@ import { confirmLeave } from "../../../shared/model/unsaved";
 import { confirmOpenSessions } from "../../team-sessions";
 
 /** What `launcher_update_offer` answers (launcher_update.rs): a newer version,
- *  and whether this copy installs it itself (the portable .exe does not). */
+ *  whether this copy installs it itself (the portable .exe does not), whether
+ *  the package is already downloaded, verified and staged (`ready`), and
+ *  whether the person already pressed Later for this version (`deferred`,
+ *  persisted natively across restarts). */
 export type LauncherOffer = {
   current: string;
   version: string;
   installable: boolean;
   release_url: string | null;
+  ready: boolean;
+  deferred: boolean;
 };
 
 /** The version "Not now" was pressed for: not asked again until the next start. */
 let notNow: string | null = null;
-/** A question or an update under way: a second one waits its turn. */
-let busy = false;
+/** A question or an update under way. A background run makes a second
+ *  background run wait; a person asking (Settings, What's new) waits for
+ *  the run to finish and then goes ahead. */
+let inFlight: Promise<void> | null = null;
 
 export async function fetchLauncherOffer(): Promise<LauncherOffer | null> {
   try {
@@ -33,44 +40,81 @@ export async function fetchLauncherOffer(): Promise<LauncherOffer | null> {
   }
 }
 
-/** Asks "Update?" for `offer`, then updates on Update. `asked`: opened by the
- *  person (Settings, What's new), so an earlier Not now does not hold it back. */
-export async function offerLauncherUpdate(offer: LauncherOffer, asked = false): Promise<void> {
-  if (busy || (!asked && notNow === offer.version)) return;
-  busy = true;
+/** The Stage 6B flow for an installable offer: the package is downloaded
+ *  silently in the background first (with a progress toast only when the
+ *  person asked), verified and staged natively, and only then is the
+ *  person asked — "Update" installs the staged package, "Not now" records
+ *  Later natively. `waitFree`, when given, is awaited after the download
+ *  so the question never stacks on another dialog. */
+export async function offerLauncherUpdate(
+  offer: LauncherOffer,
+  asked = false,
+  waitFree?: () => Promise<void>,
+): Promise<void> {
+  if (inFlight) {
+    if (!asked) return;
+    await inFlight.catch(() => {});
+  }
+  const run = runOffer(offer, asked, waitFree);
+  inFlight = run;
   try {
-    const s = useProfile.getState();
-    const running = s.profiles.filter((p) => s.running[p.id]);
-    const message = !offer.installable
-      ? t("launcherUpdate.helpDownload")
-      : running.length > 0 ? t("launcherUpdate.helpRunning") : t("launcherUpdate.help");
-    const yes = await confirmModal({
-      title: t("launcherUpdate.title", { v: offer.version }),
-      message,
-      items: offer.installable ? running.map((p) => ({ label: p.name })) : undefined,
-      buttons: [
-        { label: t("launcherUpdate.notNow"), value: false },
-        { label: offer.installable ? t("launcherUpdate.update") : t("launcherUpdate.download"), value: true, primary: true },
-      ],
-    });
-    if (!yes) {
-      notNow = offer.version;
-      return;
-    }
-    if (!offer.installable) {
-      await openUrl(offer.release_url ?? `${GH_REPO_URL}/releases/latest`).catch(() => {});
-      return;
-    }
-    await install(offer.version);
+    await run;
   } finally {
-    busy = false;
+    if (inFlight === run) inFlight = null;
   }
 }
 
-/** Downloads, asks about unsaved changes and open team profiles as Quit does,
- *  stops the running profiles, then installs; the launcher restarts on the
- *  new version (on Windows the installer restarts it). */
-async function install(v: string): Promise<void> {
+async function runOffer(offer: LauncherOffer, asked: boolean, waitFree?: () => Promise<void>): Promise<void> {
+  if (!asked && (notNow === offer.version || offer.deferred)) return;
+  if (offer.installable && !offer.ready) {
+    // Download first: silently in the background, or with the progress
+    // toast when the person is watching (Settings, What's new).
+    const ok = asked ? await downloadWithToast(offer.version) : await downloadSilently();
+    if (!ok) return;
+  }
+  if (waitFree) await waitFree();
+  const s = useProfile.getState();
+  const running = s.profiles.filter((p) => s.running[p.id]);
+  const message = !offer.installable
+    ? t("launcherUpdate.helpDownload")
+    : running.length > 0 ? t("launcherUpdate.helpRunning") : t("launcherUpdate.help");
+  const yes = await confirmModal({
+    title: t("launcherUpdate.title", { v: offer.version }),
+    message,
+    items: offer.installable ? running.map((p) => ({ label: p.name })) : undefined,
+    buttons: [
+      { label: t("launcherUpdate.notNow"), value: false },
+      { label: offer.installable ? t("launcherUpdate.update") : t("launcherUpdate.download"), value: true, primary: true },
+    ],
+  });
+  if (!yes) {
+    notNow = offer.version;
+    if (offer.installable) {
+      // Later is persisted natively, so it survives a restart.
+      await invoke("launcher_update_defer", { version: offer.version }).catch(() => {});
+    }
+    return;
+  }
+  if (!offer.installable) {
+    await openUrl(offer.release_url ?? `${GH_REPO_URL}/releases/latest`).catch(() => {});
+    return;
+  }
+  await installReady(offer.version);
+}
+
+/** Background download: no toast, no prompt on failure — the failure is
+ *  recorded natively and surfaces in Settings; the next check retries. */
+async function downloadSilently(): Promise<boolean> {
+  try {
+    await invoke("launcher_update_download");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Download with the progress toast, for a person who asked. */
+async function downloadWithToast(v: string): Promise<boolean> {
   const p = toast.progress({ title: t("launcherUpdate.downloading", { v }), total: 100 });
   const unlisten = await listen<{ received: number; total: number | null }>("launcher-update://progress", (e) => {
     const { received, total } = e.payload;
@@ -80,12 +124,19 @@ async function install(v: string): Promise<void> {
     await invoke("launcher_update_download");
   } catch (e) {
     p.done({ title: t("launcherUpdate.failed"), detail: String(e), failed: 1 });
-    return;
+    return false;
   } finally {
     unlisten();
   }
   p.done({ title: t("launcherUpdate.downloaded", { v }) });
+  return true;
+}
 
+/** Installs the staged package: asks about unsaved changes and open team
+ *  profiles as Quit does, stops the running profiles, then applies; the
+ *  launcher restarts on the new version (on Windows the installer
+ *  restarts it). */
+async function installReady(v: string): Promise<void> {
   commitFocusedField();
   if (!(await confirmLeave()) || !(await confirmOpenSessions())) {
     toast.info(t("launcherUpdate.later"));
@@ -99,7 +150,7 @@ async function install(v: string): Promise<void> {
   }
   toast.info(t("launcherUpdate.installing", { v }));
   try {
-    await invoke("launcher_update_apply");
+    await invoke("launcher_update_apply", { version: v });
   } catch (e) {
     toast.fail({ title: t("launcherUpdate.failed"), detail: e });
   }

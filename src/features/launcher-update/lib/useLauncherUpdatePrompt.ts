@@ -18,22 +18,23 @@ function free(): boolean {
   return !document.querySelector('[role="dialog"], [role="alertdialog"]');
 }
 
-/** Mount once, in the shell: asks "Update?" when a newer launcher is out. */
+/** Mount once, in the shell: when a newer launcher is out, its package is
+ *  downloaded silently in the background and the "Update?" question is
+ *  asked at a free moment once the package is ready (Stage 6B). */
 export function useLauncherUpdatePrompt() {
   useEffect(() => {
     let gone = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const later = (ms: number, run: () => void) => { timer = setTimeout(run, ms); };
+    const sleep = (ms: number) => new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); });
     const check = async () => {
       const offer = await fetchLauncherOffer();
       if (gone) return;
       if (!offer) { later(RECHECK_MS, () => void check()); return; }
-      const ask = () => {
-        if (gone) return;
-        if (!free()) { later(WAIT_MS, ask); return; }
-        void offerLauncherUpdate(offer).finally(() => { if (!gone) later(RECHECK_MS, () => void check()); });
-      };
-      ask();
+      // The download happens first (silently); the question waits for a
+      // free moment only after the package is ready.
+      const waitFree = async () => { while (!gone && !free()) await sleep(WAIT_MS); };
+      void offerLauncherUpdate(offer, false, waitFree).finally(() => { if (!gone) later(RECHECK_MS, () => void check()); });
     };
     later(FIRST_CHECK_MS, () => void check());
     return () => { gone = true; clearTimeout(timer); };

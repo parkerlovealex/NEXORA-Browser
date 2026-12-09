@@ -710,8 +710,9 @@ export const handlers: Record<string, Handler> = {
     return handlers.runtime_status({}, ctx);
   },
   launcher_update_check: () => ({ current: "2.0.3", latest: "2.0.3", update_available: false, release_url: "https://github.com/ProxyShard/ShardBrowser/releases/latest" }),
-  // `window.__shardxMockLauncherOffer = { current, version, installable, release_url }` stands in for a newer
-  // launcher; the download counts up, and Apply leaves `window.__shardxMockLauncherApplied` set.
+  // `window.__shardxMockLauncherOffer = { current, version, installable, release_url, ready, deferred }`
+  // stands in for a newer launcher; the download counts up, stages the offer as ready, and Apply
+  // leaves `window.__shardxMockLauncherApplied` set (with the approved version beside it).
   launcher_update_offer: () => (window as { __shardxMockLauncherOffer?: unknown }).__shardxMockLauncherOffer ?? null,
   // Catalog discovery (Phase 5.4.8.6): the real command is a fixed-endpoint
   // native request with no caller input; the mock performs that same single
@@ -729,9 +730,25 @@ export const handlers: Record<string, Handler> = {
       await sleep(150);
       ctx.emit("launcher-update://progress", { received, total });
     }
-    return (window as { __shardxMockLauncherOffer?: { version: string } }).__shardxMockLauncherOffer?.version ?? "";
+    const w = window as { __shardxMockLauncherOffer?: { version: string; ready?: boolean } };
+    if (w.__shardxMockLauncherOffer) w.__shardxMockLauncherOffer.ready = true;
+    return w.__shardxMockLauncherOffer?.version ?? "";
   },
-  launcher_update_apply: () => { (window as { __shardxMockLauncherApplied?: boolean }).__shardxMockLauncherApplied = true; return null; },
+  launcher_update_apply: (a) => {
+    const w = window as { __shardxMockLauncherApplied?: boolean; __shardxMockLauncherAppliedVersion?: string };
+    w.__shardxMockLauncherApplied = true;
+    w.__shardxMockLauncherAppliedVersion = (a as { version?: string })?.version;
+    return null;
+  },
+  launcher_update_defer: (a) => {
+    (window as { __shardxMockLauncherDeferred?: string }).__shardxMockLauncherDeferred = (a as { version?: string })?.version;
+    return null;
+  },
+  launcher_update_status: () => {
+    const offer = (window as { __shardxMockLauncherOffer?: { version: string; ready?: boolean; deferred?: boolean } }).__shardxMockLauncherOffer;
+    if (!offer) return { phase: "idle", version: null, failure_kind: null };
+    return { phase: offer.ready ? (offer.deferred ? "deferred" : "ready") : "idle", version: offer.version, failure_kind: null };
+  },
   host_platform: () => hostPlatform(),
   // `window.__shardxMockHostScreen = [w, h, dpr]` (or null: no monitor) stands in for the real one.
   host_screen: () => {

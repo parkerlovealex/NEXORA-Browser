@@ -29,6 +29,7 @@ mod team;
 mod space;
 mod ext_updates;
 mod launcher_update;
+mod update_staging;
 // A live end-to-end check against a real team server and engine, run by hand (macOS, Linux).
 #[cfg(all(test, unix))]
 mod live_e2e;
@@ -3021,6 +3022,8 @@ pub fn run() {
             launcher_update::launcher_update_offer,
             launcher_update::launcher_update_download,
             launcher_update::launcher_update_apply,
+            launcher_update::launcher_update_defer,
+            launcher_update::launcher_update_status,
             reset::app_reset_plan,
             reset::app_reset,
             reset::app_reset_backup,

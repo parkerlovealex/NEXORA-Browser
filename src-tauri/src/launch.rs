@@ -505,6 +505,11 @@ async fn launch_using(
     if crate::runtime::swapping() {
         anyhow::bail!("{}", crate::runtime::UPDATING);
     }
+    // Same order against a launcher update install: nothing starts while
+    // the installer transition is finishing (Stage 6B).
+    if crate::launcher_update::installing() {
+        anyhow::bail!("{}", crate::launcher_update::INSTALLING_BLOCK);
+    }
     // Asked after the count above, so the space cannot move under it from here.
     if let Some(t) = opts.space {
         t.still()?;

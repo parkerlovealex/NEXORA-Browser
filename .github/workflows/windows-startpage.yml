@@ -1150,9 +1150,20 @@ jobs:
           $startResp = Api-Post "/profiles/$cdpId/start" $null
           Note "S6 API start: pid=$($startResp.pid) cdp_error=$($startResp.cdp_error)"
           if (-not $startResp.cdp -or -not $startResp.cdp.http_url) { Fail 'S6: the API start returned no CDP endpoint' }
-          $targets = Invoke-RestMethod "$($startResp.cdp.http_url)/json/list" -TimeoutSec 30
-          $targets | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $ev 'cdp-targets-s6.json')
-          $pageTargets = @($targets | Where-Object { $_.type -eq 'page' })
+          # The browser process exists before its first page target
+          # does (run 18 read the list once, immediately, and found
+          # targets but no page among them). Poll for the page target.
+          $pageTargets = @()
+          for ($i = 0; $i -lt 30; $i++) {
+            try {
+              $targets = Invoke-RestMethod "$($startResp.cdp.http_url)/json/list" -TimeoutSec 15
+              $targets | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $ev 'cdp-targets-s6.json')
+              $pageTargets = @($targets | Where-Object { $_.type -eq 'page' })
+              Note "S6 CDP targets (poll $i): $(@($targets | ForEach-Object { $_.type }) -join ',')"
+              if ($pageTargets.Count -gt 0) { break }
+            } catch { Note "S6 CDP list poll $i failed: $($_.Exception.Message)" }
+            Start-Sleep 2
+          }
           foreach ($t in $pageTargets) { Note "S6 CDP page target: url=$($t.url) title=$($t.title)" }
           if ($pageTargets.Count -eq 0) { Fail 'S6: the CDP launch has no page target' }
           foreach ($t in $pageTargets) {

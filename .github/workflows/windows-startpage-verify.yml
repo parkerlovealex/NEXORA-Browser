@@ -519,8 +519,19 @@ jobs:
               foreach ($el in (All-Elements $root)) {
                 try {
                   $n = $el.Current.Name
-                  if ($n -match '^(.+?) - Memory usage - ') { $hover = $Matches[1]; continue }
-                  if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem) {
+                  $isTab = $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem
+                  if ($n -match '^(.+?) - Memory usage - ') {
+                    # A name carrying the memory suffix is either the
+                    # hover card (not a TabItem) or a TabItem whose
+                    # name includes the suffix (Stage 5C rig run 3:
+                    # BOTH tabs arrived in the second shape, and the
+                    # original logic classified them all as the hover
+                    # card, reporting only the last one). TabItems
+                    # always contribute their stripped title.
+                    if ($isTab) { $out += $Matches[1] } elseif (-not $hover) { $hover = $Matches[1] }
+                    continue
+                  }
+                  if ($isTab) {
                     if (-not $n) { $n = '(empty)' }
                     $out += $n
                   }

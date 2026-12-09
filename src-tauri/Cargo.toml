@@ -131,7 +131,7 @@ fs2 = "0.4"
 wasmtime = { version = "48.0.1", optional = true }
 # Without "system-proxy": it turns on hyper-util's system proxy for every reqwest client
 # here too (macOS/Windows proxy settings read on each Client::new, ~0.5 s each).
-tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "zip"] }
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "zip"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -989,9 +989,10 @@ jobs:
           New-UiProfile 'S5C Keeper'
           New-UiProfile 'S5C Fresh'
           New-UiProfile 'S5C Nav'
+          New-UiProfile 'S5C Operator'
           $invA = Save-Inventory 'a-created'
           $keeperHashA = $invA['S5C Keeper']
-          Note "PHASE SETUP COMPLETE: 3 profiles created; Keeper hash $keeperHashA"
+          Note "PHASE SETUP COMPLETE: 4 profiles created; Keeper hash $keeperHashA"
 
           # ================= V1 (C, light): fresh profile, start page, badge =================
           Launch-ProfileUi 'S5C Fresh'
@@ -1137,12 +1138,16 @@ jobs:
           if (-not $health) { Fail 'health endpoint did not answer after the extra_args change' }
           if (-not (Activate-App)) { Fail 'could not activate the app window (V5)' }
           Wait-Gate 120 | Out-Null
-          Launch-ProfileUi 'S5C Nav'
+          # A virgin profile for the operator launch (the Stage 5B
+          # S5 conditions): reusing a launched profile would restore
+          # its previous session tabs next to the operator tab (rig
+          # run 5, on 'S5C Nav'), which says nothing about precedence.
+          Launch-ProfileUi 'S5C Operator'
           if ($script:cmdCarrying -ne 0) { Fail "V5: the operator-URL launch carried the start page on its command line ($($script:cmdCarrying))" }
           Wait-EngineText 'S5C RESTORE MARKER' 120 'v5-operator' | Out-Null
           Assert-NoEngineText 'NEXORA Browser' 'v5-operator'
           Note 'PHASE V5 COMPLETE: the operator URL opened; the start page was not added next to it'
-          Stop-Engine 'S5C Nav'
+          Stop-Engine 'S5C Operator'
           Close-App
           $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
           $settings.extra_args = ''

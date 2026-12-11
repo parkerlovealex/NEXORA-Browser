@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useProfile } from "../../../entities/profile";
+import { useCatalogStore } from "../../../entities/catalog/model/catalogStore";
 import { t } from "../../../shared/i18n";
 import { commitFocusedField } from "../../../shared/lib/commitField";
 import { fmtBytesProgress } from "../../../shared/lib/format";
@@ -75,16 +76,21 @@ async function runOffer(offer: LauncherOffer, asked: boolean, waitFree?: () => P
   if (waitFree) await waitFree();
   const s = useProfile.getState();
   const running = s.profiles.filter((p) => s.running[p.id]);
-  const message = !offer.installable
+  const base = !offer.installable
     ? t("launcherUpdate.helpDownload")
     : running.length > 0 ? t("launcherUpdate.helpRunning") : t("launcherUpdate.help");
+  // Stage 6D: one decision language everywhere (Later / Restart
+  // now), and a committed catalog change is mentioned — never
+  // approved — when this restart will load it.
+  const catalogPending = offer.installable && useCatalogStore.getState().pendingChange !== null;
+  const message = catalogPending ? `${base} ${t("settings.updates.catalogPendingNote")}` : base;
   const yes = await confirmModal({
     title: t("launcherUpdate.title", { v: offer.version }),
     message,
     items: offer.installable ? running.map((p) => ({ label: p.name })) : undefined,
     buttons: [
-      { label: t("launcherUpdate.notNow"), value: false },
-      { label: offer.installable ? t("launcherUpdate.update") : t("launcherUpdate.download"), value: true, primary: true },
+      { label: offer.installable ? t("settings.updates.later") : t("launcherUpdate.notNow"), value: false },
+      { label: offer.installable ? t("settings.updates.restartNow") : t("launcherUpdate.download"), value: true, primary: true },
     ],
   });
   if (!yes) {

@@ -970,7 +970,6 @@
   "launcherUpdate.notNow": "Not now",
   "launcherUpdate.stillRunning": "Some profiles didn’t stop. Stop them and update again from Settings.",
   "launcherUpdate.title": "NEXORA Browser {v} is available",
-  "launcherUpdate.update": "Update",
   "launcherWarning.anotherTeamDetail": "The server at {server} may have been started without its data. Ask the team’s admin.",
   "launcherWarning.anotherTeamTitle": "“{team}” answers as a different team now",
   "launcherWarning.bothKeptDetail": "Both versions are kept: the changes made here are in “{name} (conflict copy)”.",

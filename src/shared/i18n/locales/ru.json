@@ -970,7 +970,6 @@
   "launcherUpdate.notNow": "Не сейчас",
   "launcherUpdate.stillRunning": "Не все профили остановились. Остановите их и обновите снова в настройках.",
   "launcherUpdate.title": "Доступна новая версия лаунчера: {v}",
-  "launcherUpdate.update": "Обновить",
   "launcherWarning.anotherTeamDetail": "Возможно, сервер {server} запустили без его данных. Спросите администратора команды.",
   "launcherWarning.anotherTeamTitle": "«{team}» теперь отвечает как другая команда",
   "launcherWarning.bothKeptDetail": "Сохранены обе версии: изменения, сделанные здесь, — в «{name} (conflict copy)».",

@@ -970,7 +970,6 @@
   "launcherUpdate.notNow": "以后再说",
   "launcherUpdate.stillRunning": "有些配置未能停止。请停止它们，然后在设置中再次更新。",
   "launcherUpdate.title": "NEXORA Browser {v} 已发布",
-  "launcherUpdate.update": "更新",
   "launcherWarning.anotherTeamDetail": "{server} 上的服务器可能是在没有其数据的情况下启动的。请联系团队管理员。",
   "launcherWarning.anotherTeamTitle": "“{team}”现在以另一个团队的身份响应",
   "launcherWarning.bothKeptDetail": "两个版本都已保留：这里所做的更改在“{name} (conflict copy)”中。",

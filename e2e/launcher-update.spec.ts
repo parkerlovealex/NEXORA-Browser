@@ -18,27 +18,27 @@ async function withOffer(page: Page, installable: boolean) {
   await openApp(page);
 }
 
-const prompt = (page: Page) => page.getByRole("dialog", { name: "ShardBrowser Launcher 2.1.7 is available" })
-  .or(page.getByRole("alertdialog", { name: "ShardBrowser Launcher 2.1.7 is available" }));
+const prompt = (page: Page) => page.getByRole("dialog", { name: "NEXORA Browser 2.1.7 is available" })
+  .or(page.getByRole("alertdialog", { name: "NEXORA Browser 2.1.7 is available" }));
 
 // The first check waits a few seconds after the start.
 test.describe.configure({ timeout: 45_000 });
 
-test("a newer launcher asks by itself, names the profiles it closes, and Update installs it", async ({ page }) => {
+test("a newer launcher asks by itself, names the profiles it closes, and Restart now installs it", async ({ page }) => {
   await withOffer(page, true);
   await expect(prompt(page)).toBeVisible({ timeout: 20_000 });
   // The seed has two profiles running: they are named, and stopped before the install.
   await expect(prompt(page)).toContainText("These profiles close first, and the launcher restarts on the new version.");
   await expect(prompt(page)).toContainText("Amazon US seller");
-  await prompt(page).getByRole("button", { name: "Update" }).click();
+  await prompt(page).getByRole("button", { name: "Restart now" }).click();
   await expect(page.getByRole("region", { name: "Notifications" }).getByText("Launcher update 2.1.7 downloaded")).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as { __shardxMockLauncherApplied?: boolean }).__shardxMockLauncherApplied === true)).toBe(true);
 });
 
-test("Not now closes the question and installs nothing", async ({ page }) => {
+test("Later closes the question and installs nothing", async ({ page }) => {
   await withOffer(page, true);
   await expect(prompt(page)).toBeVisible({ timeout: 20_000 });
-  await prompt(page).getByRole("button", { name: "Not now" }).click();
+  await prompt(page).getByRole("button", { name: "Later" }).click();
   await expect(prompt(page)).toHaveCount(0);
   expect(await page.evaluate(() => (window as { __shardxMockLauncherApplied?: boolean }).__shardxMockLauncherApplied)).toBeUndefined();
 });
@@ -48,5 +48,5 @@ test("a copy that cannot update itself offers the download instead", async ({ pa
   await expect(prompt(page)).toBeVisible({ timeout: 20_000 });
   await expect(prompt(page)).toContainText("This copy can’t update itself.");
   await expect(prompt(page).getByRole("button", { name: "Download" })).toBeVisible();
-  await expect(prompt(page).getByRole("button", { name: "Update" })).toHaveCount(0);
+  await expect(prompt(page).getByRole("button", { name: "Restart now" })).toHaveCount(0);
 });

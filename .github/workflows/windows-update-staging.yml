@@ -29,6 +29,12 @@
 #      carries no authenticated version (the Stage 6B.0 toolchain
 #      finding), and a restored update requires one. Nothing is
 #      installed.
+#   G  an install attempt recorded for the version now running ->
+#      confirmed by that version starting; attempt and staged
+#      package cleaned up (Stage 6B.1 C6).
+#   H  an install attempt for a version that is not running -> NOT
+#      confirmed by the old version starting again; the record
+#      survives launch + quit + relaunch (C6).
 #
 # What this rig deliberately does NOT claim: a successful end-to-end
 # install. No genuine production-signed package of a NEWER version
@@ -594,8 +600,58 @@ jobs:
           Note 'PHASE F PASS: genuine bytes + genuine signature refused for want of an authenticated version; nothing installed'
           Close-App
 
+          # ---------- Phase G: confirmed install cleans up (6B.1 C6) -
+          # An install attempt for the version now running is
+          # confirmed by that version starting: the attempt record
+          # and the staged package are cleaned up, with no failure.
+          Reset-Staging
+          Seed-Staged $expectVersion $junkPath 1048576 $junkSha (New-FakeRaw $expectVersion $prodSig)
+          $sG = Read-State
+          $sG | Add-Member -NotePropertyName install_attempt -NotePropertyValue ([ordered]@{ version = $expectVersion; from_version = '0.0.1'; initiated_at = 1796700000 })
+          Write-State $sG
+          Note "PHASE G seeded: install attempt for the running version ($expectVersion) + staged package"
+          Launch-And-Wait
+          $okG = Wait-Outcome 'G' 300 {
+            $s = Read-State
+            $s -and (-not $s.staged) -and (-not $s.install_attempt) -and (-not (Test-Path $pkgFile))
+          }
+          Save-StateCopy 'state-g.json'
+          if (-not $okG) { Fail 'PHASE G: a confirmed install attempt was not cleaned up' }
+          Assert-VersionUnchanged 'G'
+          Note 'PHASE G PASS: the new version running confirmed the install; attempt and staged package cleaned up'
+          Close-App
+
+          # ---------- Phase H: unconfirmed install preserved (C6) ---
+          # An attempt for a version that is NOT running is not
+          # confirmed by the old version starting again: the record
+          # survives launch + ordinary quit + relaunch, so success
+          # is never claimed and the retry stays possible.
+          Reset-Staging
+          Write-State ([ordered]@{
+            staged = $null
+            deferred_version = $null
+            deferred_at = $null
+            last_failure = $null
+            install_attempt = [ordered]@{ version = '9.9.9'; from_version = $expectVersion; initiated_at = 1796700000 }
+          })
+          Note 'PHASE H seeded: install attempt for 9.9.9, running version is older'
+          Launch-And-Wait
+          Start-Sleep 45
+          $sH = Read-State
+          if (-not $sH -or -not $sH.install_attempt -or $sH.install_attempt.version -ne '9.9.9') { Fail 'PHASE H: the unconfirmed install attempt did not survive the first launch' }
+          Note 'PHASE H: unconfirmed attempt intact after launch (not reported as installed)'
+          Close-App
+          Launch-And-Wait
+          Start-Sleep 20
+          $sH2 = Read-State
+          if (-not $sH2 -or -not $sH2.install_attempt -or $sH2.install_attempt.version -ne '9.9.9') { Fail 'PHASE H: the unconfirmed install attempt did not survive quit + relaunch' }
+          Save-StateCopy 'state-h.json'
+          Assert-VersionUnchanged 'H'
+          Note 'PHASE H PASS: an unconfirmed install attempt is preserved across restarts; nothing was claimed installed'
+          Close-App
+
           Disengage-Offline
-          Note 'UPDATE STAGING RELIABILITY (STAGE 6B): ALL PHASES PASSED'
+          Note 'UPDATE STAGING RELIABILITY (STAGE 6B + 6B.1): ALL PHASES PASSED'
 
       - name: Upload update staging evidence
         if: always()

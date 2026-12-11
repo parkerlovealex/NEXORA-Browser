@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useTour } from "../../tour";
 import { useWhatsNew } from "../../../shared/model/whatsNew";
+import { useNav } from "../../../shared/model/navigation";
 import { fetchLauncherOffer, offerLauncherUpdate } from "../model/launcherUpdate";
 
 /** The first check, a little after the start: the page and its rows come first. */
@@ -12,6 +13,10 @@ const WAIT_MS = 3_000;
 
 /** Nothing else is asking: no dialog (What's new, the welcome, a question) and no tour. */
 function free(): boolean {
+  // Stage 6D: on the Update Center itself the card is the surface;
+  // the prompt waits instead of asking the same decision twice.
+  const nav = useNav.getState();
+  if (nav.section === "settings" && nav.settingsTab === "updates") return false;
   const whatsNew = useWhatsNew.getState();
   if (!whatsNew.decided || whatsNew.open) return false;
   if (useTour.getState().run) return false;

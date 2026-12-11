@@ -955,17 +955,25 @@ mod tests {
     /// transfer in flight — the server never finishes sending.
     #[tokio::test]
     async fn declared_oversize_aborts_during_transfer() {
-        let body = vec![7u8; 100_000];
+        // The body is far larger than loopback socket buffers and
+        // drips slowly, so a client that merely accumulated it
+        // would take ~30 s and the server would write it all; the
+        // bound must end the transfer almost immediately. The
+        // server thread is deliberately not joined: after the
+        // abort its writes fail on their own.
+        let body = vec![7u8; 4 * 1024 * 1024];
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
-        let (url, written, server) = serve(head, body, 512, Duration::from_millis(20));
-        let out = fetch_bounded(url, Bound::new(1024), Duration::from_secs(10)).await;
+        let (url, written, _server) = serve(head, body, 4096, Duration::from_millis(30));
+        let started = std::time::Instant::now();
+        let out = fetch_bounded(url, Bound::new(64 * 1024), Duration::from_secs(10)).await;
         assert_eq!(out, Err("too-large"));
-        let _ = server.join();
+        assert!(started.elapsed() < Duration::from_secs(5), "aborted during transfer");
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
-            written.load(Ordering::SeqCst) < 100_000,
+            written.load(Ordering::SeqCst) < 1024 * 1024,
             "the transfer was aborted, not accumulated: {} bytes written",
             written.load(Ordering::SeqCst)
         );
@@ -975,18 +983,21 @@ mod tests {
     /// the stream as soon as it crosses the cap.
     #[tokio::test]
     async fn undeclared_oversize_aborts_during_transfer() {
-        let body = vec![7u8; 100_000];
+        let body = vec![7u8; 4 * 1024 * 1024];
         let head = "HTTP/1.0 200 OK\r\n\r\n".to_string();
-        let (url, written, server) = serve(head, body, 512, Duration::from_millis(20));
-        let bound = Bound::new(1024);
+        let (url, written, _server) = serve(head, body, 4096, Duration::from_millis(20));
+        let bound = Bound::new(64 * 1024);
+        let started = std::time::Instant::now();
         let out = fetch_bounded(url, bound.clone(), Duration::from_secs(10)).await;
         assert_eq!(out, Err("too-large"));
+        assert!(started.elapsed() < Duration::from_secs(5), "aborted during transfer");
         assert!(
-            bound.received.load(Ordering::SeqCst) <= 1024 + 512,
-            "receipt stopped at the cap, not after the body"
+            bound.received.load(Ordering::SeqCst) <= 64 * 1024 + 16 * 1024,
+            "receipt stopped at the cap, not after the body: {}",
+            bound.received.load(Ordering::SeqCst)
         );
-        let _ = server.join();
-        assert!(written.load(Ordering::SeqCst) < 100_000);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(written.load(Ordering::SeqCst) < 1024 * 1024);
     }
 
     /// C5: an incorrect declared length (the body ends early) and an
@@ -1005,12 +1016,11 @@ mod tests {
     #[tokio::test]
     async fn stalled_transfer_aborts_on_timeout() {
         let head = "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n".to_string();
-        let (url, _written, server) = serve(head, vec![7u8; 100_000], 512, Duration::from_millis(500));
+        let (url, _written, _server) = serve(head, vec![7u8; 100_000], 512, Duration::from_millis(500));
         let started = std::time::Instant::now();
         let out = fetch_bounded(url, Bound::new(512 * 1024), Duration::from_millis(300)).await;
         assert_eq!(out, Err("network"));
         assert!(started.elapsed() < Duration::from_secs(3), "the timeout, not the body, ended it");
-        let _ = server.join();
     }
 
     /// C5: an oversized replacement download leaves the previously
@@ -1031,10 +1041,9 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
-        let (url, _written, server) = serve(head, body, 512, Duration::from_millis(5));
+        let (url, _written, _server) = serve(head, body, 512, Duration::from_millis(5));
         let out = fetch_bounded(url, Bound::new(1024), Duration::from_secs(10)).await;
         assert_eq!(out, Err("too-large"));
-        let _ = server.join();
         assert_eq!(staging.read_verified().unwrap(), b"old package");
         let _ = std::fs::remove_dir_all(&root);
     }

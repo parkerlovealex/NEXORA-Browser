@@ -84,7 +84,7 @@ export default function UserAgentPage() {
               }
               action={{
                 label: t("userAgent.openCatalogSettings"),
-                onClick: () => void openSettings("catalog"),
+                onClick: () => void openSettings("updates"),
               }}
             />
           ) : (

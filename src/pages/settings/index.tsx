@@ -22,7 +22,7 @@ import { HelperSection } from "./sections/Helper";
 import { StorageSection } from "./sections/Storage";
 import { SyncSection } from "./sections/Sync";
 import { AboutSection } from "./sections/About";
-import { CatalogSection } from "./sections/Catalog";
+import { UpdatesSection } from "./sections/Updates";
 import type { SettingsProps } from "./SettingRow";
 import { showMeAround } from "../../features/tour";
 import { useSync } from "../../entities/sync";
@@ -49,7 +49,7 @@ const SECTIONS: Record<SettingsTab, ComponentType<SectionProps>> = {
   storage: StorageSection,
   sync: SyncSection,
   about: AboutSection,
-  catalog: CatalogSection,
+  updates: UpdatesSection,
 };
 
 // The open section's name, over its blocks (TYPE-10: the page's h1, then this
@@ -66,7 +66,7 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   storage: "settings.tabStorage",
   sync: "settings.tabSync",
   about: "settings.tabAbout",
-  catalog: "settings.tabCatalog",
+  updates: "settings.tabUpdates",
 };
 
 export function SettingsPage() {
@@ -164,7 +164,7 @@ export function SettingsPage() {
               // A backend without sync commands (a build before them) has no Sync tab.
               ...(syncMissing ? [] : [{ value: "sync", label: t("settings.tabSync") }]),
               { value: "about", label: t("settings.tabAbout") },
-              { value: "catalog", label: t("settings.tabCatalog") },
+              { value: "updates", label: t("settings.tabUpdates") },
             ]}
           />
           {/* The open section, named by its tab (A11Y-08; F8 keeps it). */}

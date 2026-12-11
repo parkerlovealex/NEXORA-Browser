@@ -160,5 +160,78 @@ async function installReady(v: string): Promise<void> {
 export async function askLauncherUpdate(): Promise<void> {
   const offer = await fetchLauncherOffer();
   if (offer) await offerLauncherUpdate(offer, true);
-  else toast.ok(t("settings.aboutUpToDate"));
+  else toast.ok(t("settings.updates.appUpToDate"));
+}
+
+/* ---------------- Stage 6D: the Update Center's app card ----------------
+ * Presentation exposure only: the same native commands, the same
+ * guards. Nothing here approves, confirms or touches the catalog
+ * pipeline. */
+
+/** What `launcher_update_status` answers (launcher_update.rs). */
+export type LauncherUpdateStatus = {
+  phase: "idle" | "downloading" | "ready" | "deferred" | "installing" | "failed" | "install-not-confirmed";
+  current: string;
+  version: string | null;
+  failure_kind: string | null;
+};
+
+export async function fetchLauncherStatus(): Promise<LauncherUpdateStatus> {
+  return invoke<LauncherUpdateStatus>("launcher_update_status");
+}
+
+/** The offer check, with failures kept distinct from "no update":
+ *  the Center shows failed/offline honestly instead of up to date. */
+export async function checkLauncherOffer(): Promise<LauncherOffer | null> {
+  return invoke<LauncherOffer | null>("launcher_update_offer");
+}
+
+/** Downloads and stages the offered package, reporting progress to
+ *  the Center's own progress bar (no toast: the person is looking at
+ *  the card). Resolves true when the package is ready. */
+export async function downloadLauncherUpdate(
+  onProgress: (received: number, total: number | null) => void,
+): Promise<boolean> {
+  const unlisten = await listen<{ received: number; total: number | null }>(
+    "launcher-update://progress",
+    (e) => onProgress(e.payload.received, e.payload.total),
+  ).catch(() => () => {});
+  try {
+    await invoke("launcher_update_download");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    unlisten();
+  }
+}
+
+/** Later: persists the deferral natively; the staged package stays. */
+export async function deferLauncherUpdate(version: string): Promise<void> {
+  notNow = version;
+  await invoke("launcher_update_defer", { version }).catch(() => {});
+}
+
+/** Restart now: the explicit installation action. The confirmation
+ *  names the running profiles it closes; `catalogNote`, when given,
+ *  only mentions a catalog change that is already committed and will
+ *  take effect on this restart — it approves nothing on the catalog
+ *  side. Cancelling, or a profile that will not stop, leaves the
+ *  staged package ready (installReady's existing guards). */
+export async function restartNowLauncherUpdate(version: string, catalogNote: string | null): Promise<boolean> {
+  const s = useProfile.getState();
+  const running = s.profiles.filter((p) => s.running[p.id]);
+  const base = running.length > 0 ? t("launcherUpdate.helpRunning") : t("launcherUpdate.help");
+  const yes = await confirmModal({
+    title: t("launcherUpdate.title", { v: version }),
+    message: catalogNote ? `${base} ${catalogNote}` : base,
+    items: running.map((p) => ({ label: p.name })),
+    buttons: [
+      { label: t("settings.updates.later"), value: false },
+      { label: t("settings.updates.restartNow"), value: true, primary: true },
+    ],
+  });
+  if (!yes) return false;
+  await installReady(version);
+  return true;
 }

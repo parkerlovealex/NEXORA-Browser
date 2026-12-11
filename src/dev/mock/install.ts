@@ -23,6 +23,7 @@ import type { SessionOutcome } from "../../entities/space/model/sessions";
 import type { Grant } from "../../entities/team/model/types";
 import type { TeamStatus } from "../../entities/space/model/types";
 import { toast } from "../../shared/model/toast";
+import { useCatalogStore } from "../../entities/catalog/model/catalogStore";
 
 type Callback = (payload: unknown) => void;
 
@@ -40,6 +41,10 @@ const FAST = new Set([
 
 function install(): void {
   if ("__TAURI_INTERNALS__" in window) return;
+  // Stage 6D harness: seed catalog-card states (staged, pending,
+  // removal confirmation) that only a real signed chain produces in
+  // the app. Dev mock only; stripped with src/dev.
+  (window as { __shardxMockCatalogStore?: unknown }).__shardxMockCatalogStore = useCatalogStore;
 
   let state = loadState();
   let nextCallbackId = 1;

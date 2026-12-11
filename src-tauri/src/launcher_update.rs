@@ -64,11 +64,14 @@ pub struct LauncherOffer {
 /// Center presents it from 6C).
 #[derive(Serialize, Clone, Debug)]
 pub struct LauncherUpdateStatus {
-    /// idle | downloading | ready | deferred | failed |
+    /// idle | downloading | ready | deferred | installing | failed |
     /// install-not-confirmed (an install was initiated but the old
     /// version started again — C6; the staged package is kept for a
     /// retry and success is never claimed for it)
     pub phase: String,
+    /// The running version, for the Center's current → available row
+    /// (Stage 6D presentation exposure; no pipeline behaviour).
+    pub current: String,
     pub version: Option<String>,
     pub failure_kind: Option<String>,
 }
@@ -713,19 +716,24 @@ pub async fn launcher_update_defer(version: String) -> Result<(), String> {
 /// reports is what an install would find.
 #[tauri::command]
 pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStatus, String> {
+    let current = app.package_info().version.to_string();
+    if installing() {
+        let version = FOUND.lock().unwrap().as_ref().map(|u| u.version.clone());
+        return Ok(LauncherUpdateStatus { phase: "installing".into(), current, version, failure_kind: None });
+    }
     if DOWNLOADING.load(Ordering::SeqCst) {
         let version = FOUND.lock().unwrap().as_ref().map(|u| u.version.clone());
-        return Ok(LauncherUpdateStatus { phase: "downloading".into(), version, failure_kind: None });
+        return Ok(LauncherUpdateStatus { phase: "downloading".into(), current, version, failure_kind: None });
     }
     let mut staging = Staging::open()?;
     // C6: an initiated install is judged by the version now
     // running. Confirmed cleans up; unconfirmed is reported as
     // exactly that, with the staged package kept for a retry.
-    let current = app.package_info().version.to_string();
     if reconcile_install_attempt(&mut staging, &current) == InstallOutcome::NotConfirmed {
         let version = staging.state.install_attempt.as_ref().map(|a| a.version.clone());
         return Ok(LauncherUpdateStatus {
             phase: "install-not-confirmed".into(),
+            current: current.clone(),
             version,
             failure_kind: Some("install-not-confirmed".into()),
         });
@@ -741,6 +749,7 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
                 return Ok(match revalidate(&staging, &restored) {
                     Ok(_) => LauncherUpdateStatus {
                         phase: if staging.is_deferred(&version) { "deferred".into() } else { "ready".into() },
+                        current: current.clone(),
                         version: Some(version),
                         failure_kind: None,
                     },
@@ -748,6 +757,7 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
                         discard_failed(&mut staging, kind, &version);
                         LauncherUpdateStatus {
                             phase: "failed".into(),
+                            current: current.clone(),
                             version: Some(version),
                             failure_kind: Some(kind.into()),
                         }
@@ -761,6 +771,7 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
                 discard_failed(&mut staging, "integrity", &version);
                 return Ok(LauncherUpdateStatus {
                     phase: "failed".into(),
+                    current: current.clone(),
                     version: Some(version),
                     failure_kind: Some("integrity".into()),
                 });
@@ -770,11 +781,12 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
     if let Some(failure) = staging.state.last_failure.clone() {
         return Ok(LauncherUpdateStatus {
             phase: "failed".into(),
+            current: current.clone(),
             version: failure.version.clone(),
             failure_kind: Some(failure.kind.clone()),
         });
     }
-    Ok(LauncherUpdateStatus { phase: "idle".into(), version: None, failure_kind: None })
+    Ok(LauncherUpdateStatus { phase: "idle".into(), current, version: None, failure_kind: None })
 }
 
 #[cfg(test)]

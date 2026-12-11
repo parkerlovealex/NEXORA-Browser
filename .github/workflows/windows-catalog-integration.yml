@@ -450,10 +450,14 @@ jobs:
             if (-not (Activate-App)) { Fail 'could not activate the app window' }
             Dismiss-Onboarding 20 | Out-Null
             Click-ByName 'Settings' 90
-            Click-ByName 'Catalog' 90
+            Click-ByName 'Updates' 90
             $t = Wait-TextLike 'Device catalog' 90
-            if (-not $t) { Dump-Tree 'uia-catalog-open-fail.txt'; Save-Shot 'fail-catalog-open.png'; Fail 'Catalog section did not open' }
-            Note 'Catalog section open'
+            if (-not $t) { Dump-Tree 'uia-catalog-open-fail.txt'; Save-Shot 'fail-catalog-open.png'; Fail 'Update Center did not open' }
+            # Stage 6D: the application card sits above the catalog
+            # card on the same surface, with its own check action.
+            $app = Wait-TextLike 'Current version' 60
+            if (-not $app) { Dump-Tree 'uia-app-card-fail.txt'; Save-Shot 'fail-app-card.png'; Fail 'application update card not shown' }
+            Note 'Update Center open (app card + catalog card)'
           }
           function Assert-ActiveCatalog($expectId, $label) {
             $t = Wait-TextLike "^$([regex]::Escape($expectId))$" 60
@@ -518,7 +522,7 @@ jobs:
           Save-Shot 'ui-a0-bundled-catalog.png'
           # Discovery background-downloads the whole verified chain;
           # the active catalog must not move.
-          Click-ByName 'Check now' 60
+          Click-ByName 'Check for catalog updates' 60
           Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 1200 'A1-staged' | Out-Null
           Save-Shot 'ui-a1-staged.png'
           Assert-NoPointer 'A1-staged-not-active'
@@ -555,7 +559,7 @@ jobs:
           Note 'PHASE A COMPLETE: staged-not-active, restart-restore, approval, rollback — all in the installed app'
 
           # ================= Phase B: decline, then the owner's 5 -> 6 sequence =================
-          Click-ByName 'Check now' 60
+          Click-ByName 'Check for catalog updates' 60
           Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 900 'B1-staged' | Out-Null
           Assert-Pointer '2026.12.05.1' 5 'B1-staged-not-active'
           Assert-Staged '2026.12.05.2' 'B1'
@@ -567,7 +571,7 @@ jobs:
           Assert-Pointer '2026.12.05.1' 5 'B1-declined'
           Assert-ActiveCatalog '2026.12.05.1' 'B1-declined-active-5'
           Save-Shot 'ui-b1-declined.png'
-          Click-ByName 'Check now' 60
+          Click-ByName 'Check for catalog updates' 60
           Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 900 'B2-staged-again' | Out-Null
           Click-ByName 'Activate update' 60
           Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B3-activated' | Out-Null
@@ -578,7 +582,7 @@ jobs:
           Assert-ActiveCatalog '2026.12.05.2' 'B4-active-6'
           Dump-State 'b4-active-6'
           Save-Shot 'ui-b4-active-6.png'
-          Click-ByName 'Check now' 60
+          Click-ByName 'Check for catalog updates' 60
           Wait-Status 'No catalog update found' 300 'B5-current' | Out-Null
           Save-Shot 'ui-b5-current.png'
           Click-ByName 'Roll back to previous catalog' 60
@@ -586,7 +590,7 @@ jobs:
           Restart-App $exe
           Open-CatalogSection
           Assert-ActiveCatalog '2026.12.05.1' 'B7-active-5'
-          Click-ByName 'Check now' 60
+          Click-ByName 'Check for catalog updates' 60
           Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 900 'B8-staged' | Out-Null
           Click-ByName 'Activate update' 60
           Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B9-activated' | Out-Null

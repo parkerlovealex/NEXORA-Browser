@@ -3,6 +3,7 @@ import { AlertModal, Button } from "@proxyshard/shardx-ui-kit";
 import { appLocale, useT } from "../../../shared/i18n";
 import { DetailRow, DetailsCard } from "../../../shared/ui/DetailsCard";
 import { useCatalogStore } from "../../../entities/catalog/model/catalogStore";
+import { catalogCardState } from "../../../features/update-center/model/updateCenter";
 
 /** Settings → About Catalog (Phase 5.4.8.4). A pure consumer of the
  *  catalog store: it displays the resolved state and calls the
@@ -46,8 +47,15 @@ export function CatalogSection() {
     void load();
   }, [load]);
 
-  const busy =
-    checkState === "checking" || activationPhase === "downloading" || activationPhase === "verifying";
+  const card = catalogCardState({
+    checkState,
+    activationPhase,
+    staged: stagedUpdate !== null,
+    removalPending: stagedUpdate?.removalReleaseId != null,
+    pendingChange: pendingChange !== null,
+    sourceRemote: source === "remote",
+  });
+  const busy = card.busy;
   const locked = pendingChange !== null;
 
   // The ruled status vocabulary (v2.3.0 Stage 1): Checking /
@@ -58,7 +66,9 @@ export function CatalogSection() {
   // checkReason line under the card.
   const statusText =
     activationPhase === "staged" && stagedUpdate !== null
-      ? t("settings.catalog.statusStaged", { id: stagedUpdate.releaseId })
+      ? stagedUpdate.removalReleaseId !== null
+        ? t("settings.catalog.statusRemovalRequired", { id: stagedUpdate.releaseId })
+        : t("settings.catalog.statusStaged", { id: stagedUpdate.releaseId })
       : activationPhase === "downloading"
         ? t("settings.catalog.statusDownloading")
       : activationPhase === "verifying"
@@ -136,6 +146,11 @@ export function CatalogSection() {
         <DetailRow id="catalog-sequence" label={t("settings.catalog.sequenceLabel")}>
           {loaded && baseline ? baseline.releaseSequence : "…"}
         </DetailRow>
+        <DetailRow id="catalog-available" label={t("settings.updates.availableLabel")}>
+          {stagedUpdate
+            ? `${stagedUpdate.releaseId} (${stagedUpdate.releaseSequence})`
+            : (offerReleaseId ?? "—")}
+        </DetailRow>
         <DetailRow id="catalog-status" label={t("settings.catalog.statusLabel")}>
           <span
             className={
@@ -170,27 +185,30 @@ export function CatalogSection() {
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button disabled={busy || locked} onClick={() => void checkNow()}>
-            {t("settings.catalog.checkNow")}
-          </Button>
-          {checkState === "available" && offerReleaseId !== null && (
-            <Button variant="primary" disabled={busy || locked} onClick={() => void activateUpdate()}>
-              {stagedUpdate !== null
-                ? t("settings.catalog.activate")
-                : t("settings.catalog.download")}
+          {card.actions.includes("catalog:check") && (
+            <Button aria-label={t("settings.catalog.checkLabel")} disabled={busy || locked} onClick={() => void checkNow()}>
+              {t("settings.catalog.checkNow")}
             </Button>
           )}
-          {stagedUpdate !== null && (
+          {(card.actions.includes("catalog:activate") || card.actions.includes("catalog:download")) &&
+            offerReleaseId !== null && (
+              <Button variant="primary" disabled={busy || locked} onClick={() => void activateUpdate()}>
+                {card.actions.includes("catalog:activate")
+                  ? t("settings.catalog.activate")
+                  : t("settings.catalog.download")}
+              </Button>
+            )}
+          {card.actions.includes("catalog:discard") && (
             <Button disabled={busy || locked} onClick={() => void discardStaged()}>
               {t("settings.catalog.discardStaged")}
             </Button>
           )}
-          {source === "remote" && (
+          {card.actions.includes("catalog:rollback") && (
             <Button disabled={busy || locked} onClick={() => void rollBack()}>
               {t("settings.catalog.rollback")}
             </Button>
           )}
-          {source === "remote" && (
+          {card.actions.includes("catalog:restore") && (
             <Button disabled={busy || locked} onClick={() => void restoreBundled()}>
               {t("settings.catalog.restore")}
             </Button>

@@ -741,13 +741,30 @@ export const handlers: Record<string, Handler> = {
     return null;
   },
   launcher_update_defer: (a) => {
-    (window as { __shardxMockLauncherDeferred?: string }).__shardxMockLauncherDeferred = (a as { version?: string })?.version;
+    const w = window as {
+      __shardxMockLauncherDeferred?: string;
+      __shardxMockLauncherOffer?: { version: string; deferred?: boolean };
+    };
+    w.__shardxMockLauncherDeferred = (a as { version?: string })?.version;
+    if (w.__shardxMockLauncherOffer) w.__shardxMockLauncherOffer.deferred = true;
     return null;
   },
+  // `window.__shardxMockLauncherStatus` stands in for a native status
+  // the offer cannot express (failed, install-not-confirmed, …).
   launcher_update_status: () => {
-    const offer = (window as { __shardxMockLauncherOffer?: { version: string; ready?: boolean; deferred?: boolean } }).__shardxMockLauncherOffer;
-    if (!offer) return { phase: "idle", version: null, failure_kind: null };
-    return { phase: offer.ready ? (offer.deferred ? "deferred" : "ready") : "idle", version: offer.version, failure_kind: null };
+    const w = window as {
+      __shardxMockLauncherStatus?: unknown;
+      __shardxMockLauncherOffer?: { current?: string; version: string; ready?: boolean; deferred?: boolean };
+    };
+    if (w.__shardxMockLauncherStatus) return w.__shardxMockLauncherStatus;
+    const offer = w.__shardxMockLauncherOffer;
+    if (!offer) return { phase: "idle", current: "2.0.3", version: null, failure_kind: null };
+    return {
+      phase: offer.ready ? (offer.deferred ? "deferred" : "ready") : "idle",
+      current: offer.current ?? "2.0.3",
+      version: offer.version,
+      failure_kind: null,
+    };
   },
   host_platform: () => hostPlatform(),
   // `window.__shardxMockHostScreen = [w, h, dpr]` (or null: no monitor) stands in for the real one.

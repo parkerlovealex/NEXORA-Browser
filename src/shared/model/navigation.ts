@@ -4,7 +4,7 @@ import { resolveSectionId } from "./sectionIds";
 import { confirmLeave, hasUnsaved } from "./unsaved";
 
 /** The parts of the Settings page. */
-export type SettingsTab = "general" | "appearance" | "profiles" | "templates" | "tags" | "views" | "api" | "helper" | "storage" | "sync" | "about" | "catalog";
+export type SettingsTab = "general" | "appearance" | "profiles" | "templates" | "tags" | "views" | "api" | "helper" | "storage" | "sync" | "about" | "updates";
 
 /** `focus`: the page was asked for from the keyboard; it gets the keyboard once it renders. */
 export type NavOptions = { focus?: boolean };
@@ -37,11 +37,14 @@ function sectionFromUrl(): Section {
 // The Settings tab lives in `?tab=` beside it (WIG-06): a reload opens the
 // same tab. The record makes tsc check this list against the type.
 const SETTINGS_TABS: Record<SettingsTab, true> = {
-  general: true, appearance: true, profiles: true, templates: true, tags: true, views: true, api: true, helper: true, storage: true, sync: true, about: true, catalog: true,
+  general: true, appearance: true, profiles: true, templates: true, tags: true, views: true, api: true, helper: true, storage: true, sync: true, about: true, updates: true,
 };
 
 function tabFromUrl(): SettingsTab {
   const value = new URLSearchParams(window.location.search).get("tab") ?? "";
+  // Stage 6D: the Catalog tab consolidated into Updates; an old
+  // link or reload naming it lands on the Update Center.
+  if (value === "catalog") return "updates";
   return (Object.keys(SETTINGS_TABS) as string[]).includes(value) ? (value as SettingsTab) : "general";
 }
 

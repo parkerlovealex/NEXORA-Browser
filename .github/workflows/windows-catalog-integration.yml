@@ -294,9 +294,19 @@ jobs:
           }
           function Invoke-Element($el) {
             $pat = $null
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            # UIA Invoke can throw a transient "Unrecognized error"
+            # while the webview re-renders (run 48725662166); fall
+            # through to the next pattern / coordinate click instead
+            # of failing the rig.
+            try {
+              if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
+            } catch { Note "InvokePattern threw: $($_.Exception.Message)" }
+            try {
+              if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
+            } catch { Note "SelectionItemPattern threw: $($_.Exception.Message)" }
+            try {
+              if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
+            } catch { Note "LegacyIAccessiblePattern threw: $($_.Exception.Message)" }
             $r = $el.Current.BoundingRectangle
             if ($r.Width -gt 0 -and $r.Height -gt 0) {
               $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)

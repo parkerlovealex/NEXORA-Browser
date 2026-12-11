@@ -180,27 +180,179 @@ export function expectedCandidateSequence(releaseType: string, activeSequence: n
   return activeSequence + 1;
 }
 
-export async function stageCatalogUpdate(
+/** v2.3.0 Stage 6C — the download-first split. Downloading is not
+ *  activation: downloadAndVerifyCatalogStep fetches and fully
+ *  verifies one step into the staging area and leaves it there,
+ *  durable and inert — the active pointer is never touched.
+ *  commitStagedCatalogStep is the only activation path: it
+ *  RE-verifies the staged bytes end to end (a staged artifact that
+ *  was corrupted, substituted or truncated while it waited is
+ *  rejected, never promoted on the strength of an earlier check),
+ *  enforces the removal confirmation, and only then promotes and
+ *  swaps the pointer. stageCatalogUpdate below remains as the
+ *  composed download-then-commit pipeline with its original
+ *  semantics for existing callers and suites. */
+
+export interface StagedCatalogStep {
+  offer: CatalogStepOffer;
+  releaseId: string;
+  releaseSequence: number;
+  releaseType: string;
+  /** The authenticated removal lists when the step is
+   *  removal-bearing; null for ordinary steps. Carried so the
+   *  confirmation surface shows exactly what the signed manifest
+   *  declared — commit re-verifies and compares before acting. */
+  breakingChanges: CatalogBreakingChanges | null;
+}
+
+export type DownloadStepResult =
+  | { status: "staged"; step: StagedCatalogStep }
+  | { status: "rejected"; reason: string; code?: "sequence" };
+
+type ManifestCheck =
+  | {
+      ok: true;
+      manifest: { catalogReleaseId: string; releaseSequence: number };
+      manifestBytes: Uint8Array;
+      releaseType: string;
+      breakingChanges: CatalogBreakingChanges | null;
+      table: NonNullable<ReturnType<typeof parseManifestTable>>;
+    }
+  | { ok: false; reason: string; code?: "sequence" };
+
+/** Judge the manifest already sitting in staging: signature,
+ *  three-way identity, discovery agreement, schema + artifact
+ *  table, and the exact sequence rule against the baseline. The
+ *  one manifest judge for both the download and commit paths. */
+async function verifyStagedManifest(
   offer: CatalogStepOffer,
   baseline: CatalogBaseline,
   deps: StageDeps,
-): Promise<StageResult> {
+): Promise<ManifestCheck> {
   const { store } = deps;
   const slots = deps.slots ?? CATALOG_PUBLIC_KEY_SLOTS;
-  const reject = async (reason: string): Promise<StageResult> => {
+  let verified: Awaited<ReturnType<typeof verifySignedCatalogManifest>>;
+  let manifestBytes: Uint8Array;
+  try {
+    manifestBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_MANIFEST_ASSET.name);
+    const sigBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_SIGNATURE_ASSET.name);
+    verified = await verifySignedCatalogManifest(manifestBytes, sigBytes, slotList(slots));
+  } catch {
+    return { ok: false, reason: "staged manifest could not be read" };
+  }
+  if (offer.manifestPrecheck !== null) {
+    const digest = await sha256Hex(manifestBytes);
+    const precheckError = pointerManifestPrecheck(
+      {
+        manifest: {
+          file: CATALOG_MANIFEST_ASSET.name,
+          sizeBytes: offer.manifestPrecheck.sizeBytes,
+          sha256: offer.manifestPrecheck.sha256,
+        },
+      },
+      manifestBytes,
+      digest,
+    );
+    if (precheckError !== null) {
+      return { ok: false, reason: "downloaded manifest does not match the discovery pointer" };
+    }
+  }
+  if (!verified.ok) return { ok: false, reason: `signature verification failed: ${verified.error}` };
+  const manifest = verified.manifest;
+  if (manifest.catalogReleaseId !== offer.catalogReleaseId) {
+    return { ok: false, reason: "signed manifest release id does not match the discovery tag" };
+  }
+  if (offer.declaredSequence !== null && manifest.releaseSequence !== offer.declaredSequence) {
+    return { ok: false, reason: "signed manifest sequence does not match the discovery source" };
+  }
+  let manifestJson: any;
+  try {
+    manifestJson = parseStrictJson(new TextDecoder().decode(manifestBytes));
+  } catch {
+    return { ok: false, reason: "signed manifest is not valid JSON" };
+  }
+  const manifestSchemaError = validateManifestSchema(manifestJson);
+  if (manifestSchemaError) return { ok: false, reason: manifestSchemaError };
+  const table = parseManifestTable(manifestJson);
+  if (table === null) return { ok: false, reason: "signed manifest artifact table is not recognized" };
+  const expected = expectedCandidateSequence(verified.releaseType, baseline.releaseSequence);
+  if (manifest.releaseSequence !== expected) {
+    return {
+      ok: false,
+      reason: `release sequence ${manifest.releaseSequence} does not follow ${baseline.releaseSequence} for a ${verified.releaseType} release (expected ${expected})`,
+      code: "sequence",
+    };
+  }
+  return {
+    ok: true,
+    manifest,
+    manifestBytes,
+    releaseType: verified.releaseType,
+    breakingChanges: verified.breakingChanges ?? null,
+    table,
+  };
+}
+
+/** Whole-snapshot validation of the staged bytes: every artifact's
+ *  size and SHA-256 against the signed manifest's table, the
+ *  grouped index re-attested natively, cross-file agreement. */
+async function validateStagedSnapshot(
+  offer: CatalogStepOffer,
+  check: Extract<ManifestCheck, { ok: true }>,
+  deps: StageDeps,
+): Promise<string | null> {
+  const { store } = deps;
+  const { manifest, manifestBytes, table } = check;
+  let groupedAttestation: GroupedIndexAttestation | null = null;
+  if (table.artifacts.groupedIndex !== undefined) {
+    groupedAttestation = await store.validateGroupedIndex("staging", offer.catalogReleaseId, {
+      sizeBytes: table.artifacts.groupedIndex.sizeBytes,
+      sha256: table.artifacts.groupedIndex.sha256,
+      schemaVersion: table.artifacts.groupedIndex.schemaVersion,
+    });
+    if (groupedAttestation === null) return "grouped device index failed native validation";
+  }
+  let snapshot: Awaited<ReturnType<typeof validateCatalogSnapshot>>;
+  try {
+    snapshot = await validateCatalogSnapshot({
+      manifest: manifestBytes,
+      desktop: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.desktop.file),
+      devices: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.devices.file),
+      uaTemplates: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.uaTemplates.file),
+      ...(table.artifacts.uaCatalog !== undefined
+        ? { uaCatalog: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.uaCatalog.file) }
+        : {}),
+      ...(groupedAttestation !== null ? { groupedIndex: groupedAttestation } : {}),
+    });
+  } catch {
+    return "staged snapshot could not be read";
+  }
+  if (!snapshot.ok) return `snapshot validation failed: ${snapshot.error}`;
+  if (
+    snapshot.snapshot.releaseId !== manifest.catalogReleaseId ||
+    snapshot.snapshot.releaseSequence !== manifest.releaseSequence
+  ) {
+    return "validated snapshot disagrees with the signed manifest";
+  }
+  return null;
+}
+
+export async function downloadAndVerifyCatalogStep(
+  offer: CatalogStepOffer,
+  baseline: CatalogBaseline,
+  deps: StageDeps,
+): Promise<DownloadStepResult> {
+  const { store } = deps;
+  const reject = async (reason: string, code?: "sequence"): Promise<DownloadStepResult> => {
     try {
       await store.discard("staging", offer.catalogReleaseId);
     } catch {
       // Cleanup is best-effort; leftover staging is never read.
     }
-    return { status: "rejected", reason };
+    return { status: "rejected", reason, ...(code ? { code } : {}) };
   };
 
   // Step 1 — re-validate the two discovery URLs at download time.
-  // The offer is untrusted input; discovery's earlier validation is
-  // never relied on. Data-artifact URLs are not discovery's at all:
-  // they are derived from the release tag below, after the manifest
-  // is verified, and re-validated the same way.
   if (!isValidCatalogAssetUrl(offer.manifestUrl)) {
     return reject(`asset ${CATALOG_MANIFEST_ASSET.name} has an unacceptable download URL`);
   }
@@ -216,124 +368,18 @@ export async function stageCatalogUpdate(
     return reject("manifest download failed");
   }
 
-  // Step 3 — signature verification with the accepted 5.4.8.1 verifier.
-  let verified: Awaited<ReturnType<typeof verifySignedCatalogManifest>>;
-  let manifestBytes: Uint8Array;
-  try {
-    manifestBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_MANIFEST_ASSET.name);
-    const sigBytes = await store.readFile("staging", offer.catalogReleaseId, CATALOG_SIGNATURE_ASSET.name);
-    verified = await verifySignedCatalogManifest(manifestBytes, sigBytes, slotList(slots));
-  } catch {
-    return reject("staged manifest could not be read");
-  }
-  // The pointer's manifest pre-check (v2.3.0 Stage 1): when the step
-  // came from the pointer, the downloaded manifest must be the one
-  // the pointer named (size + SHA-256). A mismatch means the
-  // release changed under the pointer — rejected here, before any
-  // trust decision; the signature remains the only authentication.
-  if (offer.manifestPrecheck !== null) {
-    const digest = await sha256Hex(manifestBytes);
-    const precheckError = pointerManifestPrecheck(
-      {
-        manifest: {
-          file: CATALOG_MANIFEST_ASSET.name,
-          sizeBytes: offer.manifestPrecheck.sizeBytes,
-          sha256: offer.manifestPrecheck.sha256,
-        },
-      },
-      manifestBytes,
-      digest,
-    );
-    if (precheckError !== null) return reject("downloaded manifest does not match the discovery pointer");
-  }
-  if (!verified.ok) return reject(`signature verification failed: ${verified.error}`);
-  const manifest = verified.manifest;
-
-  // Three-way identity: discovery tag == signed manifest == staging id
-  // (the staging id is the offer's id by construction).
-  if (manifest.catalogReleaseId !== offer.catalogReleaseId) {
-    return reject("signed manifest release id does not match the discovery tag");
-  }
-
-  // Pointer/manifest agreement (v2.3.0 Stage 1): when the discovery
-  // source declared a sequence, the signed manifest must carry the
-  // same one. The pointer is never authenticated data — but a
-  // disagreement means the release moved under the discovery
-  // metadata, and the step fails closed rather than guessing.
-  if (offer.declaredSequence !== null && manifest.releaseSequence !== offer.declaredSequence) {
-    return reject("signed manifest sequence does not match the discovery source");
-  }
-
-  // The verified manifest's own artifact table (v2.3.0 Stage 1):
-  // the manifest schema runs first (it recognizes groupedIndex and
-  // its tier metadata exactly as the seq-6 manifest uses them), then
-  // the role registry parses the table — unknown roles and
-  // unsupported schema versions have already failed closed by here
-  // or fail now. The download list below comes from THIS table and
-  // from nothing else; unreferenced release assets never download.
-  let manifestJson: any;
-  try {
-    manifestJson = parseStrictJson(new TextDecoder().decode(manifestBytes));
-  } catch {
-    return reject("signed manifest is not valid JSON");
-  }
-  const manifestSchemaError = validateManifestSchema(manifestJson);
-  if (manifestSchemaError) return reject(manifestSchemaError);
-  const table = parseManifestTable(manifestJson);
-  if (table === null) return reject("signed manifest artifact table is not recognized");
-
-  // Amendment C — exact sequence semantics, from validated manifest
-  // data on both sides (the baseline comes from a validated manifest
-  // too: the active snapshot's, or the bundled one — Amendment A).
-  const expected = expectedCandidateSequence(verified.releaseType, baseline.releaseSequence);
-  if (manifest.releaseSequence !== expected) {
-    try {
-      await store.discard("staging", offer.catalogReleaseId);
-    } catch {
-      // Cleanup is best-effort; leftover staging is never read.
-    }
-    return {
-      status: "rejected",
-      reason: `release sequence ${manifest.releaseSequence} does not follow ${baseline.releaseSequence} for a ${verified.releaseType} release (expected ${expected})`,
-      code: "sequence",
-    };
-  }
-  // Removal-bearing releases never activate silently (5.4.8.4): with
-  // no confirmation on this run, the outcome is confirmation-required
-  // carrying the AUTHENTICATED removal lists, and staging is
-  // discarded — the confirmed run re-downloads and re-verifies
-  // everything. With confirmation, the re-verified removal sets must
-  // equal the confirmed sets exactly; any difference means the
-  // manifest changed and fresh confirmation is required.
-  if (verified.releaseType === "removal-bearing") {
-    const confirmed = deps.confirmedBreakingChanges ?? null;
-    if (confirmed === null) {
-      try {
-        await store.discard("staging", offer.catalogReleaseId);
-      } catch {
-        // Cleanup is best-effort; leftover staging is never read.
-      }
-      return {
-        status: "confirmation-required",
-        releaseId: manifest.catalogReleaseId,
-        releaseSequence: manifest.releaseSequence,
-        breakingChanges: verified.breakingChanges!,
-      };
-    }
-    if (!verified.breakingChanges || !breakingChangesEqual(verified.breakingChanges, confirmed)) {
-      return reject("the removal lists changed since confirmation; fresh confirmation is required");
-    }
-  }
+  // Step 3 — signature, identity, sequence: judged before any data
+  // artifact moves. A removal-bearing step is NOT stopped here any
+  // more (Stage 6C): it downloads and verifies like any other, and
+  // its authenticated removal lists travel with the staged step;
+  // the confirmation gate lives at commit, where it always
+  // belonged — verification is not approval.
+  const check = await verifyStagedManifest(offer, baseline, deps);
+  if (!check.ok) return reject(check.reason, check.code);
+  const { manifest, manifestBytes, table } = check;
 
   // Step 4 — the data files, exactly as the verified manifest's
-  // table lists them, then the whole-snapshot validation core
-  // (which checks every artifact's size and SHA-256 against the
-  // signed manifest's own table, cross-file agreement and schemas).
-  // In-memory roles download through the bounded IPC path under
-  // their registry caps; the grouped index streams natively with a
-  // disk-space precheck over the COMPLETE staging total, and is
-  // then structurally validated natively, whole-document, before
-  // it can be part of any snapshot (blocking amendment).
+  // table lists them, then whole-snapshot validation.
   const artifactTotal =
     manifestBytes.length +
     table.artifacts.desktop.sizeBytes +
@@ -341,7 +387,6 @@ export async function stageCatalogUpdate(
     table.artifacts.uaTemplates.sizeBytes +
     (table.artifacts.uaCatalog?.sizeBytes ?? 0) +
     (table.artifacts.groupedIndex?.sizeBytes ?? 0);
-  let groupedAttestation: GroupedIndexAttestation | null = null;
   try {
     for (const role of ["desktop", "devices", "uaTemplates", "uaCatalog"] as const) {
       const entry = table.artifacts[role];
@@ -367,58 +412,84 @@ export async function stageCatalogUpdate(
         return reject(`asset ${giEntry.file} has an unacceptable download URL`);
       }
       await store.downloadGroupedIndex(offer.catalogReleaseId, url, artifactTotal);
-      groupedAttestation = await store.validateGroupedIndex("staging", offer.catalogReleaseId, {
-        sizeBytes: giEntry.sizeBytes,
-        sha256: giEntry.sha256,
-        schemaVersion: giEntry.schemaVersion,
-      });
-      if (groupedAttestation === null) {
-        return reject("grouped device index failed native validation");
-      }
     }
   } catch {
     return reject("catalog data download failed");
   }
   deps.onPhase?.("verifying");
-  let snapshot: Awaited<ReturnType<typeof validateCatalogSnapshot>>;
-  try {
-    snapshot = await validateCatalogSnapshot({
-      manifest: manifestBytes,
-      desktop: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.desktop.file),
-      devices: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.devices.file),
-      uaTemplates: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.uaTemplates.file),
-      ...(table.artifacts.uaCatalog !== undefined
-        ? { uaCatalog: await store.readFile("staging", offer.catalogReleaseId, table.artifacts.uaCatalog.file) }
-        : {}),
-      ...(groupedAttestation !== null ? { groupedIndex: groupedAttestation } : {}),
-    });
-  } catch {
-    return reject("staged snapshot could not be read");
-  }
-  if (!snapshot.ok) return reject(`snapshot validation failed: ${snapshot.error}`);
-  if (
-    snapshot.snapshot.releaseId !== manifest.catalogReleaseId ||
-    snapshot.snapshot.releaseSequence !== manifest.releaseSequence
-  ) {
-    return reject("validated snapshot disagrees with the signed manifest");
+  const validationError = await validateStagedSnapshot(offer, check, deps);
+  if (validationError !== null) return reject(validationError);
+
+  // Fully verified and durable in staging. The active catalog is
+  // untouched; nothing here can be read by the resolver.
+  return {
+    status: "staged",
+    step: {
+      offer,
+      releaseId: manifest.catalogReleaseId,
+      releaseSequence: manifest.releaseSequence,
+      releaseType: check.releaseType,
+      breakingChanges: check.breakingChanges,
+    },
+  };
+}
+
+export async function commitStagedCatalogStep(
+  step: StagedCatalogStep,
+  baseline: CatalogBaseline,
+  deps: StageDeps,
+): Promise<StageResult> {
+  const { store } = deps;
+  const slots = deps.slots ?? CATALOG_PUBLIC_KEY_SLOTS;
+  const offer = step.offer;
+  const reject = async (reason: string, code?: "sequence"): Promise<StageResult> => {
+    try {
+      await store.discard("staging", offer.catalogReleaseId);
+    } catch {
+      // Cleanup is best-effort; leftover staging is never read.
+    }
+    return { status: "rejected", reason, ...(code ? { code } : {}) };
+  };
+
+  // Re-verify everything from the staged bytes: approval acts on
+  // what is on disk NOW, not on what was verified at download time.
+  const check = await verifyStagedManifest(offer, baseline, deps);
+  if (!check.ok) return reject(check.reason, check.code);
+  const { manifest } = check;
+  if (manifest.catalogReleaseId !== step.releaseId || manifest.releaseSequence !== step.releaseSequence) {
+    return reject("staged release identity changed since download");
   }
 
-  // Step 5 — promotion, then the ordered pointer swap (the Rust store
-  // preserves the previous pointer before replacing the current one
-  // when the pipeline's Finding B assessment says it is verified-good).
-  // A failure here leaves at worst an orphan snapshot, which is never
-  // activated merely by existing.
-  //
-  // A snapshot for this release may already be on disk — the
-  // forward update after an explicit rollback is exactly that case
-  // (v2.3.0 Stage 1): promotion never overwrites a snapshot, so the
-  // stored one is judged first. If it fully re-verifies as this
-  // step's release, it IS the snapshot this step would promote —
-  // the duplicate staging is discarded and the swap proceeds. If
-  // it does not re-verify, it is corrupt or foreign: it is
-  // discarded and the freshly verified staging is promoted in its
-  // place. The pointer only ever lands on a snapshot that passed
-  // full verification in this process.
+  // Removal-bearing releases never activate silently: without the
+  // separate confirmation the commit stops here and the staged
+  // step is KEPT, ready for the confirmed run — no re-download.
+  // With confirmation, the re-verified removal sets must equal the
+  // confirmed sets exactly.
+  if (check.releaseType === "removal-bearing") {
+    const confirmed = deps.confirmedBreakingChanges ?? null;
+    if (confirmed === null) {
+      return {
+        status: "confirmation-required",
+        releaseId: manifest.catalogReleaseId,
+        releaseSequence: manifest.releaseSequence,
+        breakingChanges: check.breakingChanges!,
+      };
+    }
+    if (!check.breakingChanges || !breakingChangesEqual(check.breakingChanges, confirmed)) {
+      return reject("the removal lists changed since confirmation; fresh confirmation is required");
+    }
+  }
+
+  deps.onPhase?.("verifying");
+  const validationError = await validateStagedSnapshot(offer, check, deps);
+  if (validationError !== null) return reject(validationError);
+
+  // Promotion, then the ordered pointer swap. A snapshot for this
+  // release may already be on disk (the forward update after an
+  // explicit rollback): promotion never overwrites, so the stored
+  // one is judged first — fully re-verified it IS this step's
+  // snapshot; corrupt or foreign, it is discarded and the freshly
+  // re-verified staging promoted in its place.
   try {
     const existingIds = await store.listSnapshots();
     if (existingIds.includes(offer.catalogReleaseId)) {
@@ -452,13 +523,9 @@ export async function stageCatalogUpdate(
   } catch {
     return reject("snapshot promotion failed");
   }
-  // Finding B assessment, immediately before the commit: the
-  // current pointer is preserved as the new backup only if it
-  // parses AND its snapshot fully re-verifies. If the current
-  // pointer is corrupt but the existing backup is good, the backup
-  // survives untouched and is named as the new pointer's previous —
-  // a successful update must never destroy the ability to recover
-  // from an older failure.
+  // Finding B assessment, immediately before the commit (see
+  // assessPointerState): the current pointer is preserved as the
+  // new backup only when fully verified-good.
   const assessed = await assessPointerState(store, slots);
   const pointer: CatalogPointer = {
     activeReleaseId: offer.catalogReleaseId,
@@ -471,9 +538,10 @@ export async function stageCatalogUpdate(
     return { status: "rejected", reason: "pointer commit failed" };
   }
 
-  // Step 6 — garbage collection, only after the new pointer is
-  // durably committed: keep the active snapshot and the rollback
-  // target, discard everything older. Best-effort by design.
+  // Garbage collection, only after the new pointer is durably
+  // committed: keep the active snapshot and the rollback target.
+  // Staged steps of a longer chain live in the staging area and
+  // are never swept here. Best-effort by design.
   try {
     const keep = new Set([pointer.activeReleaseId, pointer.previousReleaseId].filter(Boolean) as string[]);
     for (const id of await store.listSnapshots()) {
@@ -484,6 +552,30 @@ export async function stageCatalogUpdate(
   }
 
   return { status: "activated", releaseId: pointer.activeReleaseId, releaseSequence: pointer.releaseSequence };
+}
+
+/** The composed pipeline with its original semantics: download,
+ *  verify and activate in one run; a removal-bearing step without
+ *  confirmation discards its staging and reports
+ *  confirmation-required (the confirmed run re-downloads). The
+ *  download-first lifecycle (Stage 6C) uses the two halves above
+ *  directly; this composition remains for existing callers. */
+export async function stageCatalogUpdate(
+  offer: CatalogStepOffer,
+  baseline: CatalogBaseline,
+  deps: StageDeps,
+): Promise<StageResult> {
+  const downloaded = await downloadAndVerifyCatalogStep(offer, baseline, deps);
+  if (downloaded.status === "rejected") return downloaded;
+  const committed = await commitStagedCatalogStep(downloaded.step, baseline, deps);
+  if (committed.status === "confirmation-required") {
+    try {
+      await deps.store.discard("staging", offer.catalogReleaseId);
+    } catch {
+      // Cleanup is best-effort; leftover staging is never read.
+    }
+  }
+  return committed;
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {

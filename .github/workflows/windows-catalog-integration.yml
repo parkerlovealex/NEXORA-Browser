@@ -11,18 +11,24 @@
 # installs it, and drives the real app through the whole catalog
 # journey against the LIVE published catalog releases:
 #
-#   Phase A — reach a sequence-5 active catalog through the app's
-#   own machinery: fresh install (bundled sequence 3) → Check now
-#   → the live pointer offers sequence 6 → Download and activate
-#   (the verified 4→5→6 catch-up) → restart (stored snapshot
-#   reload: sequence 6 active) → Roll back → restart (sequence 5
-#   active). The app is now at the owner's exact starting point.
+#   Stage 6C download-first lifecycle (downloading is not
+#   activation): discovery background-downloads and verifies the
+#   whole chain into durable staging while the active catalog
+#   stays unchanged; activation is a separate explicit approval
+#   and takes effect on the next launch.
 #
-#   Phase B — the owner's sequence, rehearsed end to end:
-#   Check now → sequence 6 offered → Download and activate →
-#   restart → sequence 6 active → Check now → no update found →
-#   Roll back → restart → sequence 5 → Check now → Download and
-#   activate → restart → sequence 6 active again.
+#   Phase A — fresh install (bundled sequence 3) → Check now →
+#   chain 4→5→6 downloaded+verified STAGED (pointer untouched,
+#   bundled still active, staged.json present) → restart (staged
+#   state restored, still bundled active) → Activate update →
+#   restart (sequence 6 active) → Roll back → restart (sequence
+#   5 active).
+#
+#   Phase B — Check now → sequence 6 staged (pointer still 5) →
+#   Discard downloaded update (decline: pointer still 5, record
+#   gone) → Check now → staged again → Activate → restart (6
+#   active) → Check now → no update → Roll back → restart (5) →
+#   Check now → staged → Activate → restart (6 again).
 #
 # Driving is by UI Automation against the app's own Settings →
 # Catalog section (the same buttons the owner clicks), with a
@@ -341,6 +347,25 @@ jobs:
             if (Test-Path $f) { $raw = Get-Content $f -Raw }
             Fail "pointer mismatch ($label): expected active=$expectId seq=$expectSeq, found: $raw"
           }
+          function Assert-Staged($expectLatestId, $label) {
+            $f = Join-Path $storeDir 'staged.json'
+            if (-not (Test-Path $f)) { Fail "staged record missing ($label)" }
+            $rec = Get-Content $f -Raw | ConvertFrom-Json
+            $steps = @($rec.steps)
+            $latest = $steps[$steps.Count - 1].releaseId
+            if ($latest -ne $expectLatestId) { Fail "staged latest mismatch ($label): expected $expectLatestId, found $latest" }
+            Note "staged OK ($label): $($steps.Count) step(s), latest $latest, baseline seq $($rec.baseline.releaseSequence)"
+          }
+          function Assert-NoStaged($label) {
+            $f = Join-Path $storeDir 'staged.json'
+            if (Test-Path $f) { Fail "staged record should be absent ($label)" }
+            Note "no staged record ($label)"
+          }
+          function Assert-NoPointer($label) {
+            $p = Read-Pointer
+            if ($p) { Fail "pointer should not exist yet ($label): $($p | ConvertTo-Json -Compress)" }
+            Note "no pointer yet ($label): bundled catalog still active"
+          }
           function Dump-State($label) {
             $snap = Join-Path $ev "state-$label.txt"
             $lines = @("== $label ==")
@@ -350,6 +375,10 @@ jobs:
             if (Test-Path $pv) { $lines += "pointer.previous.json: $(Get-Content $pv -Raw)" }
             $snaps = Join-Path $storeDir 'snapshots'
             if (Test-Path $snaps) { $lines += "snapshots: $((Get-ChildItem $snaps -Directory | Select-Object -ExpandProperty Name) -join ', ')" }
+            $st = Join-Path $storeDir 'staged.json'
+            if (Test-Path $st) { $lines += "staged.json: $(Get-Content $st -Raw)" } else { $lines += 'staged.json: absent' }
+            $staging = Join-Path $storeDir 'staging'
+            if (Test-Path $staging) { $lines += "staging: $((Get-ChildItem $staging -Directory | Select-Object -ExpandProperty Name) -join ', ')" }
             $ch = Join-Path $storeDir 'check-history.json'
             if (Test-Path $ch) { $lines += "check-history.json: $(Get-Content $ch -Raw)"; Copy-Item $ch (Join-Path $ev "check-history-$label.json") }
             $lines | Set-Content $snap
@@ -473,37 +502,37 @@ jobs:
           Note 'main UI present (first-run gate lifted)'
           Save-Shot 'ui-00-main.png'
 
-          # ================= Phase A: bundled 3 -> climb -> 6 -> back to 5 =================
+          # ================= Phase A: bundled 3 -> staged chain -> approve -> 6 -> back to 5 =================
           Open-CatalogSection
           Assert-ActiveCatalog '2026.11.28.3' 'A0-bundled'
           Save-Shot 'ui-a0-bundled-catalog.png'
-          # One activation applies one verified step (the owner's own
-          # 4 -> 5 -> 6 experience), so climb in a loop: check,
-          # activate, restart, until the disk pointer reaches 6.
-          for ($hop = 1; $hop -le 4; $hop++) {
-            $ptr = Read-Pointer
-            if ($ptr -and $ptr.releaseSequence -eq 6) { Note 'climb complete: sequence 6 active'; break }
-            $fromSeq = '?'
-            if ($ptr) { $fromSeq = $ptr.releaseSequence }
-            Note "climb hop $hop (from sequence $fromSeq)"
-            $offered = Wait-TextLike 'Update available for verification' 5
-            if (-not $offered) {
-              Click-ByName 'Check now' 60
-              Wait-Status 'Update available for verification' 600 "A$hop-offered" | Out-Null
-            } else { Note "status reached: $offered" }
-            Save-Shot "ui-a$hop-offered.png"
-            Click-ByName 'Download and activate' 60
-            Wait-Status 'is activated\.' 1200 "A$hop-activated" | Out-Null
-            Restart-App $exe
-            Open-CatalogSection
-          }
-          $ptr = Read-Pointer
-          if (-not $ptr -or $ptr.releaseSequence -ne 6) {
-            Fail "climb did not reach sequence 6 (pointer: $($ptr | ConvertTo-Json -Compress))"
-          }
-          Assert-Pointer '2026.12.05.2' 6 'A-top'
-          Dump-State 'a-top-activated-6'
+          # Discovery background-downloads the whole verified chain;
+          # the active catalog must not move.
+          Click-ByName 'Check now' 60
+          Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 1200 'A1-staged' | Out-Null
+          Save-Shot 'ui-a1-staged.png'
+          Assert-NoPointer 'A1-staged-not-active'
+          Assert-Staged '2026.12.05.2' 'A1'
+          Assert-ActiveCatalog '2026.11.28.3' 'A1-still-bundled'
+          Dump-State 'a1-staged'
+          # Restart with the staged chain pending: still bundled
+          # active, staged state restored for approval.
+          Restart-App $exe
+          Open-CatalogSection
+          Assert-ActiveCatalog '2026.11.28.3' 'A2-restart-still-bundled'
+          Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 300 'A2-staged-restored' | Out-Null
+          Assert-NoPointer 'A2'
+          Assert-Staged '2026.12.05.2' 'A2'
+          Save-Shot 'ui-a2-staged-restored.png'
+          # Explicit approval commits; effect on next launch.
+          Click-ByName 'Activate update' 60
+          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'A3-activated' | Out-Null
+          Assert-Pointer '2026.12.05.2' 6 'A3'
+          Assert-NoStaged 'A3'
+          Restart-App $exe
+          Open-CatalogSection
           Assert-ActiveCatalog '2026.12.05.2' 'A-top-active-6'
+          Dump-State 'a-top-activated-6'
           Save-Shot 'ui-a-top-active-6.png'
           Click-ByName 'Roll back to previous catalog' 60
           Wait-Status 'Rolled back to catalog 2026\.12\.05\.1\.' 300 'A4-rolled-back' | Out-Null
@@ -513,39 +542,51 @@ jobs:
           Assert-Pointer '2026.12.05.1' 5 'A5'
           Dump-State 'a5-active-5'
           Save-Shot 'ui-a5-active-5.png'
-          Note 'PHASE A COMPLETE: sequence-5 baseline reached through the app itself'
+          Note 'PHASE A COMPLETE: staged-not-active, restart-restore, approval, rollback — all in the installed app'
 
-          # ================= Phase B: the owner's 5 → 6 sequence =================
+          # ================= Phase B: decline, then the owner's 5 -> 6 sequence =================
           Click-ByName 'Check now' 60
-          Wait-Status 'Update available for verification: 2026\.12\.05\.2' 300 'B1-offered' | Out-Null
-          Save-Shot 'ui-b1-offered.png'
-          Click-ByName 'Download and activate' 60
-          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B2-activated' | Out-Null
-          Assert-Pointer '2026.12.05.2' 6 'B2'
+          Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 900 'B1-staged' | Out-Null
+          Assert-Pointer '2026.12.05.1' 5 'B1-staged-not-active'
+          Assert-Staged '2026.12.05.2' 'B1'
+          Save-Shot 'ui-b1-staged.png'
+          # Declining activation leaves the active catalog unchanged.
+          Click-ByName 'Discard downloaded update' 60
+          Start-Sleep 3
+          Assert-NoStaged 'B1-declined'
+          Assert-Pointer '2026.12.05.1' 5 'B1-declined'
+          Assert-ActiveCatalog '2026.12.05.1' 'B1-declined-active-5'
+          Save-Shot 'ui-b1-declined.png'
+          Click-ByName 'Check now' 60
+          Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 900 'B2-staged-again' | Out-Null
+          Click-ByName 'Activate update' 60
+          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B3-activated' | Out-Null
+          Assert-Pointer '2026.12.05.2' 6 'B3'
+          Assert-NoStaged 'B3'
           Restart-App $exe
           Open-CatalogSection
-          Assert-ActiveCatalog '2026.12.05.2' 'B3-active-6'
-          Dump-State 'b3-active-6'
-          Save-Shot 'ui-b3-active-6.png'
+          Assert-ActiveCatalog '2026.12.05.2' 'B4-active-6'
+          Dump-State 'b4-active-6'
+          Save-Shot 'ui-b4-active-6.png'
           Click-ByName 'Check now' 60
-          Wait-Status 'No catalog update found' 300 'B4-current' | Out-Null
-          Save-Shot 'ui-b4-current.png'
+          Wait-Status 'No catalog update found' 300 'B5-current' | Out-Null
+          Save-Shot 'ui-b5-current.png'
           Click-ByName 'Roll back to previous catalog' 60
-          Wait-Status 'Rolled back to catalog 2026\.12\.05\.1\.' 300 'B5-rolled-back' | Out-Null
+          Wait-Status 'Rolled back to catalog 2026\.12\.05\.1\.' 300 'B6-rolled-back' | Out-Null
           Restart-App $exe
           Open-CatalogSection
-          Assert-ActiveCatalog '2026.12.05.1' 'B6-active-5'
+          Assert-ActiveCatalog '2026.12.05.1' 'B7-active-5'
           Click-ByName 'Check now' 60
-          Wait-Status 'Update available for verification: 2026\.12\.05\.2' 300 'B7-offered' | Out-Null
-          Click-ByName 'Download and activate' 60
-          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B8-activated' | Out-Null
+          Wait-Status 'Update downloaded and verified: 2026\.12\.05\.2' 900 'B8-staged' | Out-Null
+          Click-ByName 'Activate update' 60
+          Wait-Status 'Catalog 2026\.12\.05\.2 is activated\.' 900 'B9-activated' | Out-Null
           Restart-App $exe
           Open-CatalogSection
-          Assert-ActiveCatalog '2026.12.05.2' 'B9-active-6-again'
-          Assert-Pointer '2026.12.05.2' 6 'B9'
-          Dump-State 'b9-final'
-          Save-Shot 'ui-b9-active-6-again.png'
-          Note 'PHASE B COMPLETE: 5 → 6, current, rollback to 5, forward to 6 again — all in the installed app'
+          Assert-ActiveCatalog '2026.12.05.2' 'B10-active-6-again'
+          Assert-Pointer '2026.12.05.2' 6 'B10'
+          Dump-State 'b10-final'
+          Save-Shot 'ui-b10-active-6-again.png'
+          Note 'PHASE B COMPLETE: decline preserved 5; approve 5 -> 6, current, rollback to 5, forward to 6 again'
           Note 'CATALOG INTEGRATION: ALL STEPS PASSED'
           Close-App
 

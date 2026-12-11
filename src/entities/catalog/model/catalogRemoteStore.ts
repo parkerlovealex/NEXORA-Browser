@@ -80,6 +80,33 @@ export interface CatalogCheckHistoryStore {
   writeCheckHistory(bytes: Uint8Array): Promise<void>;
 }
 
+/** The durable staged-update record's transport (v2.3.0 Stage
+ *  6C): raw bytes in and out, exactly like the check history —
+ *  the record's shape is catalogStagedRecord's business, and the
+ *  record is bookkeeping only; commit re-verifies every staged
+ *  byte before the pointer can move. */
+export interface CatalogStagedStore {
+  readStagedRecord(): Promise<Uint8Array | null>;
+  writeStagedRecord(bytes: Uint8Array): Promise<void>;
+  clearStagedRecord(): Promise<void>;
+}
+
+export function tauriStagedStore(): CatalogStagedStore | null {
+  if (!isTauri()) return null;
+  return {
+    async readStagedRecord() {
+      const v = await invoke<number[] | null>("catalog_store_read_staged");
+      return v === null ? null : toBytes(v);
+    },
+    async writeStagedRecord(bytes) {
+      await invoke("catalog_store_write_staged", { bytes: Array.from(bytes) });
+    },
+    async clearStagedRecord() {
+      await invoke("catalog_store_clear_staged");
+    },
+  };
+}
+
 export function tauriCheckHistoryStore(): CatalogCheckHistoryStore | null {
   if (!isTauri()) return null;
   return {

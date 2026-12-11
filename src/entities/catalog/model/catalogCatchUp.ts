@@ -1,8 +1,11 @@
 import {
+  commitStagedCatalogStep,
+  downloadAndVerifyCatalogStep,
   stageCatalogUpdate,
   type CatalogBaseline,
   type CatalogStepOffer,
   type StageDeps,
+  type StagedCatalogStep,
 } from "./catalogStaging.ts";
 import type { CatalogBreakingChanges } from "./catalogVerify.ts";
 
@@ -103,6 +106,116 @@ export async function runCatalogCatchUp(
   }
   if (steps.length === 0) {
     return { status: "failed", reason: "no update steps were provided", appliedBaseline: baseline };
+  }
+  return {
+    status: "activated",
+    releaseId: running.releaseId,
+    releaseSequence: running.releaseSequence,
+    appliedSteps: steps.length,
+  };
+}
+
+/* ---- v2.3.0 Stage 6C: the download-first chain runners ----
+ * Downloading is not activation. The download runner stages and
+ * verifies EVERY step of the chain (removal-bearing steps
+ * included — their authenticated lists travel with the staged
+ * step) while the active catalog stays untouched. The commit
+ * runner is the only activation path and runs only on explicit
+ * approval; a removal-bearing step additionally needs its own
+ * confirmation, exactly as before. */
+
+export type DownloadChainResult =
+  | { status: "staged"; steps: StagedCatalogStep[]; latestReleaseId: string }
+  | { status: "path-unavailable" }
+  | { status: "failed"; reason: string };
+
+export async function runCatalogDownloadChain(
+  steps: readonly CatalogStepOffer[],
+  baseline: CatalogBaseline,
+  deps: StageDeps,
+): Promise<DownloadChainResult> {
+  const staged: StagedCatalogStep[] = [];
+  let running = baseline;
+  const discardStaged = async () => {
+    for (const s of staged) {
+      try {
+        await deps.store.discard("staging", s.releaseId);
+      } catch {
+        // Best-effort; leftover staging is never read.
+      }
+    }
+  };
+  for (const step of steps) {
+    const result = await downloadAndVerifyCatalogStep(step, running, deps);
+    if (result.status === "staged") {
+      staged.push(result.step);
+      running = {
+        releaseId: result.step.releaseId,
+        releaseSequence: result.step.releaseSequence,
+        source: "remote",
+      };
+      continue;
+    }
+    // A failed step voids the whole staged chain: a partial chain
+    // is never presented as ready, and the previous active state
+    // is exactly preserved.
+    await discardStaged();
+    if (result.code === "sequence" && step.declaredSequence === null) {
+      return { status: "path-unavailable" };
+    }
+    return { status: "failed", reason: result.reason };
+  }
+  if (staged.length === 0) return { status: "failed", reason: "no update steps were provided" };
+  return { status: "staged", steps: staged, latestReleaseId: staged[staged.length - 1].releaseId };
+}
+
+export type CommitChainResult =
+  | { status: "activated"; releaseId: string; releaseSequence: number; appliedSteps: number }
+  | {
+      status: "confirmation-required";
+      stepIndex: number;
+      releaseId: string;
+      releaseSequence: number;
+      breakingChanges: CatalogBreakingChanges;
+      appliedBaseline: CatalogBaseline;
+    }
+  | { status: "failed"; reason: string; appliedBaseline: CatalogBaseline };
+
+export async function runCatalogCommitChain(
+  steps: readonly StagedCatalogStep[],
+  baseline: CatalogBaseline,
+  deps: CatchUpDeps,
+): Promise<CommitChainResult> {
+  let running = baseline;
+  for (let i = 0; i < steps.length; i++) {
+    const result = await commitStagedCatalogStep(steps[i], running, {
+      store: deps.store,
+      slots: deps.slots,
+      onPhase: deps.onPhase,
+      confirmedBreakingChanges: i === 0 ? (deps.confirmedBreakingChanges ?? null) : null,
+    });
+    if (result.status === "activated") {
+      running = {
+        releaseId: result.releaseId,
+        releaseSequence: result.releaseSequence,
+        source: "remote",
+      };
+      continue;
+    }
+    if (result.status === "confirmation-required") {
+      return {
+        status: "confirmation-required",
+        stepIndex: i,
+        releaseId: result.releaseId,
+        releaseSequence: result.releaseSequence,
+        breakingChanges: result.breakingChanges,
+        appliedBaseline: running,
+      };
+    }
+    return { status: "failed", reason: result.reason, appliedBaseline: running };
+  }
+  if (steps.length === 0) {
+    return { status: "failed", reason: "no staged steps were provided", appliedBaseline: baseline };
   }
   return {
     status: "activated",

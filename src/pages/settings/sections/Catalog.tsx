@@ -23,6 +23,8 @@ export function CatalogSection() {
   const offerReleaseId = useCatalogStore((s) => s.offerReleaseId);
   const lastSuccessfulCheckAt = useCatalogStore((s) => s.lastSuccessfulCheckAt);
   const confirmation = useCatalogStore((s) => s.confirmation);
+  const stagedUpdate = useCatalogStore((s) => s.stagedUpdate);
+  const discardStaged = useCatalogStore((s) => s.discardStaged);
   const pendingChange = useCatalogStore((s) => s.pendingChange);
   const actionError = useCatalogStore((s) => s.actionError);
   const checkNow = useCatalogStore((s) => s.checkNow);
@@ -55,8 +57,10 @@ export function CatalogSection() {
   // plus the path-unavailable state, whose ruled sentence is the
   // checkReason line under the card.
   const statusText =
-    activationPhase === "downloading"
-      ? t("settings.catalog.statusDownloading")
+    activationPhase === "staged" && stagedUpdate !== null
+      ? t("settings.catalog.statusStaged", { id: stagedUpdate.releaseId })
+      : activationPhase === "downloading"
+        ? t("settings.catalog.statusDownloading")
       : activationPhase === "verifying"
         ? t("settings.catalog.statusVerifying")
         : activationPhase === "verification-failed"
@@ -155,6 +159,10 @@ export function CatalogSection() {
       {checkReason !== null && <p className="m-0">{checkReason}</p>}
       {actionError !== null && <p className="m-0 text-warning-text">{actionError}</p>}
 
+      {stagedUpdate !== null && pendingText === null && (
+        <p className="m-0">{t("settings.catalog.stagedNote")}</p>
+      )}
+
       {pendingText !== null ? (
         <div className="flex flex-col gap-1">
           <p className="m-0">{pendingText}</p>
@@ -167,7 +175,14 @@ export function CatalogSection() {
           </Button>
           {checkState === "available" && offerReleaseId !== null && (
             <Button variant="primary" disabled={busy || locked} onClick={() => void activateUpdate()}>
-              {t("settings.catalog.activate")}
+              {stagedUpdate !== null
+                ? t("settings.catalog.activate")
+                : t("settings.catalog.download")}
+            </Button>
+          )}
+          {stagedUpdate !== null && (
+            <Button disabled={busy || locked} onClick={() => void discardStaged()}>
+              {t("settings.catalog.discardStaged")}
             </Button>
           )}
           {source === "remote" && (

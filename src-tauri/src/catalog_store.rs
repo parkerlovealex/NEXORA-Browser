@@ -1332,6 +1332,91 @@ pub fn catalog_store_write_check_history(bytes: Vec<u8>) -> Result<(), String> {
     write_check_history_impl(&root, &bytes)
 }
 
+/* ------------------------------------------------------------------ */
+/* Staged-update record (v2.3.0 Stage 6C): the downloaded-and-      */
+/* verified catalog chain waiting for the user's activation         */
+/* approval survives restarts through this record. Bookkeeping      */
+/* only, exactly like the check history: the record's shape is the  */
+/* TypeScript side's business, and commit re-verifies every staged  */
+/* byte before the pointer can move, so a tampered record can at    */
+/* worst produce a refused activation.                              */
+/* ------------------------------------------------------------------ */
+
+const STAGED_RECORD_FILE: &str = "staged.json";
+/// Generous next to the check history's cap: a staged chain record
+/// carries each step's offer and, for removal-bearing steps, the
+/// authenticated removal lists.
+const STAGED_RECORD_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn read_staged_record_impl(root: &Path) -> Result<Option<Vec<u8>>, String> {
+    ensure_root(root)?;
+    let path = root.join(STAGED_RECORD_FILE);
+    reject_symlink(&path)?;
+    match fs::read(&path) {
+        Ok(bytes) if bytes.len() <= STAGED_RECORD_MAX_BYTES => Ok(Some(bytes)),
+        // Oversized is corrupt by definition: report absent so the
+        // caller discards the staging it named instead of trusting
+        // malformed bookkeeping.
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => err(format!("catalog store: cannot read staged record: {e}")),
+    }
+}
+
+fn write_staged_record_impl(root: &Path, bytes: &[u8]) -> Result<(), String> {
+    ensure_root(root)?;
+    if bytes.len() > STAGED_RECORD_MAX_BYTES {
+        return err("catalog store: staged record exceeds its size cap");
+    }
+    let _guard = POINTER_COMMIT_LOCK
+        .lock()
+        .map_err(|_| "catalog store: commit lock poisoned".to_string())?;
+    let path = root.join(STAGED_RECORD_FILE);
+    reject_symlink(&path)?;
+    let tmp = root.join("staged.json.tmp");
+    reject_symlink(&tmp)?;
+    write_file_sync(&tmp, bytes)?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("catalog store: cannot replace staged record: {e}"))?;
+    sync_dir(root);
+    Ok(())
+}
+
+fn clear_staged_record_impl(root: &Path) -> Result<(), String> {
+    ensure_root(root)?;
+    let _guard = POINTER_COMMIT_LOCK
+        .lock()
+        .map_err(|_| "catalog store: commit lock poisoned".to_string())?;
+    let path = root.join(STAGED_RECORD_FILE);
+    reject_symlink(&path)?;
+    match fs::remove_file(&path) {
+        Ok(()) => {
+            sync_dir(root);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => err(format!("catalog store: cannot clear staged record: {e}")),
+    }
+}
+
+#[tauri::command]
+pub fn catalog_store_read_staged() -> Result<Option<Vec<u8>>, String> {
+    let root = store_root()?;
+    read_staged_record_impl(&root)
+}
+
+#[tauri::command]
+pub fn catalog_store_write_staged(bytes: Vec<u8>) -> Result<(), String> {
+    let root = store_root()?;
+    write_staged_record_impl(&root, &bytes)
+}
+
+#[tauri::command]
+pub fn catalog_store_clear_staged() -> Result<(), String> {
+    let root = store_root()?;
+    clear_staged_record_impl(&root)
+}
+
 #[tauri::command]
 pub fn catalog_store_read_file(
     area: String,

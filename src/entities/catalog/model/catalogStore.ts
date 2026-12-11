@@ -8,10 +8,19 @@ import {
   restoreBundledCatalog,
   type CatalogBaseline,
   type CatalogStepOffer,
+  type StagedCatalogStep,
 } from "./catalogStaging.ts";
+import {
+  parseStagedRecord,
+  serializeStagedRecord,
+  type CatalogStagedRecord,
+} from "./catalogStagedRecord.ts";
+import type { CatalogPublicKeySlot } from "./catalogKeys.ts";
 import {
   tauriCatalogStore,
   tauriCheckHistoryStore,
+  tauriStagedStore,
+  type CatalogStagedStore,
   tauriDiscoveryFetcher,
   tauriPointerFetcher,
   tauriReleaseListFetcher,
@@ -30,7 +39,11 @@ import {
   discoverCatalogUpdate,
   type UpdateDiscoveryDeps,
 } from "./catalogUpdateDiscovery.ts";
-import { runCatalogCatchUp, type CatchUpResult } from "./catalogCatchUp.ts";
+import {
+  runCatalogCommitChain,
+  runCatalogDownloadChain,
+  type CommitChainResult,
+} from "./catalogCatchUp.ts";
 import type { DiscoveryFailure } from "./catalogDiscovery.ts";
 import type { CatalogBreakingChanges } from "./catalogVerify.ts";
 
@@ -132,6 +145,12 @@ export interface CatalogCheckDeps {
   store?: CatalogStore | null;
   discovery?: UpdateDiscoveryDeps;
   historyStore?: CatalogCheckHistoryStore | null;
+  /** The durable staged-record transport (Stage 6C), injectable
+   *  for tests; production uses the native staged store. */
+  stagedStore?: CatalogStagedStore | null;
+  /** Test-only key slots; production always uses the shipped
+   *  production slots. */
+  slots?: readonly CatalogPublicKeySlot[];
 }
 
 /** The native check-history record, loaded once per session
@@ -223,6 +242,7 @@ export interface CatalogConfirmation {
 export interface CatalogLoadDeps {
   store?: CatalogStore | null;
   loadBundled?: () => Promise<CatalogLoadResult>;
+  stagedStore?: CatalogStagedStore | null;
 }
 
 type State = {
@@ -242,7 +262,25 @@ type State = {
   /** The activation pipeline's presentation phase (v2.3.0
    *  Stage 1): drives the Downloading / Verifying / Update ready /
    *  Verification failed status states. */
-  activationPhase: "idle" | "downloading" | "verifying" | "ready" | "verification-failed";
+  activationPhase:
+    | "idle"
+    | "downloading"
+    | "verifying"
+    | "staged"
+    | "ready"
+    | "verification-failed";
+  /** Stage 6C: a downloaded-and-verified chain waiting for the
+   *  user's activation approval. The active catalog is unchanged
+   *  while this is set; approval commits it, and the commit takes
+   *  effect at the next launch (pendingChange). */
+  stagedUpdate: {
+    releaseId: string;
+    releaseSequence: number;
+    stepCount: number;
+    /** The first removal-bearing step awaiting its separate
+     *  confirmation, when the staged chain contains one. */
+    removalReleaseId: string | null;
+  } | null;
   checkReason: string | null;
   /** The classified failure behind a "failed" check (v2.3.0
    *  Stage 1): drives the Temporarily rate limited / Network
@@ -258,6 +296,9 @@ type State = {
   activateUpdate: (deps?: CatalogCheckDeps) => Promise<void>;
   confirmUpdate: (deps?: CatalogCheckDeps) => Promise<void>;
   cancelConfirmation: () => void;
+  /** Decline the staged update entirely: discard the staged
+   *  chain and its record; the active catalog is unchanged. */
+  discardStaged: (deps?: CatalogCheckDeps) => Promise<void>;
   rollBack: () => Promise<void>;
   restoreBundled: () => Promise<void>;
 };
@@ -276,16 +317,94 @@ interface PendingChain {
 
 let pendingChain: PendingChain | null = null;
 
+/** Stage 6C: the downloaded-and-verified chain awaiting approval.
+ *  nextIndex/baseline advance as commit steps apply, mirroring
+ *  PendingChain; the durable record mirrors the REMAINING steps
+ *  against the applied baseline, so a restart mid-chain restores
+ *  exactly what is still awaiting approval. */
+interface StagedChain {
+  steps: StagedCatalogStep[];
+  nextIndex: number;
+  baseline: CatalogBaseline;
+}
+
+let stagedChain: StagedChain | null = null;
+
+function stagedStoreFor(deps?: CatalogCheckDeps): CatalogStagedStore | null {
+  return deps?.stagedStore !== undefined ? deps.stagedStore : tauriStagedStore();
+}
+
+function stagedSummary(chain: StagedChain): State["stagedUpdate"] {
+  const remaining = chain.steps.slice(chain.nextIndex);
+  if (remaining.length === 0) return null;
+  const latest = remaining[remaining.length - 1];
+  const removal = remaining.find((s) => s.releaseType === "removal-bearing");
+  return {
+    releaseId: latest.releaseId,
+    releaseSequence: latest.releaseSequence,
+    stepCount: remaining.length,
+    removalReleaseId: removal ? removal.releaseId : null,
+  };
+}
+
+/** Persist the staged chain's remaining steps. Bookkeeping only:
+ *  a failed write leaves the in-memory staged state standing for
+ *  this session; the next launch simply finds no record. */
+async function persistStagedRecord(deps?: CatalogCheckDeps): Promise<void> {
+  const ss = stagedStoreFor(deps);
+  if (ss === null || stagedChain === null) return;
+  const record: CatalogStagedRecord = {
+    version: 1,
+    baseline: stagedChain.baseline,
+    steps: stagedChain.steps.slice(stagedChain.nextIndex),
+    stagedAt: Date.now(),
+  };
+  try {
+    await ss.writeStagedRecord(serializeStagedRecord(record));
+  } catch {
+    /* bookkeeping must never break the pipeline */
+  }
+}
+
+async function clearStagedRecord(deps?: CatalogCheckDeps): Promise<void> {
+  const ss = stagedStoreFor(deps);
+  if (ss === null) return;
+  try {
+    await ss.clearStagedRecord();
+  } catch {
+    /* bookkeeping must never break the pipeline */
+  }
+}
+
+/** Discard the staged chain (remaining steps) and its record.
+ *  The active catalog is never touched. */
+async function discardStagedChain(
+  store: CatalogStore | null,
+  deps?: CatalogCheckDeps,
+): Promise<void> {
+  const chain = stagedChain;
+  stagedChain = null;
+  if (chain !== null && store !== null) {
+    for (const step of chain.steps.slice(chain.nextIndex)) {
+      try {
+        await store.discard("staging", step.releaseId);
+      } catch {
+        // Best-effort; leftover staging is never read.
+      }
+    }
+  }
+  await clearStagedRecord(deps);
+}
+
 /** Concurrent-check deduplication (v2.3.0 Stage 1): one in-flight
  *  check at a time; every caller shares its promise. */
 let checkInFlight: Promise<void> | null = null;
 
-/** Record a run's verification outcome in the native check
- *  history (v2.3.0 Stage 1): "verified" on activation, or the
- *  sanitized class of a verification rejection. Other outcomes
- *  leave the recorded result standing. */
+/** Record a commit run's verification outcome in the native
+ *  check history: "verified" on activation, or the sanitized
+ *  class of a verification rejection. */
 async function recordVerificationOutcome(
-  result: Exclude<CatchUpResult, { status: "confirmation-required" }>,
+  result: Exclude<CommitChainResult, { status: "confirmation-required" }>,
   deps?: CatalogCheckDeps,
 ): Promise<void> {
   const vr =
@@ -299,24 +418,26 @@ async function recordVerificationOutcome(
   await persistCheckHistory({ ...history, lastVerificationResult: vr }, deps);
 }
 
-/** Fold a catch-up run's outcome into the check slice (v2.3.0
- *  Stage 1). Steps the run applied before stopping are reported
- *  as a pending change — they DID activate for the next launch —
- *  never silently absorbed. The confirmation-required outcome is
- *  handled by the callers (it differs between first run and
- *  confirmed run) and never reaches here. */
-function applyCatchUpOutcome(
-  result: Exclude<CatchUpResult, { status: "confirmation-required" }>,
+/** Fold a commit run's outcome into the check slice (Stage 6C).
+ *  Steps applied before stopping are reported as a pending
+ *  change — they DID activate for the next launch. The
+ *  confirmation-required outcome is handled by the callers. */
+async function applyCommitOutcome(
+  result: Exclude<CommitChainResult, { status: "confirmation-required" }>,
   set: (partial: Partial<State>) => void,
   get: () => State,
   verificationFailed: boolean,
-): void {
+  deps?: CatalogCheckDeps,
+): Promise<void> {
   if (result.status === "activated") {
+    stagedChain = null;
     pendingChain = null;
+    await clearStagedRecord(deps);
     set({
       pendingChange: { kind: "activated", releaseId: result.releaseId },
       offerReleaseId: null,
       confirmation: null,
+      stagedUpdate: null,
       activationPhase: "ready",
     });
     return;
@@ -331,24 +452,75 @@ function applyCatchUpOutcome(
           },
         }
       : {};
+  // The commit failed: the staged remainder was judged at commit
+  // and refused (or the pointer commit failed). The staged chain
+  // is void — a fresh check re-discovers and re-downloads.
+  const store: CatalogStore | null =
+    deps?.store !== undefined ? deps.store : tauriCatalogStore();
+  await discardStagedChain(store, deps);
   pendingChain = null;
-  if (result.status === "path-unavailable") {
-    set({
-      ...appliedChange,
-      checkState: "path-unavailable",
-      checkReason: CATALOG_PATH_UNAVAILABLE_MESSAGE,
-      offerReleaseId: null,
-      confirmation: null,
-      activationPhase: "idle",
-    });
-    return;
-  }
   set({
     ...appliedChange,
     actionError: result.reason,
     offerReleaseId: null,
     confirmation: null,
+    stagedUpdate: null,
     activationPhase: verificationFailed ? "verification-failed" : "idle",
+  });
+}
+
+/** Background download of a discovered chain (Stage 6C): stages
+ *  and verifies every step while the active catalog stays
+ *  untouched, then presents the chain as READY for approval.
+ *  Downloading is not activation; nothing here moves the
+ *  pointer. A superseded staged chain is discarded first; a
+ *  chain already staged at the same latest release is kept
+ *  as-is (no re-download). */
+async function downloadDiscoveredChain(
+  chain: PendingChain,
+  set: (partial: Partial<State>) => void,
+  deps?: CatalogCheckDeps,
+): Promise<void> {
+  const store: CatalogStore | null =
+    deps?.store !== undefined ? deps.store : tauriCatalogStore();
+  if (store === null) return;
+  if (
+    stagedChain !== null &&
+    stagedSummary(stagedChain)?.releaseId === chain.latestReleaseId &&
+    stagedChain.baseline.releaseSequence === chain.baseline.releaseSequence
+  ) {
+    set({ activationPhase: "staged", stagedUpdate: stagedSummary(stagedChain) });
+    return;
+  }
+  await discardStagedChain(store, deps);
+  set({ activationPhase: "downloading", stagedUpdate: null });
+  const result = await runCatalogDownloadChain(chain.steps, chain.baseline, {
+    store,
+    slots: deps?.slots,
+    onPhase: (phase) => set({ activationPhase: phase }),
+  });
+  if (result.status === "staged") {
+    stagedChain = { steps: result.steps, nextIndex: 0, baseline: chain.baseline };
+    await persistStagedRecord(deps);
+    set({ activationPhase: "staged", stagedUpdate: stagedSummary(stagedChain) });
+    return;
+  }
+  if (result.status === "path-unavailable") {
+    pendingChain = null;
+    set({
+      checkState: "path-unavailable",
+      checkReason: CATALOG_PATH_UNAVAILABLE_MESSAGE,
+      offerReleaseId: null,
+      activationPhase: "idle",
+    });
+    return;
+  }
+  // Download/verification failed: the offer stands for a retry,
+  // the active catalog is exactly as it was.
+  set({
+    actionError: result.reason,
+    activationPhase:
+      verificationResultForRejection(result.reason) !== null ? "verification-failed" : "idle",
   });
 }
 
@@ -386,6 +558,65 @@ export const useCatalogStore = create<State>((set, get) => ({
     } finally {
       set({ loading: false });
     }
+    // Stage 6C: restore a staged-but-unapproved chain across the
+    // restart. The record is bookkeeping only — it re-presents
+    // the chain for approval; commit re-verifies every staged
+    // byte. A record whose baseline no longer matches the
+    // resolved active catalog (activated meanwhile, rolled back,
+    // restored) or whose staging is gone is discarded, never
+    // presented.
+    {
+      const store: CatalogStore | null =
+        deps?.store !== undefined ? deps.store : tauriCatalogStore();
+      const ss = deps?.stagedStore !== undefined ? deps.stagedStore : tauriStagedStore();
+      const baseline = get().baseline;
+      if (store !== null && ss !== null && baseline !== null) {
+        try {
+          const bytes = await ss.readStagedRecord();
+          const record = bytes !== null ? parseStagedRecord(bytes) : null;
+          if (record !== null) {
+            const matchesBaseline =
+              record.baseline.releaseId === baseline.releaseId &&
+              record.baseline.releaseSequence === baseline.releaseSequence;
+            let stagingPresent = matchesBaseline;
+            if (stagingPresent) {
+              for (const step of record.steps) {
+                try {
+                  await store.readFile("staging", step.releaseId, "catalog-manifest.json");
+                } catch {
+                  stagingPresent = false;
+                  break;
+                }
+              }
+            }
+            if (stagingPresent) {
+              stagedChain = { steps: record.steps, nextIndex: 0, baseline: record.baseline };
+              pendingChain = {
+                steps: record.steps.map((s) => s.offer),
+                nextIndex: 0,
+                baseline: record.baseline,
+                latestReleaseId: record.steps[record.steps.length - 1].releaseId,
+              };
+              set({
+                checkState: "available",
+                activationPhase: "staged",
+                stagedUpdate: stagedSummary(stagedChain),
+                offerReleaseId: record.steps[record.steps.length - 1].releaseId,
+              });
+            } else {
+              stagedChain = {
+                steps: record.steps,
+                nextIndex: 0,
+                baseline: record.baseline,
+              };
+              await discardStagedChain(store, { stagedStore: ss });
+            }
+          }
+        } catch {
+          /* a staged record must never break launch resolution */
+        }
+      }
+    }
     // Startup check, throttled to one attempt per 24 hours
     // (Amendment D). Silent: the outcome lands in the check slice
     // and is visible in Settings → About Catalog; nothing pops up.
@@ -402,6 +633,7 @@ export const useCatalogStore = create<State>((set, get) => ({
 
   checkState: "never",
   activationPhase: "idle",
+  stagedUpdate: null,
   checkReason: null,
   checkFailureKind: null,
   checkRetryAfterMs: null,
@@ -436,7 +668,10 @@ export const useCatalogStore = create<State>((set, get) => ({
         discovery,
       );
       if (outcome.status === "failed") {
-        pendingChain = null;
+        // A failed check (offline, rate-limited) never destroys a
+        // staged chain: it stays ready for approval, and the
+        // failure is recorded in history only.
+        if (stagedChain === null) pendingChain = null;
         await persistCheckHistory(
           {
             ...history,
@@ -450,13 +685,22 @@ export const useCatalogStore = create<State>((set, get) => ({
           },
           deps,
         );
-        set({
-          checkState: "failed",
-          checkReason: outcome.failure.reason,
-          checkFailureKind: outcome.failure.kind,
-          checkRetryAfterMs: outcome.failure.retryAfterMs,
-          offerReleaseId: null,
-        });
+        if (stagedChain !== null) {
+          set({
+            checkState: "available",
+            activationPhase: "staged",
+            stagedUpdate: stagedSummary(stagedChain),
+            offerReleaseId: stagedSummary(stagedChain)?.releaseId ?? null,
+          });
+        } else {
+          set({
+            checkState: "failed",
+            checkReason: outcome.failure.reason,
+            checkFailureKind: outcome.failure.kind,
+            checkRetryAfterMs: outcome.failure.retryAfterMs,
+            offerReleaseId: null,
+          });
+        }
         return;
       }
       // Every non-failure outcome means the check itself completed.
@@ -478,15 +722,34 @@ export const useCatalogStore = create<State>((set, get) => ({
       );
       if (outcome.status === "up-to-date") {
         pendingChain = null;
+        // The pointer no longer offers anything ahead of the
+        // active catalog: a staged chain is withdrawn and must
+        // not remain approvable.
+        if (stagedChain !== null) await discardStagedChain(store, deps);
         set({
           checkState: "no-update",
           checkReason: null,
           offerReleaseId: null,
+          stagedUpdate: null,
+          activationPhase: "idle",
           lastSuccessfulCheckAt: attemptAt,
         });
         return;
       }
       if (outcome.status === "path-unavailable") {
+        // Like a failed check, this never strands a staged chain:
+        // it was verified against this baseline when staged and
+        // commit re-verifies it.
+        if (stagedChain !== null) {
+          set({
+            checkState: "available",
+            activationPhase: "staged",
+            stagedUpdate: stagedSummary(stagedChain),
+            offerReleaseId: stagedSummary(stagedChain)?.releaseId ?? null,
+            lastSuccessfulCheckAt: attemptAt,
+          });
+          return;
+        }
         pendingChain = null;
         set({
           checkState: "path-unavailable",
@@ -514,6 +777,13 @@ export const useCatalogStore = create<State>((set, get) => ({
         offerReleaseId: outcome.latestReleaseId,
         lastSuccessfulCheckAt: attemptAt,
       });
+      // Stage 6C download-first: discovery starts the background
+      // download + verification immediately. The chain lands
+      // STAGED/READY; the active catalog is unchanged until the
+      // user separately approves activation.
+      if (pendingChain !== null) {
+        await downloadDiscoveredChain(pendingChain, set, deps);
+      }
     })();
     checkInFlight = run;
     try {
@@ -526,29 +796,43 @@ export const useCatalogStore = create<State>((set, get) => ({
   activateUpdate: async (deps?: CatalogCheckDeps) => {
     const store: CatalogStore | null =
       deps?.store !== undefined ? deps.store : tauriCatalogStore();
-    const chain = pendingChain;
-    if (store === null || chain === null) return;
+    if (store === null) return;
     if (get().pendingChange !== null) return;
-    set({ actionError: null, activationPhase: "downloading" });
-    const result = await runCatalogCatchUp(chain.steps.slice(chain.nextIndex), chain.baseline, {
+    // Approval acts only on a staged, verified chain (Stage 6C).
+    // With nothing staged, this action is the download retry: it
+    // stages the discovered chain and stops at READY — approval
+    // remains a separate, explicit tap.
+    if (stagedChain === null) {
+      if (pendingChain === null) return;
+      set({ actionError: null });
+      await downloadDiscoveredChain(pendingChain, set, deps);
+      return;
+    }
+    const chain = stagedChain;
+    set({ actionError: null, activationPhase: "verifying" });
+    const result = await runCatalogCommitChain(chain.steps.slice(chain.nextIndex), chain.baseline, {
       store,
+      slots: deps?.slots,
       onPhase: (phase) => set({ activationPhase: phase }),
     });
     if (result.status === "confirmation-required") {
-      // A removal-bearing step stops the chain for its own
-      // authenticated confirmation; steps before it stay applied.
-      pendingChain = {
+      // A removal-bearing step stops the commit for its own
+      // authenticated confirmation; steps before it stay applied,
+      // the remainder stays staged (record updated to match).
+      stagedChain = {
         ...chain,
         nextIndex: chain.nextIndex + result.stepIndex,
         baseline: result.appliedBaseline,
       };
+      await persistStagedRecord(deps);
       set({
         confirmation: {
           releaseId: result.releaseId,
           releaseSequence: result.releaseSequence,
           breakingChanges: result.breakingChanges,
         },
-        activationPhase: "idle",
+        activationPhase: "staged",
+        stagedUpdate: stagedSummary(stagedChain),
         ...(result.appliedBaseline.releaseSequence !== chain.baseline.releaseSequence
           ? {
               pendingChange: {
@@ -561,23 +845,25 @@ export const useCatalogStore = create<State>((set, get) => ({
       return;
     }
     await recordVerificationOutcome(result, deps);
-    applyCatchUpOutcome(
+    await applyCommitOutcome(
       result,
       set,
       get,
       result.status === "failed" && verificationResultForRejection(result.reason) !== null,
+      deps,
     );
   },
 
   confirmUpdate: async (deps?: CatalogCheckDeps) => {
     const store: CatalogStore | null =
       deps?.store !== undefined ? deps.store : tauriCatalogStore();
-    const chain = pendingChain;
+    const chain = stagedChain;
     const confirmation = get().confirmation;
     if (store === null || chain === null || confirmation === null) return;
-    set({ actionError: null, activationPhase: "downloading" });
-    const result = await runCatalogCatchUp(chain.steps.slice(chain.nextIndex), chain.baseline, {
+    set({ actionError: null, activationPhase: "verifying" });
+    const result = await runCatalogCommitChain(chain.steps.slice(chain.nextIndex), chain.baseline, {
       store,
+      slots: deps?.slots,
       onPhase: (phase) => set({ activationPhase: phase }),
       confirmedBreakingChanges: confirmation.breakingChanges,
     });
@@ -585,11 +871,12 @@ export const useCatalogStore = create<State>((set, get) => ({
       // A later step needs its own confirmation (or the confirmed
       // step's lists changed): the new authenticated lists replace
       // the old ones and need a fresh decision.
-      pendingChain = {
+      stagedChain = {
         ...chain,
         nextIndex: chain.nextIndex + result.stepIndex,
         baseline: result.appliedBaseline,
       };
+      await persistStagedRecord(deps);
       set({
         confirmation: {
           releaseId: result.releaseId,
@@ -597,7 +884,8 @@ export const useCatalogStore = create<State>((set, get) => ({
           breakingChanges: result.breakingChanges,
         },
         actionError: "review the removal lists before confirming",
-        activationPhase: "idle",
+        activationPhase: "staged",
+        stagedUpdate: stagedSummary(stagedChain),
         ...(result.appliedBaseline.releaseSequence !== chain.baseline.releaseSequence
           ? {
               pendingChange: {
@@ -610,23 +898,46 @@ export const useCatalogStore = create<State>((set, get) => ({
       return;
     }
     await recordVerificationOutcome(result, deps);
-    applyCatchUpOutcome(
+    await applyCommitOutcome(
       result,
       set,
       get,
       result.status === "failed" && verificationResultForRejection(result.reason) !== null,
+      deps,
     );
   },
 
   cancelConfirmation: () => {
-    // Declining a removal-bearing step ends the chain: the steps
-    // after it never apply. Steps already applied stay applied
-    // (their pendingChange, when set, still stands).
+    // Declining a removal-bearing step ends the chain: the staged
+    // remainder is discarded, the steps after it never apply.
+    // Steps already applied stay applied (their pendingChange,
+    // when set, still stands).
+    const store = tauriCatalogStore();
+    void discardStagedChain(store);
     pendingChain = null;
     set({
       confirmation: null,
       actionError: null,
       offerReleaseId: null,
+      stagedUpdate: null,
+      activationPhase: "idle",
+      ...(get().pendingChange === null ? { checkState: "no-update" as const } : {}),
+    });
+  },
+
+  discardStaged: async (deps?: CatalogCheckDeps) => {
+    // Declining activation: the staged chain and its record are
+    // discarded; the active catalog is unchanged.
+    const store: CatalogStore | null =
+      deps?.store !== undefined ? deps.store : tauriCatalogStore();
+    await discardStagedChain(store, deps);
+    pendingChain = null;
+    set({
+      stagedUpdate: null,
+      offerReleaseId: null,
+      confirmation: null,
+      actionError: null,
+      activationPhase: "idle",
       ...(get().pendingChange === null ? { checkState: "no-update" as const } : {}),
     });
   },
@@ -637,7 +948,16 @@ export const useCatalogStore = create<State>((set, get) => ({
     set({ actionError: null });
     const result = await rollBackCatalog({ store });
     if (result.status === "rolled-back") {
-      set({ pendingChange: { kind: "rolled-back", releaseId: result.releaseId } });
+      // The baseline is changing: any staged chain planned
+      // against the old one is void.
+      await discardStagedChain(store);
+      pendingChain = null;
+      set({
+        pendingChange: { kind: "rolled-back", releaseId: result.releaseId },
+        stagedUpdate: null,
+        offerReleaseId: null,
+        activationPhase: "idle",
+      });
     } else {
       set({ actionError: result.reason });
     }
@@ -649,7 +969,14 @@ export const useCatalogStore = create<State>((set, get) => ({
     set({ actionError: null });
     const result = await restoreBundledCatalog({ store });
     if (result.status === "restored") {
-      set({ pendingChange: { kind: "restored", releaseId: null } });
+      await discardStagedChain(store);
+      pendingChain = null;
+      set({
+        pendingChange: { kind: "restored", releaseId: null },
+        stagedUpdate: null,
+        offerReleaseId: null,
+        activationPhase: "idle",
+      });
     } else {
       set({ actionError: result.reason });
     }

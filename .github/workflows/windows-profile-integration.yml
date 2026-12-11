@@ -318,7 +318,9 @@ jobs:
           }
           function Invoke-Element($el) {
             $pat = $null
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
+            try {
+              if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
+            } catch { Note "InvokePattern threw: $($_.Exception.Message)" }
             if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return $true }
             if ($el.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pat)) { $pat.DoDefaultAction(); return $true }
             $r = $el.Current.BoundingRectangle
@@ -512,12 +514,14 @@ jobs:
             $fromSeq = '?'
             if ($ptr) { $fromSeq = $ptr.releaseSequence }
             Note "climb hop $hop (from sequence $fromSeq)"
-            $offered = Wait-TextLike 'Update available for verification' 5
+            # Stage 6C: discovery background-downloads to staged;
+            # activation is the separate explicit approval.
+            $offered = Wait-TextLike 'Update downloaded and verified' 5
             if (-not $offered) {
               Click-ByName 'Check now' 60
-              Wait-Status 'Update available for verification' 600 "P0$hop-offered" | Out-Null
+              Wait-Status 'Update downloaded and verified' 900 "P0$hop-staged" | Out-Null
             } else { Note "status reached: $offered" }
-            Click-ByName 'Download and activate' 60
+            Click-ByName 'Activate update' 60
             Wait-Status 'is activated\.' 1200 "P0$hop-activated" | Out-Null
             Restart-App $exe
             Open-CatalogSection

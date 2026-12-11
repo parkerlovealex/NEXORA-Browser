@@ -59,6 +59,7 @@
       "endpoints": [
         "https://github.com/parkerlovealex/NEXORA-Browser/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

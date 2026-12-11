@@ -75,10 +75,14 @@ pub fn in_flight() -> usize {
 
 /// The last look before the browser starts: a launch that waited on the
 /// network while the lock was taken stops here, as cancelled; so does one the
-/// person cancelled (`launch_cancel`).
+/// person cancelled (`launch_cancel`), and one that waited while a
+/// launcher-update install claimed its final transition (Stage 6B.1 C3).
 fn may_spawn(profile_id: &str) -> Result<()> {
     if crate::migrate::in_progress() {
         anyhow::bail!("{CANCELLED}");
+    }
+    if crate::launcher_update::installing() {
+        anyhow::bail!("{}", crate::launcher_update::INSTALLING_BLOCK);
     }
     check_cancel(profile_id)
 }

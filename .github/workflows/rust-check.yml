@@ -57,3 +57,5 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib nodemaven
       - name: Update staging tests (Stage 6B)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib update_staging
+      - name: Launcher update pipeline tests (Stage 6B.1)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib launcher_update

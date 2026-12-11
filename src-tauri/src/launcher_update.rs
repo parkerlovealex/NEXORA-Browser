@@ -5,18 +5,28 @@
 //! on quit.
 //!
 //! Trust shape: the plugin is the only downloader and the only
-//! verifier. Trust configuration (endpoint, production public key)
-//! comes solely from `tauri.conf.json` via `app.updater()`; neither the
+//! verifier. Trust configuration (endpoint, production public key,
+//! `requireSignedVersion: true` — Stage 6B.1 C1, so authenticated
+//! versions are mandatory on the fresh-download path exactly as
+//! `restore_update` already forces on the restored path) comes
+//! solely from `tauri.conf.json` via `app.updater()`; neither the
 //! frontend nor this module can supply paths, keys or endpoints. A
-//! staged package is installed only through an update rebuilt with
-//! `Updater::restore_update` from the staged release metadata, which
-//! forces signed-version authentication, and the exact bytes that pass
-//! `Update::verify` are the bytes handed to `Update::install` (which
-//! verifies them again internally). Only an installed copy updates
-//! itself: the portable .exe carries no bundle type and is offered the
-//! release page instead (`installable: false`), as is any copy whose
-//! release has no `latest.json`.
+//! staged package is installed only for the exact version the person
+//! approved, after a fresh offer reconciliation at the apply
+//! boundary (C2: a changed or withdrawn offer stops the install;
+//! only genuine network unavailability may fall back to the staged
+//! metadata), through an update rebuilt with
+//! `Updater::restore_update` or the fresh check's own update, and
+//! the exact bytes that pass `Update::verify` are the bytes handed
+//! to `Update::install` (which verifies them again internally).
+//! Installation initiation is recorded durably before the installer
+//! runs and is only ever confirmed by the new version starting
+//! (C6). Only an installed copy updates itself: the portable .exe
+//! carries no bundle type and is offered the release page instead
+//! (`installable: false`), as is any copy whose release has no
+//! `latest.json`.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +36,7 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::update_staging::{cmp_version, Staging, MAX_PACKAGE_BYTES};
+use crate::update_staging::{cmp_version, install_outcome, InstallOutcome, Staging, MAX_PACKAGE_BYTES};
 use std::cmp::Ordering as CmpOrdering;
 
 /// How long a background check may take before it counts as offline.
@@ -54,7 +64,10 @@ pub struct LauncherOffer {
 /// Center presents it from 6C).
 #[derive(Serialize, Clone, Debug)]
 pub struct LauncherUpdateStatus {
-    /// idle | downloading | ready | deferred | failed
+    /// idle | downloading | ready | deferred | failed |
+    /// install-not-confirmed (an install was initiated but the old
+    /// version started again — C6; the staged package is kept for a
+    /// retry and success is never claimed for it)
     pub phase: String,
     pub version: Option<String>,
     pub failure_kind: Option<String>,
@@ -79,6 +92,62 @@ pub fn installing() -> bool {
     INSTALLING.load(Ordering::SeqCst)
 }
 
+/// The install transition claim (C3): setting it refuses new profile
+/// launches at the launch funnel and at `may_spawn`'s last look, and
+/// dropping it — on every abort, cancellation or failure path —
+/// releases that refusal. Only a successful install initiation
+/// keeps it (the process is restarting into the installer).
+struct InstallTransition;
+
+impl InstallTransition {
+    fn claim() -> Self {
+        INSTALLING.store(true, Ordering::SeqCst);
+        InstallTransition
+    }
+
+    /// The installer has taken over: the claim stays until the
+    /// process ends, so nothing starts in between.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for InstallTransition {
+    fn drop(&mut self) {
+        INSTALLING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Wait until no profile launch is in flight (C3). Launches counted
+/// before the transition claim either finish — their browser is then
+/// closed by the guarded closure, or caught by the still-running
+/// check — or stop at `may_spawn`; launches counted after it see
+/// the claim and refuse. False when the wait times out: the caller
+/// aborts the install rather than racing the launch.
+async fn wait_launches_drained(limit: Duration) -> bool {
+    let until = tokio::time::Instant::now() + limit;
+    while crate::launch::in_flight() > 0 {
+        if tokio::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    true
+}
+
+/// Why the final transition must not proceed to the installer, given
+/// what the guarded closure left behind. Pure, so the guard is
+/// pinned by tests.
+fn install_blocked(running_profiles: usize, unsealed_profiles: bool) -> Option<&'static str> {
+    if running_profiles > 0 {
+        Some("A profile is still running. Close it, then try the update again.")
+    } else if unsealed_profiles {
+        Some("A protected profile has not finished closing. Try the update again in a moment.")
+    } else {
+        None
+    }
+}
+
 /// Map a plugin error onto the classified failure vocabulary the
 /// pipeline records and reports (never the raw error alone).
 fn classify(e: &UpdaterError) -> &'static str {
@@ -87,8 +156,71 @@ fn classify(e: &UpdaterError) -> &'static str {
         UpdaterError::SignedVersionMismatch { .. } => "signed-version-mismatch",
         UpdaterError::Minisign(_) | UpdaterError::SignatureUtf8(_) | UpdaterError::Base64(_) => "signature",
         UpdaterError::Reqwest(_) | UpdaterError::Network(_) => "network",
+        // The endpoint answered, but not with a usable release
+        // manifest (malformed JSON, no entry for this platform, a
+        // non-success status): never a reason to trust cached
+        // metadata instead (C2).
+        UpdaterError::Serialization(_)
+        | UpdaterError::ReleaseNotFound
+        | UpdaterError::TargetNotFound(_)
+        | UpdaterError::TargetsNotFound(_)
+        | UpdaterError::Semver(_) => "metadata",
         UpdaterError::Io(_) => "storage",
         _ => "internal",
+    }
+}
+
+/// Whether a failed fresh check is genuine network unavailability —
+/// the ONLY failure under which the staged metadata may be used
+/// instead (C2). A connection that cannot be made or that times out
+/// qualifies; an answer that arrived but is malformed, invalid or
+/// otherwise unverifiable does not, however it is classified.
+fn check_failure_is_offline(e: &UpdaterError) -> bool {
+    match e {
+        UpdaterError::Reqwest(r) => r.is_connect() || r.is_timeout(),
+        _ => false,
+    }
+}
+
+/// The fresh check's outcome at the apply boundary (C2).
+enum FreshCheck<'a> {
+    /// The endpoint offers this version now.
+    Offered(&'a str),
+    /// The endpoint offers nothing newer.
+    None,
+    /// The endpoint could not be reached at all.
+    Offline,
+    /// The endpoint answered unusably (classified kind).
+    Invalid(&'static str),
+}
+
+/// What the apply boundary may do with the approved version.
+#[derive(Debug, PartialEq, Eq)]
+enum Reconcile {
+    /// The approved version is still the offer: reverify and proceed.
+    ProceedFresh,
+    /// Genuinely offline: the staged metadata may be restored and
+    /// revalidated, and only then installed.
+    ProceedOffline,
+    /// The offer changed (newer, or moved backwards past the
+    /// approved version): stop; a changed offer needs its own
+    /// download, verification and approval.
+    Changed,
+    /// Nothing is offered any more: the approved update was
+    /// withdrawn; invalidate the pending installation.
+    Withdrawn,
+    /// The fresh answer cannot be trusted: refuse, preserve the
+    /// staged package, and never fall back to cached metadata.
+    Refuse(&'static str),
+}
+
+fn reconcile(approved: &str, fresh: FreshCheck) -> Reconcile {
+    match fresh {
+        FreshCheck::Offered(version) if version == approved => Reconcile::ProceedFresh,
+        FreshCheck::Offered(_) => Reconcile::Changed,
+        FreshCheck::None => Reconcile::Withdrawn,
+        FreshCheck::Offline => Reconcile::ProceedOffline,
+        FreshCheck::Invalid(kind) => Reconcile::Refuse(kind),
     }
 }
 
@@ -101,6 +233,8 @@ fn failure_message(kind: &str) -> String {
         "integrity" => "the staged update package failed its integrity check".into(),
         "storage" => "the update package could not be stored on this computer".into(),
         "too-large" => "the update package exceeds the accepted size limit".into(),
+        "metadata" => "the update server returned an unusable answer".into(),
+        "install" => "the installation could not start".into(),
         _ => "the update failed for an internal reason".into(),
     }
 }
@@ -139,6 +273,19 @@ fn discard_failed(staging: &mut Staging, kind: &str, version: &str) {
     let _ = staging.record_failure(kind, Some(version));
 }
 
+/// Judge a recorded install attempt against the running version
+/// (C6) and act on the verdict: confirmed installs clean the
+/// staging area up; unconfirmed ones keep the staged package and
+/// the attempt record, so the retry is offered honestly and success
+/// is never claimed for an installer that merely started.
+fn reconcile_install_attempt(staging: &mut Staging, current: &str) -> InstallOutcome {
+    let outcome = install_outcome(staging.state.install_attempt.as_ref(), current);
+    if outcome == InstallOutcome::Confirmed {
+        let _ = staging.discard();
+    }
+    outcome
+}
+
 #[tauri::command]
 pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffer>, String> {
     let current = app.package_info().version.to_string();
@@ -150,6 +297,11 @@ pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffe
     // left exactly as it is; the offer below still answers from the
     // live check.
     let busy = OP.try_lock().is_err();
+    if !busy {
+        // A confirmed install cleans up after itself here; an
+        // unconfirmed one keeps its staged package for the retry.
+        reconcile_install_attempt(&mut staging, &current);
+    }
     let updater = app.updater().map_err(|e| e.to_string())?;
     let check = tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await;
     match check {
@@ -187,7 +339,15 @@ pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffe
         }
         Ok(Err(e)) => {
             eprintln!("[launcher] update check: {}", failure_message(classify(&e)));
-            staged_offer(app, current, &mut staging, busy).await
+            // Only genuine network unavailability may fall back to
+            // the staged metadata (C2). An answer that arrived but
+            // is malformed or invalid informs only; the staged
+            // package is preserved, never offered on cached trust.
+            if check_failure_is_offline(&e) {
+                staged_offer(app, current, &mut staging, busy).await
+            } else {
+                fallback_offer(app).await
+            }
         }
         Err(_) => {
             eprintln!("[launcher] update check: timed out");
@@ -307,47 +467,95 @@ pub async fn launcher_update_download(app: AppHandle) -> Result<String, String> 
     Ok(update.version)
 }
 
-/// `Update::download` with the pipeline's resource bounds enforced:
-/// the announced size is checked on the first chunk, the cumulative
-/// received count on every chunk, and breaching either aborts the
-/// transfer (the future is dropped) instead of discovering the fact
-/// after an unbounded in-memory download. A total timeout applies on
-/// top. Errors come back as classified failure kinds.
-async fn download_bounded(app: &AppHandle, update: &Update) -> Result<Vec<u8>, &'static str> {
-    let trip = Arc::new(tokio::sync::Notify::new());
-    let trip_cb = trip.clone();
-    let received = Arc::new(AtomicU64::new(0));
-    let received_cb = received.clone();
-    let app_cb = app.clone();
-    let download = update.download(
-        move |chunk, total| {
-            let now = received_cb.fetch_add(chunk as u64, Ordering::SeqCst) + chunk as u64;
-            if total.map_or(false, |t| t > MAX_PACKAGE_BYTES) || now > MAX_PACKAGE_BYTES {
-                trip_cb.notify_one();
-            }
-            let _ = app_cb.emit(
-                "launcher-update://progress",
-                Progress { received: now, total },
-            );
-        },
-        || {},
-    );
-    tokio::select! {
-        result = download => result.map_err(|e| classify(&e)),
-        _ = trip.notified() => Err("too-large"),
-        _ = tokio::time::sleep(DOWNLOAD_TIMEOUT) => Err("network"),
+/// The download size bound, enforced during transfer (C5): the
+/// announced size is checked on the first chunk and the cumulative
+/// received count on every chunk; breaching either trips the abort
+/// immediately, while the transfer is still in flight — the bound
+/// is never discovered after an unbounded in-memory download. The
+/// production limit is `MAX_PACKAGE_BYTES`; tests inject a reduced
+/// one against a controlled local server.
+struct Bound {
+    limit: u64,
+    received: AtomicU64,
+    trip: tokio::sync::Notify,
+}
+
+impl Bound {
+    fn new(limit: u64) -> Arc<Bound> {
+        Arc::new(Bound { limit, received: AtomicU64::new(0), trip: tokio::sync::Notify::new() })
     }
+
+    /// Account one chunk (the plugin's callback contract: chunk
+    /// length and the announced total, when the server sent one).
+    /// Returns the cumulative received count for progress reporting.
+    fn on_chunk(&self, chunk: usize, total: Option<u64>) -> u64 {
+        let now = self.received.fetch_add(chunk as u64, Ordering::SeqCst) + chunk as u64;
+        if total.map_or(false, |t| t > self.limit) || now > self.limit {
+            self.trip.notify_one();
+        }
+        now
+    }
+}
+
+/// Run a download future under the bound and a total timeout.
+/// Tripping the bound (or the timeout) drops the future, which
+/// aborts the transfer in flight rather than letting it accumulate.
+async fn run_bounded<F>(download: F, bound: Arc<Bound>, timeout: Duration) -> Result<Vec<u8>, &'static str>
+where
+    F: Future<Output = Result<Vec<u8>, &'static str>>,
+{
+    tokio::select! {
+        result = download => result,
+        _ = bound.trip.notified() => Err("too-large"),
+        _ = tokio::time::sleep(timeout) => Err("network"),
+    }
+}
+
+/// `Update::download` with the pipeline's resource bounds enforced
+/// (see `Bound`). Errors come back as classified failure kinds.
+async fn download_bounded(app: &AppHandle, update: &Update) -> Result<Vec<u8>, &'static str> {
+    let bound = Bound::new(MAX_PACKAGE_BYTES);
+    let bound_cb = bound.clone();
+    let app_cb = app.clone();
+    let download = async move {
+        update
+            .download(
+                move |chunk, total| {
+                    let now = bound_cb.on_chunk(chunk, total);
+                    let _ = app_cb.emit(
+                        "launcher-update://progress",
+                        Progress { received: now, total },
+                    );
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| classify(&e))
+    };
+    run_bounded(download, bound, DOWNLOAD_TIMEOUT).await
 }
 
 /// Installs the staged package for exactly the version the person
 /// approved, and starts the new version. Refuses while another
 /// operation or a data reset is active, when the staged package is
 /// missing, changed, or no longer valid, and when the requested
-/// version differs from the staged one. The window has stopped the
-/// running profiles and asked about unsaved changes; this closes what
-/// quitting closes (team and synced profiles, protected profiles'
-/// data). On Windows the installer takes over and ends this process
-/// itself.
+/// version differs from the staged one.
+///
+/// At the boundary, in order (Stage 6B.1): a fresh offer
+/// reconciliation (C2 — a changed or withdrawn offer stops the
+/// install and needs its own approval; only genuine network
+/// unavailability may use the staged metadata, revalidated through
+/// `restore_update`); integrity + signature revalidation of the
+/// exact bytes to be installed; the install transition claim (C3 —
+/// no new profile launches, in-flight launches drained, the guarded
+/// closure, still-running/unsealed profiles refuse, and the data
+/// lock held across the installer call so a reset cannot overlap);
+/// the durable install-attempt record (C6); and only then the
+/// native installer. The window has stopped the running profiles
+/// and asked about unsaved changes; this closes what quitting
+/// closes (team and synced profiles, protected profiles' data).
+/// On Windows the installer takes over and ends this process
+/// itself; the attempt record is what the next start judges.
 #[tauri::command]
 pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<(), String> {
     if crate::reset::active() {
@@ -357,7 +565,9 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
         return Err("This copy cannot update itself".into());
     }
     let _op = OP.try_lock().map_err(|_| "Another update operation is in progress".to_string())?;
+    let current = app.package_info().version.to_string();
     let mut staging = Staging::open()?;
+    reconcile_install_attempt(&mut staging, &current);
     let staged = staging
         .state
         .staged
@@ -366,12 +576,53 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
     if staged.version != version {
         return Err("The update changed since it was offered. Check for updates again.".into());
     }
-    // Revalidate at the boundary, from the recorded metadata: the
-    // restored update re-binds the production trust configuration and
-    // forces signed-version authentication.
-    let restored = restore_staged(&app, &staging)?
-        .ok_or("The update is no longer available. Check for updates again.")?;
-    if restored.version != version {
+    // C2: reconcile the approved version against a fresh check
+    // before anything is installed. The approval covers this
+    // version only; it never carries over to a changed offer.
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let update = match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
+        Ok(Ok(Some(fresh))) => match reconcile(&version, FreshCheck::Offered(&fresh.version)) {
+            Reconcile::ProceedFresh => fresh,
+            _ => {
+                // Superseded (or the endpoint moved backwards past
+                // the approved version): the staged package is not
+                // installable under this approval. The fresh offer
+                // becomes the found update, so its own download,
+                // verification and approval can proceed.
+                let _ = staging.discard();
+                *FOUND.lock().unwrap() = Some(fresh);
+                return Err("The update changed since it was offered. Check for updates again.".into());
+            }
+        },
+        Ok(Ok(None)) => {
+            debug_assert_eq!(reconcile(&version, FreshCheck::None), Reconcile::Withdrawn);
+            let _ = staging.discard();
+            return Err("The update is no longer available. Check for updates again.".into());
+        }
+        Ok(Err(e)) if check_failure_is_offline(&e) => {
+            debug_assert_eq!(reconcile(&version, FreshCheck::Offline), Reconcile::ProceedOffline);
+            eprintln!("[launcher] update apply: offline, using the staged package");
+            restore_staged(&app, &staging)?
+                .ok_or("The update is no longer available. Check for updates again.")?
+        }
+        Ok(Err(e)) => {
+            // The endpoint answered unusably: never fall back to
+            // cached metadata. The staged package is preserved for
+            // a later attempt; the failure is recorded honestly.
+            let kind = classify(&e);
+            debug_assert_eq!(reconcile(&version, FreshCheck::Invalid(kind)), Reconcile::Refuse(kind));
+            let _ = staging.record_failure(kind, Some(&version));
+            return Err(format!("Launcher update: {}", failure_message(kind)));
+        }
+        Err(_) => {
+            // Our own check timeout: genuine unavailability.
+            debug_assert_eq!(reconcile(&version, FreshCheck::Offline), Reconcile::ProceedOffline);
+            eprintln!("[launcher] update apply: check timed out, using the staged package");
+            restore_staged(&app, &staging)?
+                .ok_or("The update is no longer available. Check for updates again.")?
+        }
+    };
+    if update.version != version {
         let _ = staging.discard();
         return Err("The update changed since it was offered. Check for updates again.".into());
     }
@@ -382,26 +633,60 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
             return Err(format!("Launcher update: {}", failure_message("integrity")));
         }
     };
-    if let Err(e) = restored.verify(&bytes) {
+    if let Err(e) = update.verify(&bytes) {
         let kind = classify(&e);
         discard_failed(&mut staging, kind, &version);
         return Err(format!("Launcher update: {}", failure_message(kind)));
     }
-    // The final transition: no new profile launches from here, and
-    // what quitting closes is closed before the installer runs.
-    INSTALLING.store(true, Ordering::SeqCst);
+    // C3: the final transition. Claiming it refuses new profile
+    // launches (funnel and `may_spawn`); launches already in flight
+    // are drained before anything closes, so none can spawn a
+    // browser under the installer. Every abort below drops the
+    // claim, releasing the refusal.
+    let transition = InstallTransition::claim();
+    if !wait_launches_drained(crate::space::open::QUIT_WAIT).await {
+        return Err("A profile is still starting. Try the update again in a moment.".into());
+    }
     crate::space::open::close_all(crate::space::open::QUIT_WAIT).await;
     crate::space::profile::close_unsealed(crate::space::open::QUIT_WAIT).await;
-    match restored.install(&bytes) {
+    // Failed closure or sealing refuses the install: nothing is
+    // force-terminated here beyond what quitting itself does.
+    let running = crate::process::Tracker::shared().running().len();
+    if let Some(why) = install_blocked(running, crate::space::profile::any_unsealed()) {
+        return Err(why.into());
+    }
+    // A reset (or data move) must not overlap the installer: the
+    // same lock a reset takes is held across the install call, so
+    // whichever of the two claims it first refuses the other. It is
+    // taken only now, after the closure, so exit bookkeeping above
+    // ran exactly as a quit's does.
+    if crate::reset::active() || !crate::migrate::hold() {
+        return Err(crate::reset::WAIT.to_string());
+    }
+    // C6: initiation is recorded durably before the installer runs.
+    // If it cannot be recorded, the install does not start: an
+    // unrecorded initiation could later be misreported as success.
+    if staging.record_install_attempt(&version, &current).is_err() {
+        crate::migrate::release();
+        return Err(format!("Launcher update: {}", failure_message("storage")));
+    }
+    match update.install(&bytes) {
         Ok(()) => {
-            // Installed: the staged copy has served its purpose.
-            let _ = staging.discard();
+            // Initiated — not yet confirmed. The staged package and
+            // the attempt record stay: the next start confirms by
+            // the new version running, or keeps the retry if the
+            // old version starts again. The transition claim and
+            // the data lock stay held until the process ends.
+            transition.keep();
             app.restart()
         }
         Err(e) => {
-            // The staged bytes are retained, so Try again does not
-            // download them twice.
-            INSTALLING.store(false, Ordering::SeqCst);
+            // The installer refused to start: clear the attempt,
+            // keep the staged bytes for a retry, release every
+            // guard (the transition claim drops with this return).
+            let _ = staging.clear_install_attempt();
+            let _ = staging.record_failure("install", Some(&version));
+            crate::migrate::release();
             Err(format!("Launcher update: the installation could not start ({e})"))
         }
     }
@@ -412,6 +697,9 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
 /// install on close, on launch, or on any timer.
 #[tauri::command]
 pub async fn launcher_update_defer(version: String) -> Result<(), String> {
+    // One operation at a time, as everywhere in the pipeline: a
+    // deferral must not race a staging write.
+    let _op = OP.try_lock().map_err(|_| "Another update operation is in progress".to_string())?;
     let mut staging = Staging::open()?;
     let offered = staging.state.staged.as_ref().map(|s| s.version.clone());
     let found = FOUND.lock().unwrap().as_ref().map(|u| u.version.clone());
@@ -425,15 +713,22 @@ pub async fn launcher_update_defer(version: String) -> Result<(), String> {
 /// reports is what an install would find.
 #[tauri::command]
 pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStatus, String> {
-    let mut staging = Staging::open()?;
     if DOWNLOADING.load(Ordering::SeqCst) {
-        let version = staging
-            .state
-            .staged
-            .as_ref()
-            .map(|s| s.version.clone())
-            .or_else(|| FOUND.lock().unwrap().as_ref().map(|u| u.version.clone()));
+        let version = FOUND.lock().unwrap().as_ref().map(|u| u.version.clone());
         return Ok(LauncherUpdateStatus { phase: "downloading".into(), version, failure_kind: None });
+    }
+    let mut staging = Staging::open()?;
+    // C6: an initiated install is judged by the version now
+    // running. Confirmed cleans up; unconfirmed is reported as
+    // exactly that, with the staged package kept for a retry.
+    let current = app.package_info().version.to_string();
+    if reconcile_install_attempt(&mut staging, &current) == InstallOutcome::NotConfirmed {
+        let version = staging.state.install_attempt.as_ref().map(|a| a.version.clone());
+        return Ok(LauncherUpdateStatus {
+            phase: "install-not-confirmed".into(),
+            version,
+            failure_kind: Some("install-not-confirmed".into()),
+        });
     }
     if let Some(staged) = staging.state.staged.clone() {
         let version = staged.version.clone();
@@ -480,4 +775,267 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
         });
     }
     Ok(LauncherUpdateStatus { phase: "idle".into(), version: None, failure_kind: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicU64 as TestAtomicU64;
+
+    /// C1: signed-version enforcement is on for every path, and the
+    /// production trust configuration is otherwise byte-identical:
+    /// same endpoint, same full public key (ID 5FE88664ED7D8DCF).
+    #[test]
+    fn production_trust_config_requires_signed_version() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = &config["plugins"]["updater"];
+        assert_eq!(updater["requireSignedVersion"], serde_json::json!(true));
+        assert_eq!(
+            updater["endpoints"],
+            serde_json::json!(["https://github.com/parkerlovealex/NEXORA-Browser/releases/latest/download/latest.json"])
+        );
+        assert_eq!(
+            updater["pubkey"],
+            serde_json::json!("dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVGRTg4NjY0RUQ3RDhEQ0YKUldUUGpYM3RaSWJvWHhpVjNvVmZQWk5zaDZZT0lLZ2Y3MEQ5NGZzcjdtZDlkNitFa0pKd0lBejYK")
+        );
+    }
+
+    /// C2: the apply-boundary decision for every fresh-check outcome.
+    #[test]
+    fn reconcile_decides_every_fresh_outcome() {
+        assert_eq!(reconcile("2.3.0", FreshCheck::Offered("2.3.0")), Reconcile::ProceedFresh);
+        // A newer offer never inherits the old approval.
+        assert_eq!(reconcile("2.3.0", FreshCheck::Offered("2.4.0")), Reconcile::Changed);
+        // An offer that moved backwards past the approved version.
+        assert_eq!(reconcile("2.3.0", FreshCheck::Offered("2.2.5")), Reconcile::Changed);
+        assert_eq!(reconcile("2.3.0", FreshCheck::None), Reconcile::Withdrawn);
+        assert_eq!(reconcile("2.3.0", FreshCheck::Offline), Reconcile::ProceedOffline);
+        assert_eq!(
+            reconcile("2.3.0", FreshCheck::Invalid("metadata")),
+            Reconcile::Refuse("metadata")
+        );
+    }
+
+    /// C2: only genuine network unavailability is offline. Answers
+    /// that arrived but are unusable never qualify, however they
+    /// classify.
+    #[test]
+    fn only_network_unavailability_counts_as_offline() {
+        let malformed: UpdaterError =
+            serde_json::from_str::<serde_json::Value>("{ nope").unwrap_err().into();
+        for e in [
+            malformed,
+            UpdaterError::ReleaseNotFound,
+            UpdaterError::TargetNotFound("windows-x86_64".into()),
+            UpdaterError::MissingSignedVersion,
+            UpdaterError::Network("download failed".into()),
+        ] {
+            assert!(!check_failure_is_offline(&e), "{e} must not fall back to cached metadata");
+        }
+        assert_eq!(classify(&UpdaterError::ReleaseNotFound), "metadata");
+        assert_eq!(classify(&UpdaterError::TargetNotFound("x".into())), "metadata");
+    }
+
+    /// C3: the transition claim refuses launches while held and is
+    /// released by dropping it (every abort path), and the data
+    /// lock a reset takes cannot be claimed twice — install and
+    /// reset refuse each other through it.
+    #[test]
+    fn install_transition_claims_and_releases() {
+        let _serial = crate::migrate::serial();
+        assert!(!installing());
+        {
+            let _transition = InstallTransition::claim();
+            assert!(installing());
+        }
+        assert!(!installing(), "a dropped claim releases the launch refusal");
+        assert!(crate::migrate::hold());
+        assert!(!crate::migrate::hold(), "a reset holding the lock refuses the install claim");
+        crate::migrate::release();
+        assert!(crate::migrate::hold());
+        crate::migrate::release();
+    }
+
+    /// C3: in-flight launches are drained, not raced; a launch that
+    /// does not finish in time refuses the install instead.
+    #[tokio::test]
+    async fn launches_drain_before_install() {
+        let _serial = crate::migrate::serial();
+        assert!(wait_launches_drained(Duration::from_millis(200)).await);
+        let launching = crate::launch::Launching::start();
+        assert!(
+            !wait_launches_drained(Duration::from_millis(150)).await,
+            "a launch in flight blocks the transition"
+        );
+        drop(launching);
+        assert!(wait_launches_drained(Duration::from_millis(200)).await);
+    }
+
+    /// C3: failed closure or sealing refuses the installer.
+    #[test]
+    fn still_open_profiles_block_install() {
+        assert!(install_blocked(0, false).is_none());
+        assert!(install_blocked(1, false).is_some());
+        assert!(install_blocked(0, true).is_some());
+    }
+
+    /// C5 (unit): the bound trips on an announced total over the
+    /// cap, and on cumulative receipt over the cap even when the
+    /// announced total lied low.
+    #[tokio::test]
+    async fn bound_trips_on_announced_and_cumulative_breach() {
+        let bound = Bound::new(1024);
+        bound.on_chunk(10, Some(2048));
+        let out = run_bounded(std::future::pending::<Result<Vec<u8>, &'static str>>(), bound, Duration::from_secs(5)).await;
+        assert_eq!(out, Err("too-large"));
+
+        let bound = Bound::new(1024);
+        bound.on_chunk(600, Some(100));
+        bound.on_chunk(600, Some(100));
+        let out = run_bounded(std::future::pending::<Result<Vec<u8>, &'static str>>(), bound, Duration::from_secs(5)).await;
+        assert_eq!(out, Err("too-large"));
+    }
+
+    /// A controlled local HTTP server for the C5 transfer tests: it
+    /// answers one request with `head`, then drips `body` in
+    /// `chunk`-byte pieces every `delay`, counting bytes actually
+    /// written before the client goes away or the body ends.
+    fn serve(
+        head: String,
+        body: Vec<u8>,
+        chunk: usize,
+        delay: Duration,
+    ) -> (String, Arc<TestAtomicU64>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let written = Arc::new(TestAtomicU64::new(0));
+        let written_srv = written.clone();
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            if stream.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            for piece in body.chunks(chunk) {
+                if stream.write_all(piece).is_err() {
+                    return;
+                }
+                written_srv.fetch_add(piece.len() as u64, Ordering::SeqCst);
+                std::thread::sleep(delay);
+            }
+        });
+        (format!("http://{addr}/package"), written, handle)
+    }
+
+    /// The client half of the C5 tests: the same chunk-accounting
+    /// contract the plugin's download callback uses, over a real
+    /// HTTP transfer from the local server.
+    async fn fetch_bounded(url: String, bound: Arc<Bound>, timeout: Duration) -> Result<Vec<u8>, &'static str> {
+        let bound_cb = bound.clone();
+        let download = async move {
+            let client = reqwest::Client::builder().no_proxy().build().map_err(|_| "network")?;
+            let mut response = client.get(&url).send().await.map_err(|_| "network")?;
+            let total = response.content_length();
+            let mut buffer = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+                bound_cb.on_chunk(chunk.len(), total);
+                buffer.extend_from_slice(&chunk);
+            }
+            Ok(buffer)
+        };
+        run_bounded(download, bound, timeout).await
+    }
+
+    /// C5: a declared Content-Length over the cap aborts the
+    /// transfer in flight — the server never finishes sending.
+    #[tokio::test]
+    async fn declared_oversize_aborts_during_transfer() {
+        let body = vec![7u8; 100_000];
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let (url, written, server) = serve(head, body, 512, Duration::from_millis(20));
+        let out = fetch_bounded(url, Bound::new(1024), Duration::from_secs(10)).await;
+        assert_eq!(out, Err("too-large"));
+        let _ = server.join();
+        assert!(
+            written.load(Ordering::SeqCst) < 100_000,
+            "the transfer was aborted, not accumulated: {} bytes written",
+            written.load(Ordering::SeqCst)
+        );
+    }
+
+    /// C5: with no Content-Length, the cumulative counter aborts
+    /// the stream as soon as it crosses the cap.
+    #[tokio::test]
+    async fn undeclared_oversize_aborts_during_transfer() {
+        let body = vec![7u8; 100_000];
+        let head = "HTTP/1.0 200 OK\r\n\r\n".to_string();
+        let (url, written, server) = serve(head, body, 512, Duration::from_millis(20));
+        let bound = Bound::new(1024);
+        let out = fetch_bounded(url, bound.clone(), Duration::from_secs(10)).await;
+        assert_eq!(out, Err("too-large"));
+        assert!(
+            bound.received.load(Ordering::SeqCst) <= 1024 + 512,
+            "receipt stopped at the cap, not after the body"
+        );
+        let _ = server.join();
+        assert!(written.load(Ordering::SeqCst) < 100_000);
+    }
+
+    /// C5: an incorrect declared length (the body ends early) and an
+    /// interrupted download both reject cleanly — no bytes, hence
+    /// no new ready package.
+    #[tokio::test]
+    async fn truncated_body_rejects_cleanly() {
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n".to_string();
+        let (url, _written, server) = serve(head, vec![7u8; 1000], 512, Duration::from_millis(1));
+        let out = fetch_bounded(url, Bound::new(512 * 1024), Duration::from_secs(10)).await;
+        assert_eq!(out, Err("network"));
+        let _ = server.join();
+    }
+
+    /// C5: a stalled transfer aborts on the timeout, cleanly.
+    #[tokio::test]
+    async fn stalled_transfer_aborts_on_timeout() {
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n".to_string();
+        let (url, _written, server) = serve(head, vec![7u8; 100_000], 512, Duration::from_millis(500));
+        let started = std::time::Instant::now();
+        let out = fetch_bounded(url, Bound::new(512 * 1024), Duration::from_millis(300)).await;
+        assert_eq!(out, Err("network"));
+        assert!(started.elapsed() < Duration::from_secs(3), "the timeout, not the body, ended it");
+        let _ = server.join();
+    }
+
+    /// C5: an oversized replacement download leaves the previously
+    /// verified staged package intact (staging happens only after a
+    /// bounded download returns bytes).
+    #[tokio::test]
+    async fn oversized_replacement_preserves_staged_package() {
+        let root = std::env::temp_dir().join(format!(
+            "nexora-update-bound-{}",
+            std::process::id()
+        ));
+        let mut staging = Staging::open_at(root.clone()).unwrap();
+        staging
+            .stage("2.3.0", serde_json::json!({ "version": "2.3.0", "platforms": {} }), b"old package")
+            .unwrap();
+        let body = vec![7u8; 100_000];
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let (url, _written, server) = serve(head, body, 512, Duration::from_millis(5));
+        let out = fetch_bounded(url, Bound::new(1024), Duration::from_secs(10)).await;
+        assert_eq!(out, Err("too-large"));
+        let _ = server.join();
+        assert_eq!(staging.read_verified().unwrap(), b"old package");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

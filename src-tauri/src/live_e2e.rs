@@ -251,7 +251,7 @@ mod device {
             "stop" => {
                 let id = s(&a, "id");
                 let since = ms();
-                let killed = crate::process_kill(id.clone()).await?;
+                let killed = crate::process_kill(id.clone(), None).await?;
                 let took = closed(&id, Duration::from_secs(a["secs"].as_u64().unwrap_or(120))).await?;
                 Ok(json!({ "killed": killed, "closed_ms": took, "events": events_since(since) }))
             }

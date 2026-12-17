@@ -27,7 +27,13 @@
 //!   * Exactly one pending package is retained. A newer verified
 //!     download replaces the older one only after its own staging
 //!     completes, so a failed or interrupted newer download never
-//!     destroys the previous verified package.
+//!     destroys the previous verified package. A newer *offer* alone
+//!     does not destroy it either (6F D3): the offer is recorded
+//!     (`superseded_by`) and the package is preserved — but not
+//!     presented as the current ready update and not installable —
+//!     until the replacement is downloaded and verified, the offer
+//!     returns to the staged version, or the staged version is
+//!     withdrawn. Preserving is never authorizing.
 //!   * An install that has been initiated is recorded durably before
 //!     the native installer runs (`install_attempt`), so the next
 //!     start can tell a confirmed install (the new version is the
@@ -174,6 +180,16 @@ pub struct StagingState {
     /// pre-6B.1 records.
     #[serde(default)]
     pub install_attempt: Option<InstallAttempt>,
+    /// A fresh check offered this newer version while an older
+    /// verified package is staged (6F D3). The staged package is
+    /// preserved until the replacement is downloaded and verified,
+    /// but while this is set it is not the current offer: it must
+    /// not be presented as ready and must not install. Cleared when
+    /// a package stages, when the staged package is discarded, or
+    /// when a fresh offer returns to the staged version. Absent in
+    /// pre-6F records.
+    #[serde(default)]
+    pub superseded_by: Option<String>,
 }
 
 pub fn now_secs() -> u64 {
@@ -404,7 +420,10 @@ impl Staging {
         });
         // A successfully staged package supersedes the last failure,
         // and any install attempt for a different version is moot.
+        // It is also, by construction, the current offer again: the
+        // superseded marker belonged to the package it replaced.
         self.state.last_failure = None;
+        self.state.superseded_by = None;
         if self.state.install_attempt.as_ref().map(|a| a.version.as_str()) != Some(version) {
             self.state.install_attempt = None;
         }
@@ -435,14 +454,16 @@ impl Staging {
         Ok(bytes)
     }
 
-    /// Drop the staged package and its record (superseded, withdrawn,
-    /// confirmed installed, or failed revalidation), together with
+    /// Drop the staged package and its record (withdrawn, confirmed
+    /// installed, or failed revalidation — never merely superseded
+    /// by a newer offer, 6F D3), together with
     /// any install attempt for it. Deferral and failure records are
     /// the caller's to manage; the state is saved.
     pub fn discard(&mut self) -> Result<(), String> {
         let path = self.package_path();
         self.state.staged = None;
         self.state.install_attempt = None;
+        self.state.superseded_by = None;
         if path.exists() {
             let _ = fs::remove_file(&path);
         }
@@ -491,6 +512,42 @@ impl Staging {
 
     pub fn is_deferred(&self, version: &str) -> bool {
         self.state.deferred_version.as_deref() == Some(version)
+    }
+
+    /// Record that a fresh check offered `version`, newer than the
+    /// staged package (6F D3). The package itself is untouched: it
+    /// stays preserved until the replacement stages, but it stops
+    /// being the current offer. Saved immediately, so the knowledge
+    /// survives a restart — a preserved package must not reappear
+    /// as the ready update just because the process restarted.
+    pub fn mark_superseded(&mut self, version: &str) -> Result<(), String> {
+        if self.state.superseded_by.as_deref() == Some(version) {
+            return Ok(());
+        }
+        self.state.superseded_by = Some(version.to_string());
+        self.save()
+    }
+
+    /// The fresh offer is the staged version again: the preserved
+    /// package is the current offer once more (still subject to
+    /// revalidation and a fresh approval before it installs).
+    pub fn clear_superseded(&mut self) -> Result<(), String> {
+        if self.state.superseded_by.is_none() {
+            return Ok(());
+        }
+        self.state.superseded_by = None;
+        self.save()
+    }
+
+    /// The newer offered version, when the staged package is
+    /// preserved-but-superseded. `None` when nothing is staged or
+    /// the marker does not actually name a newer version than the
+    /// staged one (a stale or tampered marker never hides a
+    /// package that is still the current offer).
+    pub fn superseded_version(&self) -> Option<&str> {
+        let staged = self.state.staged.as_ref()?;
+        let newer = self.state.superseded_by.as_deref()?;
+        (cmp_version(&staged.version, newer) == Ordering::Less).then_some(newer)
     }
 }
 
@@ -714,6 +771,7 @@ mod tests {
         let st = Staging::open_at(root.clone()).unwrap();
         assert_eq!(st.read_verified().unwrap(), bytes);
         assert!(st.state.install_attempt.is_none());
+        assert!(st.state.superseded_by.is_none());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -758,6 +816,83 @@ mod tests {
         st.discard().unwrap();
         let st = Staging::open_at(root.clone()).unwrap();
         assert!(st.state.install_attempt.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 6F D3: a newer offer marks the staged package superseded
+    /// without touching its bytes, and the marker survives a
+    /// restart — the preserved package must not reappear as the
+    /// ready update. Deferral of the staged version is untouched:
+    /// it is per-version and simply stops being the presentation
+    /// while a newer offer stands.
+    #[test]
+    fn superseded_marker_preserves_package_and_persists() {
+        let root = temp_root("superseded");
+        {
+            let mut st = Staging::open_at(root.clone()).unwrap();
+            st.stage("2.3.1", raw_json("2.3.1"), b"verified old package").unwrap();
+            st.defer("2.3.1").unwrap();
+            st.mark_superseded("2.3.2").unwrap();
+            assert_eq!(st.superseded_version(), Some("2.3.2"));
+            assert_eq!(st.read_verified().unwrap(), b"verified old package");
+        }
+        let st = Staging::open_at(root.clone()).unwrap();
+        assert_eq!(st.superseded_version(), Some("2.3.2"));
+        assert_eq!(st.state.staged.as_ref().unwrap().version, "2.3.1");
+        assert_eq!(st.read_verified().unwrap(), b"verified old package");
+        assert!(st.is_deferred("2.3.1"));
+        assert!(!st.is_deferred("2.3.2"), "deferral never carries to the newer offer");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 6F D3: only a completed replacement staging (or a discard,
+    /// or the offer returning to the staged version) clears the
+    /// marker. A failed replacement — here a refused oversized
+    /// stage, the download-failure shape — leaves both the package
+    /// and the marker exactly as they were.
+    #[test]
+    fn superseded_marker_clears_only_on_stage_discard_or_offer_return() {
+        let root = temp_root("superseded-clear");
+        let mut st = Staging::open_at(root.clone()).unwrap();
+        st.stage("2.3.1", raw_json("2.3.1"), b"old package").unwrap();
+        st.mark_superseded("2.3.2").unwrap();
+        let big = vec![0u8; (MAX_PACKAGE_BYTES as usize) + 1];
+        assert!(st.stage("2.3.2", raw_json("2.3.2"), &big).is_err());
+        assert_eq!(st.superseded_version(), Some("2.3.2"));
+        assert_eq!(st.read_verified().unwrap(), b"old package");
+        // The offer returns to the staged version.
+        st.clear_superseded().unwrap();
+        assert_eq!(st.superseded_version(), None);
+        assert_eq!(st.read_verified().unwrap(), b"old package");
+        // A completed replacement staging clears it too.
+        st.mark_superseded("2.3.2").unwrap();
+        st.stage("2.3.2", raw_json("2.3.2"), b"new package").unwrap();
+        assert_eq!(st.superseded_version(), None);
+        assert_eq!(st.state.staged.as_ref().unwrap().version, "2.3.2");
+        assert_eq!(st.read_verified().unwrap(), b"new package");
+        // And a discard (withdrawn) clears it with the package.
+        st.mark_superseded("2.3.3").unwrap();
+        st.discard().unwrap();
+        assert_eq!(st.superseded_version(), None);
+        assert!(st.state.superseded_by.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A marker that does not name a version newer than the staged
+    /// one (stale, or tampered into the state record) never hides
+    /// the staged package, and a marker with nothing staged means
+    /// nothing.
+    #[test]
+    fn stale_superseded_marker_never_hides_staged_package() {
+        let root = temp_root("superseded-stale");
+        let mut st = Staging::open_at(root.clone()).unwrap();
+        st.mark_superseded("2.3.2").unwrap();
+        assert_eq!(st.superseded_version(), None, "nothing staged");
+        st.stage("2.3.2", raw_json("2.3.2"), b"bytes").unwrap();
+        st.state.superseded_by = Some("2.3.1".to_string());
+        assert_eq!(st.superseded_version(), None, "marker older than staged");
+        st.state.superseded_by = Some("2.3.2".to_string());
+        assert_eq!(st.superseded_version(), None, "marker equal to staged");
         let _ = fs::remove_dir_all(&root);
     }
 }

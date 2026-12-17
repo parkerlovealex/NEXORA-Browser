@@ -606,7 +606,7 @@ async fn close_for_restart(profile_id: &str) -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     let tracker = process::Tracker::shared();
-    let asked = tracker.kill(profile_id).await.map_err(|e| e.to_string())?;
+    let asked = tracker.kill_insisted(profile_id).await.map_err(|e| e.to_string())?;
     // Stop answers once the browser is asked to quit; its entry goes once it has.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while tracker.is_running(profile_id) {
@@ -1653,12 +1653,18 @@ fn process_list() -> Vec<process::RunningProfile> {
     space::running()
 }
 
+/// Stop a profile. The person's Stop insists (it upgrades a graceful
+/// quit/update closure, Stage 6F C1/C2); `graceful` is that closure's
+/// ask, which is waited for and never escalated.
 #[tauri::command]
-async fn process_kill(profile_id: String) -> Result<bool, String> {
-    process::Tracker::shared()
-        .kill(&profile_id)
-        .await
-        .map_err(|e| e.to_string())
+async fn process_kill(profile_id: String, graceful: Option<bool>) -> Result<bool, String> {
+    let tracker = process::Tracker::shared();
+    let stopped = if graceful == Some(true) {
+        tracker.kill_graceful(&profile_id).await
+    } else {
+        tracker.kill_insisted(&profile_id).await
+    };
+    stopped.map_err(|e| e.to_string())
 }
 
 // ---- Proxies ----
@@ -3202,7 +3208,11 @@ pub fn run() {
                 if reset::active() && code != Some(tauri::RESTART_EXIT_CODE) {
                     api.prevent_exit();
                     notify_warning(reset::WAIT);
-                } else if (space::open::any_open() || space::profile::any_unsealed()) && code != Some(tauri::RESTART_EXIT_CODE) {
+                } else if (space::open::any_open()
+                    || space::profile::any_unsealed()
+                    || !process::Tracker::shared().running().is_empty())
+                    && code != Some(tauri::RESTART_EXIT_CODE)
+                {
                     api.prevent_exit();
                     exit_app(app, code.unwrap_or(0));
                 }
@@ -3210,24 +3220,75 @@ pub fn run() {
         });
 }
 
-/// Exit, once the team profiles open here are closed, sent back and wiped.
+/// Why a profile launch is refused while an ordinary quit is closing the
+/// open profiles (Stage 6F C2).
+pub const QUITTING_BLOCK: &str = "The launcher is quitting.";
+
+/// An ordinary quit's closure is under way: new profile launches are
+/// refused from here until the app exits or the quit aborts (launch.rs).
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn quitting() -> bool {
+    QUITTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The graceful closure a quit and an update install share (Stage 6F
+/// C1/C2), inside one `limit` (QUIT_WAIT): in-flight launches drained,
+/// every tracked browser asked gracefully first — so no internal stop
+/// can arm escalation against one — then team/synced sessions sent back
+/// and protected data sealed, then the tracker waited empty. True only
+/// when nothing is running, open or unsealed any more. False on timeout:
+/// nothing was forced, wiped or unregistered, and the caller aborts
+/// (quit cancelled, install refused, staged package preserved) with the
+/// profiles exactly as they were for a retry. The caller holds its
+/// launch refusal (install transition claim, or `QUITTING`) throughout.
+pub(crate) async fn close_all_profiles(limit: std::time::Duration) -> bool {
+    let until = tokio::time::Instant::now() + limit;
+    let remaining = || until.saturating_duration_since(tokio::time::Instant::now());
+    if !launch::wait_drained(remaining()).await {
+        return false;
+    }
+    let tracker = process::Tracker::shared();
+    tracker.ask_all_graceful().await;
+    if remaining() > std::time::Duration::ZERO {
+        space::open::close_all_graceful(remaining()).await;
+    }
+    if remaining() > std::time::Duration::ZERO {
+        space::profile::close_unsealed(remaining()).await;
+    }
+    tracker.wait_all_closed(remaining()).await
+        && !space::open::any_open()
+        && !space::profile::any_unsealed()
+}
+
+/// Exit, once every profile open here — local, team, synced, protected —
+/// has closed gracefully (Stage 6F C2). A profile that cannot close in
+/// QUIT_WAIT aborts the quit instead of being orphaned or forced: the
+/// app stays up, the launch refusal is released, and the person is told.
 fn exit_app(app: &tauri::AppHandle, code: i32) {
     use std::sync::atomic::Ordering::SeqCst;
-    static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !space::open::any_open() && !space::profile::any_unsealed() {
+    if !space::open::any_open()
+        && !space::profile::any_unsealed()
+        && process::Tracker::shared().running().is_empty()
+        && launch::in_flight() == 0
+    {
         app.exit(code);
         return;
     }
-    if CLOSING.swap(true, SeqCst) {
-        return;
+    if QUITTING.swap(true, SeqCst) {
+        return; // already closing for a quit
     }
-    notify_warning("Saving the team, synced and protected profiles open here before quitting…");
+    notify_warning("Closing the profiles open here before quitting…");
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        space::open::close_all(space::open::QUIT_WAIT).await;
-        space::profile::close_unsealed(space::open::QUIT_WAIT).await;
-        CLOSING.store(false, SeqCst);
-        app.exit(code);
+        if close_all_profiles(space::open::QUIT_WAIT).await {
+            app.exit(code);
+        } else {
+            QUITTING.store(false, SeqCst);
+            notify_warning(
+                "A profile did not close, so NEXORA Browser did not quit. Close it, then quit again.",
+            );
+        }
     });
 }
 
@@ -3244,6 +3305,9 @@ fn exit_app(app: &tauri::AppHandle, code: i32) {
 fn quit(app: &tauri::AppHandle) {
     use std::sync::atomic::Ordering::SeqCst;
     use tauri::{Emitter, Manager};
+    if quitting() {
+        return; // already closing the open profiles for a quit
+    }
     if reset::active() {
         notify_warning(reset::WAIT);
         return;

@@ -218,8 +218,13 @@ function AppUpdateCard() {
       }) === "pending"
         ? t("settings.updates.catalogPendingNote")
         : null;
-    const started = await restartNowLauncherUpdate(version, note);
-    if (started && alive.current) setPhase("installing");
+    const started = await restartNowLauncherUpdate(version, note, () => {
+      if (alive.current) setPhase("installing");
+    });
+    // Refused or aborted (a profile could not close, unsaved changes
+    // kept): the card goes back to the native truth — ready/deferred
+    // with Restart now offered again — never stuck on Installing.
+    if (!started && alive.current) await refreshStatus();
   };
 
   const installable = offer?.installable ?? true;

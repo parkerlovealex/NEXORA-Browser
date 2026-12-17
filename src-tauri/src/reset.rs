@@ -1253,7 +1253,9 @@ async fn stop_everything() -> Result<()> {
         let running = tracker.running();
         for p in &running {
             if stopped.insert(p.profile_id.clone()) {
-                let _ = tracker.kill(&p.profile_id).await;
+                // A reset is the person's explicit act: it insists, even
+                // over a graceful quit/update ask (Stage 6F C1/C2).
+                let _ = tracker.kill_insisted(&p.profile_id).await;
             }
         }
         if running.is_empty() && runs == 0 {

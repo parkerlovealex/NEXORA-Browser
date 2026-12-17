@@ -272,7 +272,7 @@ export type ProfileStore = {
    *  this start. `quiet` reports nothing: a bulk caller reports the batch
    *  once (IFACE-06). A protected profile's password is asked first, at
    *  every start; one the person did not give goes into `skipped`. */
-  startStop: (p: ProfileMeta, opts?: { directChecked?: boolean; quiet?: boolean; skipped?: Set<string> }) => Promise<string | null>;
+  startStop: (p: ProfileMeta, opts?: { directChecked?: boolean; quiet?: boolean; skipped?: Set<string>; graceful?: boolean }) => Promise<string | null>;
   /** Cancels a start that is still launching. The backend's `launch_cancel`
    *  (B49) ends the launch; without it (the command is missing, or fails) the
    *  launch is left to return, and whatever it started is stopped then. Either
@@ -298,8 +298,11 @@ export type ProfileStore = {
   launchMany: (ids: string[]) => Promise<string[]>;
   /** Launches the profiles as one synchronised group; false when it failed. */
   launchSynced: (ids: string[]) => Promise<boolean>;
-  /** Stops the running ones; returns the ids that did not stop. */
-  stopMany: (ids: string[]) => Promise<string[]>;
+  /** Stops the running ones; returns the ids that did not stop (the ask
+   *  was refused, not that the browser is gone — a stop answers once the
+   *  browser is asked). `graceful`: the quit/update closure's ask, waited
+   *  for natively and never escalated (Stage 6F C1/C2). */
+  stopMany: (ids: string[], graceful?: boolean) => Promise<string[]>;
   /** Moves the profiles to the Trash at once and shows one Undo toast for
    *  them; the ids that actually moved (empty when none did), so a caller can
    *  drop just those from the selection. */
@@ -868,7 +871,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       const since = get().running[p.id];
       markStopped(set, get, p.id);
       try {
-        await processKill(p.id);
+        await processKill(p.id, opts?.graceful);
         // The row's status word changes without focus moving: say it
         // (A11Y-22). Many at once say it in their own toast.
         if (!opts?.quiet) announce(t("useProfile.stoppedAnnounce", { name: p.name }));
@@ -1438,12 +1441,12 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     return failed;
   },
 
-  stopMany: async (ids) => {
+  stopMany: async (ids, graceful) => {
     const byId = new Map(get().profiles.map((p) => [p.id, p]));
     const todo = ids.map((id) => byId.get(id)).filter((p): p is ProfileMeta => !!p && !!get().running[p.id]);
     // More than one: one toast for the failures, not one each (IFACE-06).
     const quiet = todo.length > 1;
-    const results = await Promise.all(todo.map(async (p) => ({ p, message: await get().startStop(p, { quiet }) })));
+    const results = await Promise.all(todo.map(async (p) => ({ p, message: await get().startStop(p, { quiet, graceful }) })));
     const failed = results.filter((r): r is { p: ProfileMeta; message: string } => r.message !== null);
     if (quiet && failed.length > 0) {
       toast.fail({

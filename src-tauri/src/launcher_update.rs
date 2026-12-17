@@ -15,8 +15,12 @@
 //! approved, after a fresh offer reconciliation at the apply
 //! boundary (C2: a changed or withdrawn offer stops the install;
 //! only genuine network unavailability may fall back to the staged
-//! metadata), through an update rebuilt with
-//! `Updater::restore_update` or the fresh check's own update, and
+//! metadata). A newer offer at check time preserves the verified
+//! staged package until its replacement is downloaded and verified
+//! (6F D3) — preserved, but neither presented as the current ready
+//! update nor installable while the newer offer stands. Installation
+//! goes through an update rebuilt with `Updater::restore_update` or
+//! the fresh check's own update, and
 //! the exact bytes that pass `Update::verify` are the bytes handed
 //! to `Update::install` (which verifies them again internally).
 //! Installation initiation is recorded durably before the installer
@@ -121,23 +125,6 @@ impl Drop for InstallTransition {
     }
 }
 
-/// Wait until no profile launch is in flight (C3). Launches counted
-/// before the transition claim either finish — their browser is then
-/// closed by the guarded closure, or caught by the still-running
-/// check — or stop at `may_spawn`; launches counted after it see
-/// the claim and refuse. False when the wait times out: the caller
-/// aborts the install rather than racing the launch.
-async fn wait_launches_drained(limit: Duration) -> bool {
-    let until = tokio::time::Instant::now() + limit;
-    while crate::launch::in_flight() > 0 {
-        if tokio::time::Instant::now() >= until {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    true
-}
-
 /// Why the final transition must not proceed to the installer, given
 /// what the guarded closure left behind. Pure, so the guard is
 /// pinned by tests.
@@ -227,6 +214,75 @@ fn reconcile(approved: &str, fresh: FreshCheck) -> Reconcile {
     }
 }
 
+/// What a fresh offer means for the package already staged (6F D3).
+/// The check-time decision and the apply-time `Changed` decision
+/// share it, so the two boundaries can never disagree about whether
+/// a verified package survives a changed offer.
+#[derive(Debug, PartialEq, Eq)]
+enum OfferDecision {
+    /// The fresh offer is the staged version: it is still the
+    /// current offer (revalidate before calling it ready).
+    Current,
+    /// The fresh offer is newer: preserve the verified staged
+    /// package until the replacement is downloaded and verified —
+    /// a failed or interrupted replacement must not destroy it —
+    /// but it is not the current ready update and must not install
+    /// while the newer offer stands. Preserving is not authorizing.
+    Superseded,
+    /// The fresh offer moved backwards past the staged version:
+    /// that version was withdrawn, so its package is invalidated.
+    Withdrawn,
+}
+
+fn offer_decision(staged: &str, fresh: &str) -> OfferDecision {
+    match cmp_version(staged, fresh) {
+        CmpOrdering::Equal => OfferDecision::Current,
+        CmpOrdering::Less => OfferDecision::Superseded,
+        CmpOrdering::Greater => OfferDecision::Withdrawn,
+    }
+}
+
+/// The newer version the staged package is known to be superseded
+/// by (6F D3): the durable marker, or — when a check ran while an
+/// operation held the lock, or the marker could not be persisted —
+/// the newer update this process already found. Either source is
+/// enough to keep the preserved package from presenting as ready
+/// or installing; neither is ever enough to install anything.
+fn known_superseded(staging: &Staging) -> Option<String> {
+    if let Some(newer) = staging.superseded_version() {
+        return Some(newer.to_string());
+    }
+    let staged = staging.state.staged.as_ref()?;
+    let found = FOUND.lock().unwrap().as_ref().map(|u| u.version.clone())?;
+    (cmp_version(&staged.version, &found) == CmpOrdering::Less).then_some(found)
+}
+
+/// How a revalidated staged package is presented in status (6F D3):
+/// `(phase, version, failure_kind)`. A preserved-but-superseded
+/// package never reads as the current ready (or deferred) update —
+/// the newer offered version is the one named, as available to
+/// download, or as the failure its replacement download recorded.
+/// The staged version's own deferral does not present while a newer
+/// offer stands, and a failure recorded for any other version does
+/// not colour the newer offer.
+fn staged_status(
+    staged_version: &str,
+    deferred: bool,
+    superseded_by: Option<&str>,
+    last_failure: Option<(&str, Option<&str>)>,
+) -> (&'static str, String, Option<String>) {
+    match superseded_by {
+        Some(newer) => match last_failure {
+            Some((kind, Some(version))) if version == newer => {
+                ("failed", newer.to_string(), Some(kind.to_string()))
+            }
+            _ => ("idle", newer.to_string(), None),
+        },
+        None if deferred => ("deferred", staged_version.to_string(), None),
+        None => ("ready", staged_version.to_string(), None),
+    }
+}
+
 fn failure_message(kind: &str) -> String {
     match kind {
         "network" => "the update server could not be reached".into(),
@@ -313,17 +369,44 @@ pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffe
             let mut ready = false;
             if !busy {
                 if let Some(staged) = staging.state.staged.clone() {
-                    match cmp_version(&staged.version, &version) {
-                        CmpOrdering::Equal => match revalidate(&staging, &fresh) {
-                            Ok(_) => ready = true,
-                            Err(kind) => discard_failed(&mut staging, kind, &staged.version),
-                        },
-                        // Superseded by the fresh offer, or the endpoint
-                        // moved backwards past the staged version
-                        // (withdrawn): either way the staged package is
-                        // not installable under this offer.
-                        _ => {
-                            let _ = staging.discard();
+                    if cmp_version(&staged.version, &current) != CmpOrdering::Greater {
+                        // No longer an update for the running version
+                        // (installed by other means): swept, as the
+                        // offline and status paths already sweep it.
+                        let _ = staging.discard();
+                    } else {
+                        match offer_decision(&staged.version, &version) {
+                            OfferDecision::Current => {
+                                // The offer is (again) the staged
+                                // version: the preserved package is
+                                // the current offer once more, ready
+                                // only if it still revalidates.
+                                let _ = staging.clear_superseded();
+                                match revalidate(&staging, &fresh) {
+                                    Ok(_) => ready = true,
+                                    Err(kind) => discard_failed(&mut staging, kind, &staged.version),
+                                }
+                            }
+                            // 6F D3: a newer offer does not discard
+                            // the verified package at check time. It
+                            // is preserved until the replacement is
+                            // downloaded and verified (`stage()`
+                            // replaces it atomically), so a failed
+                            // replacement loses nothing. The marker
+                            // keeps it from being presented as the
+                            // current ready update or installed
+                            // while the newer offer stands; this
+                            // offer itself reports `ready: false`.
+                            OfferDecision::Superseded => {
+                                let _ = staging.mark_superseded(&version);
+                            }
+                            // The endpoint moved backwards past the
+                            // staged version: that version was
+                            // withdrawn, so its package is
+                            // invalidated.
+                            OfferDecision::Withdrawn => {
+                                let _ = staging.discard();
+                            }
                         }
                     }
                 }
@@ -334,9 +417,13 @@ pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffe
         }
         Ok(Ok(None)) => {
             // The endpoint offers nothing newer: a staged package has
-            // been withdrawn (or installed by other means).
+            // been withdrawn (or installed by other means), and no
+            // earlier found update may be downloaded on stale trust.
             if !busy && staging.state.staged.is_some() {
                 let _ = staging.discard();
+            }
+            if !busy {
+                *FOUND.lock().unwrap() = None;
             }
             Ok(None)
         }
@@ -362,13 +449,18 @@ pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffe
 /// Offline (or check-failed) path: the staged package may still be
 /// offered — and installed — if it revalidates against its own
 /// recorded metadata. Otherwise the portable-style fallback informs.
+/// A package a fresh check already superseded (6F D3) is never
+/// offered here: going offline does not un-supersede it, and the
+/// preserved package must not install on cached trust while a newer
+/// offer is known to stand. It stays preserved for the replacement
+/// download, or for the offer returning to its version.
 async fn staged_offer(
     app: AppHandle,
     current: String,
     staging: &mut Staging,
     busy: bool,
 ) -> Result<Option<LauncherOffer>, String> {
-    if !busy {
+    if !busy && known_superseded(staging).is_none() {
         if let Some(staged) = staging.state.staged.clone() {
             if cmp_version(&staged.version, &current) == CmpOrdering::Greater {
                 match restore_staged(&app, staging) {
@@ -538,6 +630,19 @@ async fn download_bounded(app: &AppHandle, update: &Update) -> Result<Vec<u8>, &
     run_bounded(download, bound, DOWNLOAD_TIMEOUT).await
 }
 
+/// The offline apply path's restore (C2), with the 6F D3 guard: a
+/// package a fresh check already superseded never installs on
+/// cached trust just because the endpoint is now unreachable. The
+/// package stays preserved; only a fresh offer returning to its
+/// version, or the replacement staging, makes an install possible.
+fn restore_for_apply(app: &AppHandle, staging: &Staging) -> Result<Update, String> {
+    if known_superseded(staging).is_some() {
+        return Err("The update changed since it was offered. Check for updates again.".into());
+    }
+    restore_staged(app, staging)?
+        .ok_or_else(|| "The update is no longer available. Check for updates again.".to_string())
+}
+
 /// Installs the staged package for exactly the version the person
 /// approved, and starts the new version. Refuses while another
 /// operation or a data reset is active, when the staged package is
@@ -546,17 +651,22 @@ async fn download_bounded(app: &AppHandle, update: &Update) -> Result<Vec<u8>, &
 ///
 /// At the boundary, in order (Stage 6B.1): a fresh offer
 /// reconciliation (C2 — a changed or withdrawn offer stops the
-/// install and needs its own approval; only genuine network
-/// unavailability may use the staged metadata, revalidated through
-/// `restore_update`); integrity + signature revalidation of the
+/// install and needs its own approval; a newer offer preserves the
+/// verified package until its replacement stages, a withdrawn one
+/// invalidates it, and only genuine network unavailability may use
+/// the staged metadata — never for a package already known to be
+/// superseded, 6F D3 — revalidated through `restore_update`);
+/// integrity + signature revalidation of the
 /// exact bytes to be installed; the install transition claim (C3 —
 /// no new profile launches, in-flight launches drained, the guarded
 /// closure, still-running/unsealed profiles refuse, and the data
 /// lock held across the installer call so a reset cannot overlap);
 /// the durable install-attempt record (C6); and only then the
 /// native installer. The window has stopped the running profiles
-/// and asked about unsaved changes; this closes what quitting
-/// closes (team and synced profiles, protected profiles' data).
+/// and asked about unsaved changes; this then closes what quitting
+/// closes — every tracked browser gracefully, team and synced
+/// sessions sent back, protected data sealed — and waits for it
+/// inside QUIT_WAIT before the installer may start (Stage 6F C1).
 /// On Windows the installer takes over and ends this process
 /// itself; the attempt record is what the next start judges.
 #[tauri::command]
@@ -585,14 +695,31 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
     let updater = app.updater().map_err(|e| e.to_string())?;
     let update = match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
         Ok(Ok(Some(fresh))) => match reconcile(&version, FreshCheck::Offered(&fresh.version)) {
-            Reconcile::ProceedFresh => fresh,
+            Reconcile::ProceedFresh => {
+                // The offer is (again) the approved version: any
+                // superseded marker from an earlier newer offer no
+                // longer stands against this package.
+                let _ = staging.clear_superseded();
+                fresh
+            }
             _ => {
-                // Superseded (or the endpoint moved backwards past
-                // the approved version): the staged package is not
-                // installable under this approval. The fresh offer
-                // becomes the found update, so its own download,
-                // verification and approval can proceed.
-                let _ = staging.discard();
+                // The offer changed: the staged package is not
+                // installable under this approval, and the changed
+                // offer needs its own download, verification and
+                // approval. A newer offer preserves the verified
+                // package until that replacement stages (6F D3);
+                // an offer that moved backwards past the approved
+                // version withdrew it, so its package is
+                // invalidated. Either way the fresh offer becomes
+                // the found update.
+                match offer_decision(&version, &fresh.version) {
+                    OfferDecision::Superseded => {
+                        let _ = staging.mark_superseded(&fresh.version);
+                    }
+                    _ => {
+                        let _ = staging.discard();
+                    }
+                }
                 *FOUND.lock().unwrap() = Some(fresh);
                 return Err("The update changed since it was offered. Check for updates again.".into());
             }
@@ -600,13 +727,13 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
         Ok(Ok(None)) => {
             debug_assert_eq!(reconcile(&version, FreshCheck::None), Reconcile::Withdrawn);
             let _ = staging.discard();
+            *FOUND.lock().unwrap() = None;
             return Err("The update is no longer available. Check for updates again.".into());
         }
         Ok(Err(e)) if check_failure_is_offline(&e) => {
             debug_assert_eq!(reconcile(&version, FreshCheck::Offline), Reconcile::ProceedOffline);
             eprintln!("[launcher] update apply: offline, using the staged package");
-            restore_staged(&app, &staging)?
-                .ok_or("The update is no longer available. Check for updates again.")?
+            restore_for_apply(&app, &staging)?
         }
         Ok(Err(e)) => {
             // The endpoint answered unusably: never fall back to
@@ -621,12 +748,12 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
             // Our own check timeout: genuine unavailability.
             debug_assert_eq!(reconcile(&version, FreshCheck::Offline), Reconcile::ProceedOffline);
             eprintln!("[launcher] update apply: check timed out, using the staged package");
-            restore_staged(&app, &staging)?
-                .ok_or("The update is no longer available. Check for updates again.")?
+            restore_for_apply(&app, &staging)?
         }
     };
     if update.version != version {
-        let _ = staging.discard();
+        // Unreachable through the reconciliation above; refuse
+        // without destroying the verified package either way.
         return Err("The update changed since it was offered. Check for updates again.".into());
     }
     let bytes = match staging.read_verified() {
@@ -642,21 +769,27 @@ pub async fn launcher_update_apply(app: AppHandle, version: String) -> Result<()
         return Err(format!("Launcher update: {}", failure_message(kind)));
     }
     // C3: the final transition. Claiming it refuses new profile
-    // launches (funnel and `may_spawn`); launches already in flight
-    // are drained before anything closes, so none can spawn a
-    // browser under the installer. Every abort below drops the
-    // claim, releasing the refusal.
+    // launches (funnel and `may_spawn`); the shared graceful closure
+    // (Stage 6F C1, lib.rs `close_all_profiles`) then drains launches
+    // already in flight, asks every tracked browser — local ones the
+    // window already asked via stopMany included — to close
+    // gracefully, sends team/synced sessions back, seals protected
+    // data, and waits for the tracker to empty, all inside QUIT_WAIT.
+    // Nothing is force-terminated: a browser that cannot close in
+    // time (suspended, held by a page) aborts the install below with
+    // the staged package preserved. Every abort drops the claim,
+    // releasing the launch refusal.
     let transition = InstallTransition::claim();
-    if !wait_launches_drained(crate::space::open::QUIT_WAIT).await {
-        return Err("A profile is still starting. Try the update again in a moment.".into());
-    }
-    crate::space::open::close_all(crate::space::open::QUIT_WAIT).await;
-    crate::space::profile::close_unsealed(crate::space::open::QUIT_WAIT).await;
-    // Failed closure or sealing refuses the install: nothing is
-    // force-terminated here beyond what quitting itself does.
+    let closed = crate::close_all_profiles(crate::space::open::QUIT_WAIT).await;
+    // Failed closure or sealing refuses the install.
     let running = crate::process::Tracker::shared().running().len();
     if let Some(why) = install_blocked(running, crate::space::profile::any_unsealed()) {
         return Err(why.into());
+    }
+    if !closed {
+        // A launch still in flight, or a team/synced session still being
+        // sent back: the installer must not race either.
+        return Err("A profile has not finished closing. Try the update again in a moment.".into());
     }
     // A reset (or data move) must not overlap the installer: the
     // same lock a reset takes is held across the install call, so
@@ -728,8 +861,15 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
     let mut staging = Staging::open()?;
     // C6: an initiated install is judged by the version now
     // running. Confirmed cleans up; unconfirmed is reported as
-    // exactly that, with the staged package kept for a retry.
-    if reconcile_install_attempt(&mut staging, &current) == InstallOutcome::NotConfirmed {
+    // exactly that, with the staged package kept for a retry —
+    // unless a newer offer has since superseded that package
+    // (6F D3): then the retry is not the current update, and the
+    // superseded presentation below names the newer offer instead.
+    // The attempt record itself is kept, so the not-confirmed
+    // report returns if the offer returns to the staged version.
+    let not_confirmed = reconcile_install_attempt(&mut staging, &current) == InstallOutcome::NotConfirmed;
+    let superseded = known_superseded(&staging);
+    if not_confirmed && superseded.is_none() {
         let version = staging.state.install_attempt.as_ref().map(|a| a.version.clone());
         return Ok(LauncherUpdateStatus {
             phase: "install-not-confirmed".into(),
@@ -747,12 +887,27 @@ pub async fn launcher_update_status(app: AppHandle) -> Result<LauncherUpdateStat
         match restore_staged(&app, &staging) {
             Ok(Some(restored)) => {
                 return Ok(match revalidate(&staging, &restored) {
-                    Ok(_) => LauncherUpdateStatus {
-                        phase: if staging.is_deferred(&version) { "deferred".into() } else { "ready".into() },
-                        current: current.clone(),
-                        version: Some(version),
-                        failure_kind: None,
-                    },
+                    Ok(_) => {
+                        // 6F D3: a preserved-but-superseded package
+                        // is revalidated like any other (a rotten
+                        // one is discarded in the Err arm), but
+                        // presented as the newer offer, never ready.
+                        let failure = staging.state.last_failure.clone();
+                        let (phase, version, failure_kind) = staged_status(
+                            &version,
+                            staging.is_deferred(&version),
+                            superseded.as_deref(),
+                            failure
+                                .as_ref()
+                                .map(|f| (f.kind.as_str(), f.version.as_deref())),
+                        );
+                        LauncherUpdateStatus {
+                            phase: phase.into(),
+                            current: current.clone(),
+                            version: Some(version),
+                            failure_kind,
+                        }
+                    }
                     Err(kind) => {
                         discard_failed(&mut staging, kind, &version);
                         LauncherUpdateStatus {
@@ -831,6 +986,103 @@ mod tests {
         );
     }
 
+    /// 6F D3: what a fresh offer means for the staged package.
+    /// Newer preserves, equal is current, backwards withdraws —
+    /// the check-time and apply-time boundaries share this, so a
+    /// verified package can never be discarded by one for a change
+    /// the other would have preserved it through.
+    #[test]
+    fn offer_decision_preserves_only_for_a_newer_offer() {
+        assert_eq!(offer_decision("2.3.1", "2.3.1"), OfferDecision::Current);
+        assert_eq!(offer_decision("2.3.1", "2.3.2"), OfferDecision::Superseded);
+        assert_eq!(offer_decision("2.3.1", "2.4.0"), OfferDecision::Superseded);
+        assert_eq!(offer_decision("2.3.1", "2.3.0"), OfferDecision::Withdrawn);
+        assert_eq!(offer_decision("2.3.1", "2.2.0"), OfferDecision::Withdrawn);
+    }
+
+    /// 6F D3: a preserved-but-superseded package is never the
+    /// presented ready/deferred update. The newer offer is named —
+    /// available, or failed when its replacement download failed —
+    /// and neither the staged version's deferral nor a failure
+    /// recorded for another version colours it.
+    #[test]
+    fn superseded_package_never_presents_as_ready() {
+        assert_eq!(
+            staged_status("2.3.1", false, None, None),
+            ("ready", "2.3.1".to_string(), None)
+        );
+        assert_eq!(
+            staged_status("2.3.1", true, None, None),
+            ("deferred", "2.3.1".to_string(), None)
+        );
+        // Deferred staged 2.3.1, newer 2.3.2 offered, no download yet.
+        assert_eq!(
+            staged_status("2.3.1", true, Some("2.3.2"), None),
+            ("idle", "2.3.2".to_string(), None)
+        );
+        // The replacement download failed oversized (s15): the
+        // failure named is the newer version's, not a ready 2.3.1.
+        assert_eq!(
+            staged_status("2.3.1", true, Some("2.3.2"), Some(("too-large", Some("2.3.2")))),
+            ("failed", "2.3.2".to_string(), Some("too-large".to_string()))
+        );
+        // A failure recorded for the staged version itself does
+        // not present as the newer offer's failure.
+        assert_eq!(
+            staged_status("2.3.1", false, Some("2.3.2"), Some(("network", Some("2.3.1")))),
+            ("idle", "2.3.2".to_string(), None)
+        );
+    }
+
+    /// 6F D3 / s15 at unit level: stage and defer 2.3.1, a fresh
+    /// check offers 2.3.2, the replacement download fails — the
+    /// verified 2.3.1 package and its deferral survive intact,
+    /// presented as the failed 2.3.2 offer; when 2.3.2 finally
+    /// downloads and stages, it replaces 2.3.1 atomically and is
+    /// presented ready under its own (undeferred) version.
+    #[test]
+    fn failed_replacement_preserves_deferred_staged_package() {
+        let root = std::env::temp_dir().join(format!(
+            "nexora-update-supersede-{}",
+            std::process::id()
+        ));
+        let mut staging = Staging::open_at(root.clone()).unwrap();
+        staging
+            .stage("2.3.1", serde_json::json!({ "version": "2.3.1", "platforms": {} }), b"verified 2.3.1")
+            .unwrap();
+        staging.defer("2.3.1").unwrap();
+        // Check now: 2.3.2 offered. The old code discarded here.
+        assert_eq!(offer_decision("2.3.1", "2.3.2"), OfferDecision::Superseded);
+        staging.mark_superseded("2.3.2").unwrap();
+        assert_eq!(staging.read_verified().unwrap(), b"verified 2.3.1");
+        // Oversized replacement download fails.
+        staging.record_failure("too-large", Some("2.3.2")).unwrap();
+        assert_eq!(staging.read_verified().unwrap(), b"verified 2.3.1");
+        assert!(staging.is_deferred("2.3.1"));
+        assert!(!staging.is_deferred("2.3.2"));
+        let failure = staging.state.last_failure.clone().unwrap();
+        assert_eq!(
+            staged_status(
+                "2.3.1",
+                staging.is_deferred("2.3.1"),
+                staging.superseded_version(),
+                Some((&failure.kind, failure.version.as_deref())),
+            ),
+            ("failed", "2.3.2".to_string(), Some("too-large".to_string()))
+        );
+        // Retry succeeds: staging the replacement is the promotion.
+        staging
+            .stage("2.3.2", serde_json::json!({ "version": "2.3.2", "platforms": {} }), b"verified 2.3.2")
+            .unwrap();
+        assert_eq!(staging.superseded_version(), None);
+        assert_eq!(staging.read_verified().unwrap(), b"verified 2.3.2");
+        assert_eq!(
+            staged_status("2.3.2", staging.is_deferred("2.3.2"), staging.superseded_version(), None),
+            ("ready", "2.3.2".to_string(), None)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// C2: only genuine network unavailability is offline. Answers
     /// that arrived but are unusable never qualify, however they
     /// classify.
@@ -876,14 +1128,14 @@ mod tests {
     #[tokio::test]
     async fn launches_drain_before_install() {
         let _serial = crate::migrate::serial();
-        assert!(wait_launches_drained(Duration::from_millis(200)).await);
+        assert!(crate::launch::wait_drained(Duration::from_millis(200)).await);
         let launching = crate::launch::Launching::start();
         assert!(
-            !wait_launches_drained(Duration::from_millis(150)).await,
+            !crate::launch::wait_drained(Duration::from_millis(150)).await,
             "a launch in flight blocks the transition"
         );
         drop(launching);
-        assert!(wait_launches_drained(Duration::from_millis(200)).await);
+        assert!(crate::launch::wait_drained(Duration::from_millis(200)).await);
     }
 
     /// C3: failed closure or sealing refuses the installer.

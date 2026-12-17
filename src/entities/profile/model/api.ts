@@ -24,7 +24,11 @@ export const profileUnlock = (id: string, password: string) => invoke<any>("prof
 export type CdpInfo = { port: number; http_url: string; web_socket_debugger_url: string };
 export const processList = () =>
   invoke<{ profile_id: string; pid: number; uptime_ms: number; cdp?: CdpInfo }[]>("process_list");
-export const processKill = (profileId: string) => invoke<boolean>("process_kill", { profileId });
+/** Stop a profile. `graceful` is the quit/update closure's ask (Stage 6F
+ *  C1/C2): waited for, never escalated. Without it the person's Stop
+ *  insists, upgrading a graceful ask already under way. */
+export const processKill = (profileId: string, graceful = false) =>
+  invoke<boolean>("process_kill", graceful ? { profileId, graceful: true } : { profileId });
 /** A protected profile starts only with its password. */
 export const launch = (profileId: string, password?: string) =>
   invoke<number>("launch", password === undefined ? { profileId } : { profileId, password });

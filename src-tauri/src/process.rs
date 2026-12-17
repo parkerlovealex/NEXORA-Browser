@@ -45,11 +45,60 @@ pub struct Tracker {
 /// nothing left for it to end.
 type StopAck = tokio::sync::oneshot::Sender<bool>;
 
+/// How hard a stop may press a browser that stays up (Stage 6F C1/C2).
+/// `Graceful` is the quit/update closure: asked once the ordinary way, then
+/// waited for — never escalated, so a browser that cannot close (suspended,
+/// held by a page) makes the quit or install abort instead of being killed.
+/// `Asked` is the internal stop (a team session ending, a protected profile
+/// sealing): it escalates as Stop always has, but it never upgrades a
+/// graceful closure already under way. `Insisted` is the person's own Stop
+/// button: it upgrades a graceful closure, with a fresh grace period, so a
+/// browser left hung by an aborted quit can still be ended from the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopKind {
+    Graceful,
+    Asked,
+    Insisted,
+}
+
+/// One stop request on its way to a browser's watch.
+struct StopRequest {
+    ack: StopAck,
+    kind: StopKind,
+}
+
+impl StopRequest {
+    fn new(kind: StopKind) -> (StopRequest, tokio::sync::oneshot::Receiver<bool>) {
+        let (ack, answer) = tokio::sync::oneshot::channel();
+        (StopRequest { ack, kind }, answer)
+    }
+}
+
+/// Whether the asks so far leave escalation armed: an ordinary or insisted
+/// first ask arms it, a graceful first ask does not, only the person's own
+/// Stop arms it after that, and nothing ever disarms it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskState {
+    None,
+    Graceful,
+    Armed,
+}
+
+fn ask_state(state: AskState, next: StopKind) -> AskState {
+    match (state, next) {
+        (AskState::Armed, _) => AskState::Armed,
+        (AskState::Graceful, StopKind::Insisted) => AskState::Armed,
+        (AskState::Graceful, _) => AskState::Graceful,
+        (AskState::None, StopKind::Graceful) => AskState::Graceful,
+        (AskState::None, _) => AskState::Armed,
+    }
+}
+
 struct ChildEntry {
     pid: u32,
     /// This entry and no later one for the profile: its watch removes only its own.
     gen: u64,
-    killer: tokio::sync::mpsc::Sender<StopAck>,
+    killer: tokio::sync::mpsc::Sender<StopRequest>,
     /// Set once DevToolsActivePort is read; None for UI launches.
     cdp: Option<CdpInfo>,
     /// Process start; serialised as elapsed ms in RunningProfile.
@@ -118,7 +167,7 @@ impl Tracker {
         static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let pid = child.id().unwrap_or(0);
         let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<StopAck>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<StopRequest>(1);
 
         {
             let mut g = self.inner.lock().unwrap();
@@ -134,8 +183,8 @@ impl Tracker {
                     prev.pid
                 );
                 // Nobody waits on this one's answer.
-                let (ack, _) = tokio::sync::oneshot::channel();
-                let _ = prev.killer.try_send(ack);
+                let (request, _) = StopRequest::new(StopKind::Asked);
+                let _ = prev.killer.try_send(request);
             }
         }
 
@@ -240,18 +289,65 @@ impl Tracker {
     /// browser holding it could not be reached. Returns as soon as a browser
     /// has been asked to close, not when its window is gone.
     pub async fn kill(&self, profile_id: &str) -> Result<bool> {
+        self.stop(profile_id, StopKind::Asked).await
+    }
+
+    /// Stop, gracefully only (Stage 6F C1/C2): the browser is asked the
+    /// ordinary way and then waited for, never escalated or killed. The
+    /// quit and update closures use this, so a browser that cannot close
+    /// aborts them instead of being forced.
+    pub async fn kill_graceful(&self, profile_id: &str) -> Result<bool> {
+        self.stop(profile_id, StopKind::Graceful).await
+    }
+
+    /// The person's own Stop: as `kill`, and it also upgrades a graceful
+    /// closure already under way (an aborted quit or install left the
+    /// browser asked but unpressed), with a fresh grace period.
+    pub async fn kill_insisted(&self, profile_id: &str) -> Result<bool> {
+        self.stop(profile_id, StopKind::Insisted).await
+    }
+
+    async fn stop(&self, profile_id: &str, kind: StopKind) -> Result<bool> {
         let killer = {
             let g = self.inner.lock().unwrap();
             g.get(profile_id).map(|e| e.killer.clone())
         };
         let Some(k) = killer else { return Ok(false) };
-        let (ack, answer) = tokio::sync::oneshot::channel();
+        let (request, answer) = StopRequest::new(kind);
         // try_send, never send: a caller must not be left hanging on a
         // monitor that has stopped reading.
-        if k.try_send(ack).is_err() {
+        if k.try_send(request).is_err() {
             return Ok(false);
         }
         Ok(answer.await.unwrap_or(false))
+    }
+
+    /// Ask every tracked browser to close gracefully (see `kill_graceful`).
+    /// Asked before anything else in a quit or install closure, so no
+    /// internal stop can arm escalation against a browser first.
+    pub async fn ask_all_graceful(&self) {
+        for r in self.running() {
+            let _ = self.kill_graceful(&r.profile_id).await;
+        }
+    }
+
+    /// Wait until no browser is tracked, for `limit` at most, re-asking
+    /// gracefully as it waits: a browser whose spawned process exited and
+    /// whose real process holds the lock (Windows) is asked in that phase
+    /// too, and a repeat ask never re-signals one already asked. False on
+    /// timeout: the caller aborts rather than forcing what is left.
+    pub async fn wait_all_closed(&self, limit: Duration) -> bool {
+        let until = tokio::time::Instant::now() + limit;
+        loop {
+            if self.running().is_empty() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= until {
+                return false;
+            }
+            self.ask_all_graceful().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub fn shared() -> &'static Tracker {
@@ -273,20 +369,23 @@ fn cdp_of(profile_id: &str, udd: &Path) -> Option<String> {
 
 /// Our own child, until it is gone. Stop asks it to quit (see `close`), which
 /// saves its data so the next launch skips the restore prompt; past QUIT_WAIT
-/// it is asked the ways not tried yet, and END_WAIT after that taken the hard way.
-async fn watch_child(profile_id: &str, udd: &Path, child: &mut Child, rx: &mut tokio::sync::mpsc::Receiver<StopAck>) {
+/// it is asked the ways not tried yet, and END_WAIT after that taken the hard
+/// way — unless the ask was graceful (quit/update closure, Stage 6F C1/C2),
+/// which is waited for and never escalated.
+async fn watch_child(profile_id: &str, udd: &Path, child: &mut Child, rx: &mut tokio::sync::mpsc::Receiver<StopRequest>) {
     let mut asked: Option<tokio::time::Instant> = None;
     // When the second ask was done: CDP may take seconds over it, and END_WAIT is the browser's.
     let mut ended: Option<tokio::time::Instant> = None;
     let mut closing: Option<close::Stop> = None;
+    let mut state = AskState::None;
     let mut listening = true;
     loop {
-        // Armed only once a Stop has been asked for; until then this branch
-        // must never fire.
-        let due = match (asked, ended) {
-            (_, Some(at)) => Some(at + END_WAIT),
-            (Some(at), None) => Some(at + QUIT_WAIT),
-            (None, None) => None,
+        // Armed only once an escalating Stop has been asked for; a graceful
+        // ask alone must never fire this branch.
+        let due = match (state, asked, ended) {
+            (AskState::Armed, _, Some(at)) => Some(at + END_WAIT),
+            (AskState::Armed, Some(at), None) => Some(at + QUIT_WAIT),
+            _ => None,
         };
         let step = async move {
             match due {
@@ -309,16 +408,20 @@ async fn watch_child(profile_id: &str, udd: &Path, child: &mut Child, rx: &mut t
                 return;
             }
             stop = rx.recv(), if listening => {
-                let Some(ack) = stop else {
+                let Some(request) = stop else {
                     // Nobody can ask any more. See the child out, and still
-                    // take it the hard way if a stop was already asked for.
+                    // take it the hard way if an escalating stop was asked for.
                     listening = false;
                     continue;
                 };
                 // Our own child: it ends either way, so this really is a stop, answered
                 // before the ask that CDP may hold up.
-                let _ = ack.send(true);
-                // Asked once: Chromium takes a second signal as a kill.
+                let _ = request.ack.send(true);
+                let was = state;
+                state = ask_state(state, request.kind);
+                // Asked once: Chromium takes a second signal as a kill. An
+                // upgrade from graceful to the person's Stop re-arms the
+                // escalation clock instead of asking again.
                 if asked.is_none() {
                     if let Some(p) = child.id() {
                         let mut s = close::Stop::new(Some(p), Some(profile_id), cdp_of(profile_id, udd));
@@ -326,6 +429,9 @@ async fn watch_child(profile_id: &str, udd: &Path, child: &mut Child, rx: &mut t
                         closing = Some(s);
                     }
                     asked = Some(tokio::time::Instant::now());
+                } else if was == AskState::Graceful && state == AskState::Armed {
+                    asked = Some(tokio::time::Instant::now());
+                    ended = None;
                 }
             }
         }
@@ -338,12 +444,14 @@ struct Asked {
     at: Instant,
     ended: Option<Instant>,
     forced: bool,
+    /// Graceful asks are waited for, never escalated (Stage 6F C1/C2).
+    state: AskState,
 }
 
 /// Until the profile's lock is free. Stop is still offered while a browser we
 /// did not spawn holds it, so it is still answered here — and what it has to
 /// end is that browser, since the process we spawned is already gone.
-async fn watch_lock(profile_id: &str, udd: &Path, rx: &mut tokio::sync::mpsc::Receiver<StopAck>) {
+async fn watch_lock(profile_id: &str, udd: &Path, rx: &mut tokio::sync::mpsc::Receiver<StopRequest>) {
     let mut waited = Duration::ZERO;
     let step = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(2) };
     let mut asked: Option<Asked> = None;
@@ -351,7 +459,7 @@ async fn watch_lock(profile_id: &str, udd: &Path, rx: &mut tokio::sync::mpsc::Re
     while crate::reset::lock_is_live(udd) {
         // Asked and still there: asked again, then taken the hard way, as our own
         // child would be (this is read once per pass).
-        if let Some(a) = asked.as_mut() {
+        if let Some(a) = asked.as_mut().filter(|a| a.state == AskState::Armed) {
             match a.ended {
                 None if a.at.elapsed() >= QUIT_WAIT => {
                     a.stop.end().await;
@@ -379,10 +487,21 @@ async fn watch_lock(profile_id: &str, udd: &Path, rx: &mut tokio::sync::mpsc::Re
                 }
             }
             stop = rx.recv(), if listening => {
-                let Some(ack) = stop else { listening = false; continue };
+                let Some(request) = stop else { listening = false; continue };
                 let pid = lock_holder_pid(udd);
-                // Already asked: a second signal would end it unsaved.
+                // Already asked: a second signal would end it unsaved. The
+                // person's Stop still upgrades a graceful ask, re-arming
+                // the escalation clock without asking again.
                 let reached = if asked.as_ref().is_some_and(|a| a.stop.pid() == pid) {
+                    if let Some(a) = asked.as_mut() {
+                        let was = a.state;
+                        a.state = ask_state(a.state, request.kind);
+                        if was == AskState::Graceful && a.state == AskState::Armed {
+                            a.at = Instant::now();
+                            a.ended = None;
+                            a.forced = false;
+                        }
+                    }
                     true
                 } else {
                     // No pid (Windows could not read the command lines): the bus and CDP still reach it.
@@ -390,7 +509,8 @@ async fn watch_lock(profile_id: &str, udd: &Path, rx: &mut tokio::sync::mpsc::Re
                     // Windows found it by its command line: one no route reaches is still forced past END_WAIT.
                     let took = s.ask().await || (cfg!(windows) && pid.is_some());
                     if took {
-                        asked = Some(Asked { stop: s, at: Instant::now(), ended: None, forced: false });
+                        let state = ask_state(AskState::None, request.kind);
+                        asked = Some(Asked { stop: s, at: Instant::now(), ended: None, forced: false, state });
                     }
                     took
                 };
@@ -399,7 +519,7 @@ async fn watch_lock(profile_id: &str, udd: &Path, rx: &mut tokio::sync::mpsc::Re
                 if !reached {
                     eprintln!("[tracker] {profile_id} is held by a browser this launcher cannot reach; Stop did nothing");
                 }
-                let _ = ack.send(reached);
+                let _ = request.ack.send(reached);
             }
         }
     }
@@ -653,10 +773,10 @@ mod tests {
     async fn stop_ends_our_own_child() {
         let mut child = tokio::process::Command::new("sleep").arg("60").spawn().unwrap();
         let pid = child.id().unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopAck>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopRequest>(1);
         let press = async {
-            let (ack, answer) = tokio::sync::oneshot::channel();
-            tx.try_send(ack).unwrap();
+            let (request, answer) = super::StopRequest::new(super::StopKind::Asked);
+            tx.try_send(request).unwrap();
             assert!(answer.await.unwrap(), "our own child is always a real stop");
         };
         let watch = super::watch_child("p-test", std::path::Path::new("/nonexistent"), &mut child, &mut rx);
@@ -691,7 +811,7 @@ mod tests {
         symlink(format!("{host}-{pid}"), udd.join("SingletonLock")).unwrap();
         assert!(crate::reset::lock_is_live(&udd));
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopAck>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopRequest>(1);
         let mut watch = std::pin::pin!(super::watch_lock("p-test", &udd, &mut rx));
 
         // #109: while the lock is held the profile is still running, so the
@@ -702,8 +822,8 @@ mod tests {
         }
 
         let press = async {
-            let (ack, answer) = tokio::sync::oneshot::channel();
-            tx.try_send(ack).unwrap();
+            let (request, answer) = super::StopRequest::new(super::StopKind::Asked);
+            tx.try_send(request).unwrap();
             assert!(answer.await.unwrap(), "Stop reached nothing while the lock was held");
         };
         tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -850,11 +970,11 @@ mod tests {
         let mut child = tokio::process::Command::new("sh").args(["-c", &script]).spawn().unwrap();
         // Its traps are set once it has run a beat.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopAck>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopRequest>(1);
         let press = async {
             for _ in 0..2 {
-                let (ack, answer) = tokio::sync::oneshot::channel();
-                tx.send(ack).await.unwrap();
+                let (request, answer) = super::StopRequest::new(super::StopKind::Asked);
+                tx.send(request).await.unwrap();
                 assert!(answer.await.unwrap());
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
@@ -916,11 +1036,11 @@ mod tests {
         // Both ignore SIGINT and SIGTERM, as a browser a page holds does.
         let (asked, next) = (stubborn(), stubborn());
         symlink(format!("{host}-{asked}"), &lock).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopAck>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopRequest>(1);
         let mut watch = std::pin::pin!(super::watch_lock("p-moved", &udd, &mut rx));
         let script = async {
-            let (ack, answer) = tokio::sync::oneshot::channel();
-            tx.try_send(ack).unwrap();
+            let (request, answer) = super::StopRequest::new(super::StopKind::Asked);
+            tx.try_send(request).unwrap();
             assert!(answer.await.unwrap());
             std::fs::remove_file(&lock).unwrap();
             symlink(format!("{host}-{next}"), &lock).unwrap();
@@ -934,6 +1054,61 @@ mod tests {
         end(next);
         tokio::time::timeout(std::time::Duration::from_secs(10), watch).await.expect("the watch ends once the lock is free");
         end(asked);
+        std::fs::remove_dir_all(&udd).unwrap();
+    }
+
+    /// Stage 6F C1/C2: a graceful first ask never arms escalation, an
+    /// internal stop does not upgrade it, the person's Stop does, and an
+    /// armed escalation is never disarmed by a later graceful ask.
+    #[test]
+    fn only_the_persons_stop_upgrades_a_graceful_ask() {
+        use super::{ask_state, AskState, StopKind};
+        assert_eq!(ask_state(AskState::None, StopKind::Graceful), AskState::Graceful);
+        assert_eq!(ask_state(AskState::None, StopKind::Asked), AskState::Armed);
+        assert_eq!(ask_state(AskState::None, StopKind::Insisted), AskState::Armed);
+        assert_eq!(ask_state(AskState::Graceful, StopKind::Graceful), AskState::Graceful);
+        assert_eq!(ask_state(AskState::Graceful, StopKind::Asked), AskState::Graceful);
+        assert_eq!(ask_state(AskState::Graceful, StopKind::Insisted), AskState::Armed);
+        assert_eq!(ask_state(AskState::Armed, StopKind::Graceful), AskState::Armed);
+    }
+
+    /// Stage 6F C1/C2: a browser asked gracefully — and then asked again by
+    /// an internal stop — is never escalated or killed, however long it
+    /// stays up; the person's Stop afterwards still ends it the usual way.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_graceful_ask_never_escalates_until_the_person_insists() {
+        let udd = tmp_udd();
+        let got = udd.join("signals");
+        let script = format!(
+            "trap 'echo INT >> {g}' INT; trap 'echo TERM >> {g}' TERM; while :; do sleep 0.05; done",
+            g = got.display()
+        );
+        let mut child = tokio::process::Command::new("sh").args(["-c", &script]).spawn().unwrap();
+        let pid = child.id().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::StopRequest>(1);
+        let press = async {
+            for kind in [super::StopKind::Graceful, super::StopKind::Asked] {
+                let (request, answer) = super::StopRequest::new(kind);
+                tx.send(request).await.unwrap();
+                assert!(answer.await.unwrap());
+            }
+            // Well past QUIT_WAIT + END_WAIT: no second ask, no kill.
+            tokio::time::sleep(super::QUIT_WAIT + super::END_WAIT + std::time::Duration::from_secs(1)).await;
+            assert!(pid_alive(pid), "a graceful ask was escalated into a kill");
+            assert_eq!(std::fs::read_to_string(&got).unwrap(), "INT\n");
+            let (request, answer) = super::StopRequest::new(super::StopKind::Insisted);
+            tx.send(request).await.unwrap();
+            assert!(answer.await.unwrap());
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(super::watch_child("p-graceful", &udd, &mut child, &mut rx), press)
+        })
+        .await
+        .expect("the person's Stop ends it the usual way");
+        assert!(!pid_alive(pid));
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "INT\nTERM\n");
         std::fs::remove_dir_all(&udd).unwrap();
     }
 

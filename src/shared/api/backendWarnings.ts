@@ -20,8 +20,10 @@ export const TEAM_WARNINGS = {
   /** A start the server gave only some of the profile's extensions (items.rs). */
   extensionsMissing: (name: string, n: number | string) =>
     `${name} started without ${n} of its extensions: the team server did not give them to this launcher.`,
-  /** Quit waits for the open team and synced profiles, and seals the protected ones (lib.rs exit_app). */
-  quitting: "Saving the team, synced and protected profiles open here before quitting…",
+  /** Quit closes every profile open here gracefully — local, team, synced, protected (lib.rs exit_app). */
+  quitting: "Closing the profiles open here before quitting…",
+  /** A profile could not close in time, so the quit aborted (lib.rs exit_app, Stage 6F C2). */
+  quitAborted: "A profile did not close, so NEXORA Browser did not quit. Close it, then quit again.",
   withdrew: (team: string) => `${team} withdrew this launcher's access.`,
   replaced: (team: string) => `${team} replaced this launcher's invite: paste the new one from the team's admin.`,
   permission: (why: string) => `The team's permission did not check out: ${why}`,

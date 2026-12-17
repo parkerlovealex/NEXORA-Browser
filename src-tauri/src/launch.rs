@@ -73,6 +73,23 @@ pub fn in_flight() -> usize {
     LAUNCHING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Wait until no profile launch is in flight, for `limit` at most (Stage
+/// 6F C1/C2). Launches counted before a closure claim (install transition,
+/// quit) either finish — their browser is then closed by the closure, or
+/// caught by its still-running check — or stop at `may_spawn`; launches
+/// counted after it see the claim and refuse. False when the wait times
+/// out: the caller aborts rather than racing the launch.
+pub async fn wait_drained(limit: std::time::Duration) -> bool {
+    let until = tokio::time::Instant::now() + limit;
+    while in_flight() > 0 {
+        if tokio::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    true
+}
+
 /// The last look before the browser starts: a launch that waited on the
 /// network while the lock was taken stops here, as cancelled; so does one the
 /// person cancelled (`launch_cancel`), and one that waited while a
@@ -83,6 +100,9 @@ fn may_spawn(profile_id: &str) -> Result<()> {
     }
     if crate::launcher_update::installing() {
         anyhow::bail!("{}", crate::launcher_update::INSTALLING_BLOCK);
+    }
+    if crate::quitting() {
+        anyhow::bail!("{}", crate::QUITTING_BLOCK);
     }
     check_cancel(profile_id)
 }
@@ -513,6 +533,11 @@ async fn launch_using(
     // the installer transition is finishing (Stage 6B).
     if crate::launcher_update::installing() {
         anyhow::bail!("{}", crate::launcher_update::INSTALLING_BLOCK);
+    }
+    // Same order against an ordinary quit closing the open profiles
+    // (Stage 6F C2): nothing starts while that closure is under way.
+    if crate::quitting() {
+        anyhow::bail!("{}", crate::QUITTING_BLOCK);
     }
     // Asked after the count above, so the space cannot move under it from here.
     if let Some(t) = opts.space {

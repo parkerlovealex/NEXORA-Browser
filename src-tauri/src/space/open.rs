@@ -252,6 +252,21 @@ pub async fn close_team_and_wait(team: &str, limit: Duration) {
     wait(gone, limit).await;
 }
 
+/// The quit/update closure (Stage 6F C1/C2): every profile open here is
+/// asked to close and be sent back, for `limit` at most. False when
+/// something is still open then — nothing is wiped or unregistered, so
+/// the caller aborts and the profiles are exactly as they were for a
+/// retry. (The browsers themselves were already asked gracefully by the
+/// tracker, so this ask cannot escalate them.)
+pub async fn close_all_graceful(limit: Duration) -> bool {
+    let all: Vec<_> = open_now().clone();
+    for s in &all {
+        s.ask(End::Upload);
+    }
+    wait(|| open_now().is_empty(), limit).await;
+    open_now().is_empty()
+}
+
 /// Before the launcher exits: every profile open here closes and is sent back,
 /// for `limit` at most. What is left then is wiped unsent.
 pub async fn close_all(limit: Duration) {

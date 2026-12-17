@@ -703,8 +703,9 @@ async fn stop_profile(Path(id): Path<String>) -> ApiResult {
     if !space::profile::in_active_space(&id) {
         return Err(refusal(&CmdError::Missing(format!("no profile {id} here"))));
     }
+    // An explicit API stop insists, like the Stop button (Stage 6F C1/C2).
     let stopped = crate::process::Tracker::shared()
-        .kill(&id)
+        .kill_insisted(&id)
         .await
         .map_err(fail(StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(Json(json!({ "profile_id": id, "stopped": stopped })))

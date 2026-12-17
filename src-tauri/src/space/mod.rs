@@ -314,12 +314,14 @@ pub mod profile {
         UNSEALED.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
-    /// Quitting: close the protected profiles running here, then wait for their data to seal.
+    /// Quitting or installing (Stage 6F C1/C2): ask the protected profiles
+    /// running here to close gracefully — never escalated — then wait for
+    /// their data to seal.
     pub async fn close_unsealed(limit: std::time::Duration) {
         let tracker = crate::process::Tracker::shared();
         for r in tracker.running() {
             if is_protected(&r.profile_id) {
-                let _ = tracker.kill(&r.profile_id).await;
+                let _ = tracker.kill_graceful(&r.profile_id).await;
             }
         }
         let until = std::time::Instant::now() + limit;

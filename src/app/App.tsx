@@ -34,7 +34,7 @@ import { useInTeam, wireAccess } from "../entities/space";
 import { useSync } from "../entities/sync";
 import { useExtensionUpdates, watchExtensionUpdates } from "../entities/extension";
 import { watchConflictCopies } from "../features/profile-sync";
-import { confirmOpenSessions, watchSaving, watchTeamSessions } from "../features/team-sessions";
+import { confirmQuitClosure, watchSaving, watchTeamSessions } from "../features/team-sessions";
 import { useTeamTrash, useTeamTrashShown, wireTeamTrash } from "../features/team-trash";
 import { trashList } from "../entities/trash";
 import { useStoreChanged } from "../shared/hooks/useStoreChanged";
@@ -309,8 +309,9 @@ function Shell() {
     if (team && section === "trash" && !teamTrash && trashRead) void useNav.getState().setSection("profiles");
   }, [team, section, teamTrash, trashRead]);
   useAppKeys();
-  // Quit (tray, Cmd+Q) asks about unsaved changes, then names the team and synced profiles it closes.
-  useQuitGuard(confirmOpenSessions);
+  // Quit (tray, Cmd+Q) asks about unsaved changes, then names every profile
+  // it closes — local ones too (Stage 6F C2).
+  useQuitGuard(confirmQuitClosure);
   useLauncherUpdatePrompt();
   useThemeBridge();
   useWarmPages();

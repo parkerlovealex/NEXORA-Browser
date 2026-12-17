@@ -139,26 +139,35 @@ async function downloadWithToast(v: string): Promise<boolean> {
 }
 
 /** Installs the staged package: asks about unsaved changes and open team
- *  profiles as Quit does, stops the running profiles, then applies; the
- *  launcher restarts on the new version (on Windows the installer
- *  restarts it). */
-async function installReady(v: string): Promise<void> {
+ *  profiles as Quit does, asks the running profiles to close gracefully
+ *  (Stage 6F C1: never escalated), then applies — the native apply waits
+ *  for those browsers to actually exit, inside QUIT_WAIT, before the
+ *  installer may start, and aborts with the staged package preserved if
+ *  one cannot close. The launcher restarts on the new version (on
+ *  Windows the installer restarts it). True only when the apply was
+ *  accepted; false on every refusal, so the Update Center card can
+ *  restore its accurate retryable state instead of sticking on
+ *  Installing. `onInstalling` fires as the apply starts. */
+async function installReady(v: string, onInstalling?: () => void): Promise<boolean> {
   commitFocusedField();
   if (!(await confirmLeave()) || !(await confirmOpenSessions())) {
     toast.info(t("launcherUpdate.later"));
-    return;
+    return false;
   }
   const s = useProfile.getState();
   const ids = Object.keys(s.running).filter((id) => s.running[id]);
-  if (ids.length > 0 && (await s.stopMany(ids)).length > 0) {
+  if (ids.length > 0 && (await s.stopMany(ids, true)).length > 0) {
     toast.fail({ title: t("launcherUpdate.failed"), detail: t("launcherUpdate.stillRunning") });
-    return;
+    return false;
   }
   toast.info(t("launcherUpdate.installing", { v }));
+  onInstalling?.();
   try {
     await invoke("launcher_update_apply", { version: v });
+    return true;
   } catch (e) {
     toast.fail({ title: t("launcherUpdate.failed"), detail: e });
+    return false;
   }
 }
 
@@ -224,7 +233,11 @@ export async function deferLauncherUpdate(version: string): Promise<void> {
  *  take effect on this restart — it approves nothing on the catalog
  *  side. Cancelling, or a profile that will not stop, leaves the
  *  staged package ready (installReady's existing guards). */
-export async function restartNowLauncherUpdate(version: string, catalogNote: string | null): Promise<boolean> {
+export async function restartNowLauncherUpdate(
+  version: string,
+  catalogNote: string | null,
+  onInstalling?: () => void,
+): Promise<boolean> {
   const s = useProfile.getState();
   const running = s.profiles.filter((p) => s.running[p.id]);
   const base = running.length > 0 ? t("launcherUpdate.helpRunning") : t("launcherUpdate.help");
@@ -238,6 +251,5 @@ export async function restartNowLauncherUpdate(version: string, catalogNote: str
     ],
   });
   if (!yes) return false;
-  await installReady(version);
-  return true;
+  return installReady(version, onInstalling);
 }

@@ -366,8 +366,8 @@ mod tests {
         let mut child = tokio::process::Command::new("sh").args(["-c", &script]).spawn().unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let (ack, answer) = tokio::sync::oneshot::channel();
-        tx.try_send(ack).unwrap();
+        let (request, answer) = super::super::StopRequest::new(super::super::StopKind::Asked);
+        tx.try_send(request).unwrap();
         let watch = super::super::watch_child("p-held", &udd, &mut child, &mut rx);
         let (_, answer) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(watch, answer) })
             .await
@@ -410,8 +410,9 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let mut watch = std::pin::pin!(super::super::watch_lock("p-nopid", &udd, &mut rx));
         let press = async {
-            let (ack, answer) = tokio::sync::oneshot::channel();
-            tx.try_send(ack).unwrap();
+            let (request, answer) =
+                super::super::StopRequest::new(super::super::StopKind::Asked);
+            tx.try_send(request).unwrap();
             assert!(answer.await.unwrap(), "Stop said it reached nothing");
             let asked: serde_json::Value = serde_json::from_str(&served.await.unwrap()).unwrap();
             assert_eq!(asked["method"], "Browser.close");

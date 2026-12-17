@@ -58,17 +58,23 @@ jobs:
           Write-Host "kernel exe: $exe"
           "KERNEL_EXE=$exe" | Out-File -Append $env:GITHUB_ENV
 
-      - name: Kernel version and capabilities
+      - name: Kernel version and capabilities (best effort)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           foreach ($flag in @('--version','--moltskin-capabilities')) {
             $name = $flag.TrimStart('-')
-            $p = Start-Process $env:KERNEL_EXE -ArgumentList $flag -PassThru -NoNewWindow `
+            $p = Start-Process $env:KERNEL_EXE -ArgumentList @($flag,'--headless=new','--disable-gpu','--no-first-run','about:blank') -PassThru -NoNewWindow `
               -RedirectStandardOutput "out/$name.stdout.txt" -RedirectStandardError "out/$name.stderr.txt"
-            if (-not $p.WaitForExit(20000)) { $p.Kill(); "TIMEOUT" | Out-File -Append "out/$name.stderr.txt" }
-            Write-Host "== $flag exit=$($p.ExitCode)"
-            Get-Content "out/$name.stdout.txt","out/$name.stderr.txt" -ErrorAction SilentlyContinue | Write-Host
+            if (-not $p.WaitForExit(15000)) {
+              "TIMEOUT after 15s (process did not exit; killed)" | Out-File "out/$name.timeout.txt"
+              taskkill /PID $p.Id /T /F | Out-Null
+              Start-Sleep -Seconds 2
+            }
+            Write-Host "== $flag"
+            Get-Content "out/$name.stdout.txt","out/$name.stderr.txt","out/$name.timeout.txt" -ErrorAction SilentlyContinue | Write-Host
           }
+          exit 0
 
       - name: Write probe script
         shell: pwsh

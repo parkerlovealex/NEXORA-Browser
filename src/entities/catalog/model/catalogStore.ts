@@ -295,6 +295,8 @@ type State = {
   checkNow: (deps?: CatalogCheckDeps) => Promise<void>;
   activateUpdate: (deps?: CatalogCheckDeps) => Promise<void>;
   confirmUpdate: (deps?: CatalogCheckDeps) => Promise<void>;
+  /** Decline the removal confirmation for now: close the dialog,
+   *  keep the staged chain and its record; Discard is separate. */
   cancelConfirmation: () => void;
   /** Decline the staged update entirely: discard the staged
    *  chain and its record; the active catalog is unchanged. */
@@ -908,20 +910,18 @@ export const useCatalogStore = create<State>((set, get) => ({
   },
 
   cancelConfirmation: () => {
-    // Declining a removal-bearing step ends the chain: the staged
-    // remainder is discarded, the steps after it never apply.
-    // Steps already applied stay applied (their pendingChange,
-    // when set, still stands).
-    const store = tauriCatalogStore();
-    void discardStagedChain(store);
-    pendingChain = null;
+    // Cancel on the removal confirmation declines for now only:
+    // the dialog closes, the active catalog is unchanged, and the
+    // staged chain, its record and the offer all stay — the card
+    // returns to staged-ready, Activate re-presents the same
+    // confirmation, and Discard remains the separate explicit
+    // action that drops staging. Steps already applied stay
+    // applied (their pendingChange, when set, still stands).
+    if (get().confirmation === null) return;
     set({
       confirmation: null,
       actionError: null,
-      offerReleaseId: null,
-      stagedUpdate: null,
-      activationPhase: "idle",
-      ...(get().pendingChange === null ? { checkState: "no-update" as const } : {}),
+      activationPhase: "staged",
     });
   },
 

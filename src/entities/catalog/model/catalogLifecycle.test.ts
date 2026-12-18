@@ -513,3 +513,79 @@ test("6C store: decline discards staged; withdrawn offer invalidates; failed che
   assert.equal(stagedStore.record, null);
   assert.equal(store.staging.size, 0);
 });
+
+test("6F.4 D4 store: cancelling removal confirmation keeps staging; Discard is separate", async () => {
+  const { store, add } = setup();
+  const stagedStore = new MemoryStagedStore();
+  const c100 = add(
+    buildCandidate({
+      releaseId: ID100,
+      releaseSequence: 100,
+      releaseType: "removal-bearing",
+      breakingChanges: REMOVALS,
+    }),
+  );
+  const deps = {
+    store,
+    discovery: discoveryFor(pointerReply(c100, 100)),
+    stagedStore,
+    slots: testSlots,
+    historyStore: null,
+  };
+  resetStore();
+  await useCatalogStore.getState().checkNow(deps);
+  let s = useCatalogStore.getState();
+  assert.equal(s.activationPhase, "staged");
+  assert.equal(s.stagedUpdate?.releaseId, ID100);
+  assert.equal(s.stagedUpdate?.removalReleaseId, ID100);
+  assert.notEqual(stagedStore.record, null);
+  // stagedAt is re-stamped when the record is re-persisted on the
+  // confirmation stop; identity is baseline + remaining steps.
+  const recordIdentity = () => {
+    const r = parseStagedRecord(stagedStore.record!);
+    assert.notEqual(r, null);
+    return { baseline: r!.baseline, steps: r!.steps };
+  };
+  const recordBefore = recordIdentity();
+
+  // Activate stops at the separate removal confirmation.
+  await useCatalogStore.getState().activateUpdate(deps);
+  s = useCatalogStore.getState();
+  assert.equal(s.confirmation?.releaseId, ID100);
+  assert.deepEqual(s.confirmation?.breakingChanges, REMOVALS);
+  assert.equal(store.pointerCurrent, null);
+
+  // Cancel = decline only: dialog closes, active unchanged, and
+  // the staged chain, its record and the staging files all stay.
+  useCatalogStore.getState().cancelConfirmation();
+  s = useCatalogStore.getState();
+  assert.equal(s.confirmation, null);
+  assert.equal(s.activationPhase, "staged");
+  assert.equal(s.checkState, "available");
+  assert.equal(s.offerReleaseId, ID100);
+  assert.equal(s.stagedUpdate?.releaseId, ID100);
+  assert.equal(s.stagedUpdate?.removalReleaseId, ID100);
+  assert.equal(s.baseline?.releaseSequence, 3);
+  assert.equal(store.pointerCurrent, null);
+  assert.equal(store.staging.size, 1);
+  assert.deepEqual(recordIdentity(), recordBefore);
+
+  // Activating again re-presents the same confirmation from the
+  // kept staging (no re-download), and Cancel keeps it again.
+  await useCatalogStore.getState().activateUpdate(deps);
+  s = useCatalogStore.getState();
+  assert.equal(s.confirmation?.releaseId, ID100);
+  useCatalogStore.getState().cancelConfirmation();
+  s = useCatalogStore.getState();
+  assert.equal(s.confirmation, null);
+  assert.equal(s.stagedUpdate?.releaseId, ID100);
+  assert.deepEqual(recordIdentity(), recordBefore);
+
+  // Discard is the separate explicit action that drops staging.
+  await useCatalogStore.getState().discardStaged(deps);
+  s = useCatalogStore.getState();
+  assert.equal(s.stagedUpdate, null);
+  assert.equal(stagedStore.record, null);
+  assert.equal(store.staging.size, 0);
+  assert.equal(store.pointerCurrent, null);
+});
